@@ -1,0 +1,382 @@
+package com.celcampro.rede
+
+import android.util.Log
+import com.celcampro.dominio.ErroComando
+import com.celcampro.dominio.MaquinaEstadoWebcam
+import com.celcampro.dominio.OrigemFoco
+import com.celcampro.dominio.ResultadoFoco
+import com.celcampro.dominio.TipoConexao
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Servidor TCP do CelCam Pro (o celular é o servidor): vídeo H.264 na porta 5544 e controle
+ * NDJSON na 5545, ambos com `TCP_NODELAY`, um cliente por canal (uma nova conexão substitui a
+ * anterior). Todo o I/O roda em `Dispatchers.IO`.
+ *
+ * **Controle:** ao conectar envia `estado_sync` (seq = 1, crescente por conexão); depois, a cada
+ * mudança do [MaquinaEstadoWebcam.estado] (venha do PC, do celular ou da telemetria) e a cada 5 s.
+ * Comandos do PC são aplicados direto na máquina de estado; erros viram `erro` + `estado_sync`.
+ *
+ * **Vídeo:** [publicarFrame] é chamado pela thread do encoder e nunca bloqueia: cada cliente tem
+ * uma fila limitada. Cliente novo recebe o SPS/PPS em cache e só vê frames a partir de um IDR
+ * ([aoPrecisarQuadroChave] pede um ao encoder). Cliente lento perde os P pendentes e espera o
+ * próximo IDR, em vez de acumular latência.
+ */
+class ServidorStream(
+    private val maquina: MaquinaEstadoWebcam,
+    private val aoPrecisarQuadroChave: () -> Unit,
+    private val portaVideo: Int = ProtocoloCelCam.PORTA_VIDEO,
+    private val portaControle: Int = ProtocoloCelCam.PORTA_CONTROLE,
+) {
+    private val escopo = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val trava = Any()
+
+    private var servidorVideo: ServerSocket? = null
+    private var servidorControle: ServerSocket? = null
+
+    @Volatile
+    private var clienteVideo: ClienteVideo? = null
+
+    @Volatile
+    private var conexaoControle: ConexaoControle? = null
+
+    /** Último SPS/PPS (frame tipo 0 já montado), reenviado a cada cliente de vídeo novo. */
+    @Volatile
+    private var configEmCache: ByteArray? = null
+
+    private val _controleConectado = MutableStateFlow(false)
+    private val _videoConectado = MutableStateFlow(false)
+    private val _conexao = MutableStateFlow(TipoConexao.DESCONHECIDA)
+
+    val controleConectado: StateFlow<Boolean> = _controleConectado.asStateFlow()
+    val videoConectado: StateFlow<Boolean> = _videoConectado.asStateFlow()
+
+    /** `usb` quando o controle chega por loopback (`adb forward`), `wifi` por outro endereço. */
+    val conexao: StateFlow<TipoConexao> = _conexao.asStateFlow()
+
+    /** Abre as portas e começa a aceitar clientes. Lança [IOException] se uma porta estiver ocupada. */
+    fun iniciar() {
+        synchronized(trava) {
+            check(servidorVideo == null) { "Servidor já iniciado" }
+            val video = abrir(portaVideo)
+            val controle = try {
+                abrir(portaControle)
+            } catch (e: IOException) {
+                runCatching { video.close() }
+                throw e
+            }
+            servidorVideo = video
+            servidorControle = controle
+        }
+        escopo.launch { aceitar(servidorVideo!!, "vídeo") { atenderVideo(it) } }
+        escopo.launch { aceitar(servidorControle!!, "controle") { atenderControle(it) } }
+    }
+
+    /** Fecha tudo (portas e clientes). O servidor não pode ser reiniciado depois. */
+    fun parar() {
+        synchronized(trava) {
+            runCatching { servidorVideo?.close() }
+            runCatching { servidorControle?.close() }
+            servidorVideo = null
+            servidorControle = null
+        }
+        clienteVideo?.fechar()
+        conexaoControle?.fechar()
+        escopo.cancel()
+    }
+
+    private fun abrir(porta: Int): ServerSocket = ServerSocket().apply {
+        reuseAddress = true
+        try {
+            bind(InetSocketAddress(porta))
+        } catch (e: IOException) {
+            runCatching { close() }
+            throw e
+        }
+    }
+
+    private suspend fun aceitar(servidor: ServerSocket, nome: String, atender: (Socket) -> Unit) =
+        withContext(Dispatchers.IO) {
+            while (isActive && !servidor.isClosed) {
+                val socket = try {
+                    servidor.accept()
+                } catch (e: IOException) {
+                    if (servidor.isClosed) break
+                    Log.w(TAG, "Falha ao aceitar cliente de $nome", e)
+                    delay(200)
+                    continue
+                }
+                try {
+                    socket.tcpNoDelay = true
+                    socket.keepAlive = true
+                    atender(socket)
+                } catch (e: IOException) {
+                    Log.w(TAG, "Falha ao preparar cliente de $nome", e)
+                    runCatching { socket.close() }
+                }
+            }
+        }
+
+    // ============================================================== vídeo
+
+    /**
+     * Recebe um frame do encoder (SPS/PPS, IDR ou P) e o distribui. Chamado na thread do encoder:
+     * não bloqueia nem lança exceção. A rotação vigente é gravada no cabeçalho.
+     */
+    fun publicarFrame(tipo: TipoFrame, timestampUs: Long, payload: ByteArray) {
+        if (payload.isEmpty() || payload.size > ProtocoloCelCam.TAMANHO_MAXIMO_PAYLOAD) return
+        val rotacao = maquina.atual.orientacao.rotacaoGraus
+        val frame = try {
+            CodecVideo.prepararFrame(tipo, timestampUs, rotacao, payload.size).also {
+                System.arraycopy(payload, 0, it, ProtocoloCelCam.TAMANHO_CABECALHO, payload.size)
+            }
+        } catch (e: ErroProtocolo) {
+            Log.w(TAG, "Frame descartado: ${e.message}")
+            return
+        }
+        if (tipo == TipoFrame.CONFIG) configEmCache = frame
+        clienteVideo?.oferecer(tipo, frame)
+    }
+
+    private fun atenderVideo(socket: Socket) {
+        val cliente = ClienteVideo(socket)
+        // Fila preparada (SPS/PPS na frente, esperando IDR) antes de aparecer para o encoder.
+        configEmCache?.let { cliente.fila.trySend(it) }
+        val anterior = synchronized(trava) {
+            clienteVideo.also { clienteVideo = cliente }
+        }
+        anterior?.fechar()
+        _videoConectado.value = true
+        aoPrecisarQuadroChave()
+        escopo.launch {
+            try {
+                cliente.escrever()
+            } finally {
+                cliente.fechar()
+                synchronized(trava) {
+                    if (clienteVideo === cliente) {
+                        clienteVideo = null
+                        _videoConectado.value = false
+                    }
+                }
+            }
+        }
+    }
+
+    private inner class ClienteVideo(private val socket: Socket) {
+        val fila = Channel<ByteArray>(CAPACIDADE_FILA_VIDEO)
+
+        @Volatile
+        private var fechado = false
+
+        /** Só frames a partir de um IDR vão para este cliente. */
+        @Volatile
+        private var aguardandoIdr = true
+
+        /** Depois de descartar a fila, o SPS/PPS vai de novo na frente do próximo IDR. */
+        @Volatile
+        private var reenviarConfig = false
+
+        fun oferecer(tipo: TipoFrame, frame: ByteArray) {
+            if (fechado) return
+            when (tipo) {
+                TipoFrame.CONFIG -> if (!fila.trySend(frame).isSuccess) atrasou()
+                TipoFrame.IDR -> {
+                    if (aguardandoIdr && reenviarConfig) {
+                        limparFila()
+                        configEmCache?.let { fila.trySend(it) }
+                    }
+                    aguardandoIdr = false
+                    reenviarConfig = false
+                    if (!fila.trySend(frame).isSuccess) {
+                        // Fila cheia de frames antigos: o IDR vale mais que eles.
+                        limparFila()
+                        configEmCache?.let { fila.trySend(it) }
+                        fila.trySend(frame)
+                    }
+                }
+                TipoFrame.P -> {
+                    if (aguardandoIdr) return
+                    if (!fila.trySend(frame).isSuccess) atrasou()
+                }
+            }
+        }
+
+        /** Cliente lento: descarta o que está pendente e espera um novo IDR. */
+        private fun atrasou() {
+            limparFila()
+            aguardandoIdr = true
+            reenviarConfig = true
+            aoPrecisarQuadroChave()
+        }
+
+        private fun limparFila() {
+            while (fila.tryReceive().isSuccess) { /* descarta */ }
+        }
+
+        suspend fun escrever() = withContext(Dispatchers.IO) {
+            try {
+                val saida = socket.getOutputStream()
+                for (frame in fila) {
+                    saida.write(frame)
+                    saida.flush()
+                }
+            } catch (e: IOException) {
+                // Cliente saiu (ou foi substituído): encerra em silêncio.
+            }
+        }
+
+        fun fechar() {
+            fechado = true
+            fila.close()
+            runCatching { socket.close() }
+        }
+    }
+
+    // ============================================================ controle
+
+    /** Emite `evento_foco` para o PC (foco por toque no celular ou por `foco_ponto`). */
+    fun enviarEventoFoco(x: Double, y: Double, origem: OrigemFoco, resultado: ResultadoFoco) {
+        conexaoControle?.mensagens?.trySend(CodecControle.linhaEventoFoco(x, y, origem, resultado))
+    }
+
+    /** Emite um `erro` (seguido de `estado_sync`) para o PC. */
+    fun enviarErro(erro: ErroComando) {
+        conexaoControle?.let {
+            it.mensagens.trySend(CodecControle.linhaErro(erro))
+            it.sinal.trySend(Unit)
+        }
+    }
+
+    private fun atenderControle(socket: Socket) {
+        val conexao = ConexaoControle(socket)
+        val anterior = synchronized(trava) {
+            conexaoControle.also { conexaoControle = conexao }
+        }
+        anterior?.fechar()
+        _conexao.value = if (socket.inetAddress?.isLoopbackAddress == true) TipoConexao.USB else TipoConexao.WIFI
+        _controleConectado.value = true
+        escopo.launch {
+            try {
+                conexao.executar()
+            } finally {
+                conexao.fechar()
+                synchronized(trava) {
+                    if (conexaoControle === conexao) {
+                        conexaoControle = null
+                        _controleConectado.value = false
+                        _conexao.value = TipoConexao.DESCONHECIDA
+                    }
+                }
+            }
+        }
+    }
+
+    private inner class ConexaoControle(private val socket: Socket) {
+        /** Mensagens avulsas (erro, pong, evento_foco); em excesso, descarta as mais antigas. */
+        val mensagens = Channel<ByteArray>(LIMITE_MENSAGENS, BufferOverflow.DROP_OLDEST)
+
+        /** Pedido de `estado_sync`; vários pedidos seguidos viram um só. */
+        val sinal = Channel<Unit>(Channel.CONFLATED)
+        private val seq = AtomicLong(0)
+
+        suspend fun executar() = coroutineScope {
+            val escritor = launch(Dispatchers.IO) { escrever() }
+            val observador = launch { maquina.estado.collect { sinal.trySend(Unit) } }
+            val relogio = launch {
+                while (true) {
+                    delay(INTERVALO_SYNC_MS)
+                    sinal.trySend(Unit)
+                }
+            }
+            try {
+                withContext(Dispatchers.IO) { ler() }
+            } finally {
+                fechar() // destrava o escritor se ele estiver preso numa escrita
+                escritor.cancel()
+                observador.cancel()
+                relogio.cancel()
+            }
+        }
+
+        private suspend fun escrever() {
+            try {
+                val saida = socket.getOutputStream()
+                while (true) {
+                    val linha: ByteArray = select {
+                        mensagens.onReceive { it }
+                        sinal.onReceive { CodecControle.linhaEstadoSync(seq.incrementAndGet(), maquina.atual) }
+                    }
+                    saida.write(linha)
+                    saida.flush()
+                }
+            } catch (e: IOException) {
+                fechar() // destrava a leitura
+            }
+        }
+
+        private fun ler() {
+            val entrada = socket.getInputStream()
+            val decodificador = DecodificadorLinhas()
+            val buffer = ByteArray(4096)
+            try {
+                while (true) {
+                    val n = entrada.read(buffer)
+                    if (n < 0) break
+                    for (linha in decodificador.alimentar(buffer, 0, n)) tratar(linha)
+                }
+            } catch (e: IOException) {
+                // Conexão encerrada.
+            }
+        }
+
+        private fun tratar(linha: String) {
+            when (val leitura = CodecControle.interpretar(linha)) {
+                LeituraControle.Ignorada -> Unit
+                is LeituraControle.Ping -> mensagens.trySend(CodecControle.linhaPong(leitura.t))
+                is LeituraControle.Rejeitado -> enviarErroESync(leitura.erro)
+                is LeituraControle.Comando -> {
+                    val erro = maquina.aplicar(leitura.comando) ?: leitura.aviso
+                    if (erro != null) enviarErroESync(erro)
+                }
+            }
+        }
+
+        private fun enviarErroESync(erro: ErroComando) {
+            mensagens.trySend(CodecControle.linhaErro(erro))
+            sinal.trySend(Unit) // o estado pode não ter mudado: força o sync mesmo assim
+        }
+
+        fun fechar() {
+            runCatching { socket.close() }
+        }
+    }
+
+    private companion object {
+        const val TAG = "ServidorStream"
+
+        /** ~0,5 s a 60 fps; acima disso o cliente é considerado lento. */
+        const val CAPACIDADE_FILA_VIDEO = 30
+        const val LIMITE_MENSAGENS = 128
+        const val INTERVALO_SYNC_MS = 5_000L
+    }
+}

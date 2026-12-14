@@ -1,4 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_nome">CelCam Pro</string>
+
+    <!-- Notificação do serviço de webcam -->
+    <string name="notificacao_canal_nome">Webcam ativa</string>
+    <string name="notificacao_canal_descricao">Mantém a câmera transmitindo para o PC com a tela apagada.</string>
+    <string name="notificacao_titulo">CelCam Pro</string>
+    <string name="notificacao_aguardando">Aguardando conexão do PC</string>
+    <string name="notificacao_conectado_usb">Conectado via USB · %1$s</string>
+    <string name="notificacao_conectado_wifi">Conectado via Wi-Fi · %1$s</string>
+    <string name="notificacao_acao_parar">Parar</string>
+    <string name="notificacao_sem_camera">Nenhuma câmera disponível neste aparelho.</string>
+    <string name="notificacao_sem_permissao_camera">Permissão de câmera necessária.</string>
+    <string name="notificacao_porta_ocupada">Portas 5544/5545 em uso por outro aplicativo.</string>
 </resources>

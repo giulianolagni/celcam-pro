@@ -10,10 +10,32 @@
 
     <uses-permission android:name="android.permission.CAMERA" />
 
+    <!-- Rede: servidor TCP (5544/5545) e anúncio mDNS. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+
+    <!-- Serviço em primeiro plano (camera|connectedDevice). No Android 14+, o tipo connectedDevice
+         exige uma destas permissões de conectividade: CHANGE_NETWORK_STATE e
+         CHANGE_WIFI_MULTICAST_STATE. -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <application
         android:allowBackup="false"
         android:label="@string/app_nome"
         android:supportsRtl="true"
-        android:theme="@style/Theme.CelCamPro" />
+        android:theme="@style/Theme.CelCamPro">
+
+        <service
+            android:name=".servico.WebcamService"
+            android:exported="false"
+            android:foregroundServiceType="camera|connectedDevice" />
+
+    </application>
 
 </manifest>

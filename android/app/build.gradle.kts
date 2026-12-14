@@ -31,6 +31,11 @@ android {
         viewBinding = true
     }
 
+    testOptions {
+        // android.util.Log etc. viram no-op nos testes JVM (ex.: ServidorStreamTest com sockets reais).
+        unitTests.isReturnDefaultValues = true
+    }
+
     lint {
         // Textos em português: o corretor ortográfico do lint é em inglês.
         disable += "Typos"
