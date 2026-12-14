@@ -24,6 +24,7 @@ def criar_parser() -> argparse.ArgumentParser:
     p.add_argument("--conectar", metavar="HOST[:PORTA]", help="conecta direto a este IP/host ao abrir (ex.: simulador)")
     p.add_argument("--saida", type=_resolucao, default=(1920, 1080), metavar="LxA", help="resolução da webcam virtual")
     p.add_argument("--sem-webcam", action="store_true", help="não abre a webcam virtual (apenas preview)")
+    p.add_argument("--sem-atualizacao", action="store_true", help="não verifica atualizações ao abrir")
     p.add_argument("--sem-servicos", action="store_true", help="não inicia ADB nem descoberta mDNS")
     p.add_argument("--fechar-apos", type=float, metavar="S", help="fecha sozinho após S segundos (testes)")
     p.add_argument("--verboso", action="store_true", help="logs detalhados")
@@ -57,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
         altura_saida=args.saida[1],
         usar_webcam=not args.sem_webcam,
         iniciar_servicos=not args.sem_servicos,
+        verificar_atualizacao=not args.sem_atualizacao,
     )
     janela.show()
     if destino is not None:
