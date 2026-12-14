@@ -1,0 +1,974 @@
+#!/usr/bin/env python
+"""Simulador de celular (Galaxy S24) para o CelCam Pro.
+
+Servidor real do protocolo v1 (``protocolo/PROTOCOLO.md``), sem precisar de aparelho:
+
+- porta 5544: vídeo H.264 Annex-B emoldurado, gerado ao vivo com PyAV/libx264
+  (Baseline, sem B-frames, zerolatency), com ``SPS/PPS`` antes de cada IDR;
+- porta 5545: controle NDJSON bidirecional; o simulador é a fonte única de verdade e
+  emite ``estado_sync`` completo ao conectar, a cada alteração e periodicamente.
+
+Aparelho simulado (Galaxy S24): 3 traseiras (Ultra-Wide 0.6x, Principal 1x, Telefoto 3x)
+com flash de 5 níveis, e 2 frontais (Aberta/Wide e Fechada/Padrão) sem flash.
+
+Cada frame desenha: relógio, câmera ativa, resolução/FPS/bitrate, nível de flash, ring
+light (moldura luminosa na cor da temperatura), ponto de foco (clicado no PC ou toque) e
+um bloco em movimento. O grid **nunca** é desenhado (é só visual nos previews).
+
+Uso::
+
+    python scripts/simulador_celular.py                      # 0.0.0.0:5544/5545, 1080p30
+    python scripts/simulador_celular.py --resolucao 1280x720 --rotacao 90
+    python scripts/simulador_celular.py --host 127.0.0.1 --porta-video 6544 --porta-controle 6545
+
+Depois abra o app desktop (``python -m celcam``) e conecte por IP manual ``127.0.0.1``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import logging
+import socket
+import sys
+import threading
+import time
+import unicodedata
+from fractions import Fraction
+from pathlib import Path
+from typing import Any
+
+import av
+import numpy as np
+
+_RAIZ = Path(__file__).resolve().parent.parent
+if str(_RAIZ / "desktop") not in sys.path:  # permite rodar sem instalar o pacote
+    sys.path.insert(0, str(_RAIZ / "desktop"))
+
+from celcam.rede.protocolo import (  # noqa: E402
+    PORTA_CONTROLE,
+    PORTA_VIDEO,
+    VERSAO_PROTOCOLO,
+    DecodificadorLinhas,
+    FrameVideo,
+    TipoFrame,
+    codificar_frame,
+    codificar_mensagem,
+)
+
+log = logging.getLogger("simulador")
+
+KELVIN = {"quente": 3200, "neutra": 5000, "fria": 6500}
+COR_LUZ = {  # cor física aproximada de cada temperatura (RGB)
+    "quente": (255, 177, 90),
+    "neutra": (255, 228, 206),
+    "fria": (220, 230, 255),
+}
+BITRATES_KBPS = (2000, 5000, 10000, 18000)
+FPS_VALIDOS = (24, 30, 60)
+COR_FOCO = (0, 255, 80)
+COR_FLASH = (255, 220, 60)
+NIVEL_MAXIMO_FLASH = 5
+
+_RES_480 = {"largura": 640, "altura": 480}
+_RES_720 = {"largura": 1280, "altura": 720}
+_RES_1080 = {"largura": 1920, "altura": 1080}
+_RES_4K = {"largura": 3840, "altura": 2160}
+
+
+# ------------------------------------------------------------------ catálogo
+
+def catalogo_s24() -> list[dict[str, Any]]:
+    """Câmeras do Galaxy S24 exatamente como no exemplo do protocolo."""
+
+    def cam(id_, rotulo, pos, lente, zoom, flash, res, fps):
+        return {
+            "id": id_,
+            "rotulo": rotulo,
+            "posicao": pos,
+            "tipo_lente": lente,
+            "zoom": zoom,
+            "tem_flash": flash,
+            "nivel_maximo_flash": NIVEL_MAXIMO_FLASH if flash else 0,
+            "resolucoes": [dict(r) for r in res],
+            "fps": list(fps),
+        }
+
+    return [
+        cam("tras_ultra_wide", "Traseira Ultra-Wide 0.6x", "traseira", "ultra_wide", 0.6, True,
+            [_RES_480, _RES_720, _RES_1080, _RES_4K], [24, 30, 60]),
+        cam("tras_principal", "Traseira Principal 1x", "traseira", "principal", 1.0, True,
+            [_RES_480, _RES_720, _RES_1080, _RES_4K], [24, 30, 60]),
+        cam("tras_tele", "Traseira Telefoto 3x", "traseira", "tele", 3.0, True,
+            [_RES_480, _RES_720, _RES_1080], [24, 30, 60]),
+        cam("frontal_aberta", "Frontal Aberta (Wide)", "frontal", "aberta", 1.0, False,
+            [_RES_720, _RES_1080], [24, 30]),
+        cam("frontal_fechada", "Frontal Fechada (Padrão)", "frontal", "fechada", 1.25, False,
+            [_RES_720, _RES_1080], [24, 30]),
+    ]
+
+
+def ponto_pre_espelho(x: float, y: float, horizontal: bool, vertical: bool) -> tuple[float, float]:
+    """Converte um ponto do referencial do usuário (já espelhado) para o da imagem antes do espelho."""
+    return (1.0 - x if horizontal else x), (1.0 - y if vertical else y)
+
+
+def _numero(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+# -------------------------------------------------------------------- estado
+
+class EstadoCelular:
+    """Estado completo do celular simulado e regras de domínio (puro, sem rede)."""
+
+    def __init__(
+        self,
+        rotacao_dispositivo: int = 0,
+        video: tuple[int, int, int, int] = (1920, 1080, 30, 5000),
+        conexao: str = "usb",
+    ) -> None:
+        self.cameras = catalogo_s24()
+        self.camera_ativa = "tras_principal"
+        self._ultima = {"traseira": "tras_principal", "frontal": "frontal_fechada"}
+        self.flash_ligado = False
+        self.flash_nivel = 1
+        self.ring = {"ligado": False, "brilho": 80, "espessura": 40, "temperatura": "neutra"}
+        self.espelho = {"horizontal": False, "vertical": False}
+        self.grid = "desligado"
+        self.largura, self.altura, self.fps, self.bitrate_kbps = video
+        self.modo_orientacao = "automatico"
+        self.enquadramento = "fit"
+        self.rotacao_dispositivo = rotacao_dispositivo  # rotação de exibição com o aparelho girado
+        self.dim = {"ligado": False, "timer_s": 0}
+        self.foco_modo = "continuo"
+        self.foco_xy: tuple[float, float] | None = None
+        self.conexao = conexao
+        self._inicio = time.monotonic()
+
+    # --------------------------------------------------------------- consultas
+    def camera(self, id_: str | None = None) -> dict[str, Any]:
+        alvo = id_ or self.camera_ativa
+        return next(c for c in self.cameras if c["id"] == alvo)
+
+    @property
+    def rotacao_graus(self) -> int:
+        """Rotação horária enviada nos frames (0/90/180/270) conforme o modo de orientação."""
+        d = self.rotacao_dispositivo % 360
+        if self.modo_orientacao == "automatico":
+            return d
+        paisagem = d in (0, 180)
+        if self.modo_orientacao == "paisagem":
+            return d if paisagem else 0
+        return d if not paisagem else 90  # retrato
+
+    def configuracao_encoder(self) -> tuple[int, int, int, int]:
+        return self.largura, self.altura, self.fps, self.bitrate_kbps
+
+    def telemetria(self) -> dict[str, Any]:
+        t = time.monotonic() - self._inicio
+        return {
+            "bateria_pct": max(1, min(100, 87 - int(t // 600))),
+            "carregando": True,
+            "temperatura_c": round(33.5 + min(t, 600) / 600 * 4.0, 1),
+            "conexao": self.conexao,
+        }
+
+    def snapshot(self, seq: int) -> dict[str, Any]:
+        cam = self.camera()
+        return {
+            "tipo": "estado_sync",
+            "versao_protocolo": VERSAO_PROTOCOLO,
+            "seq": seq,
+            "cameras": copy.deepcopy(self.cameras),
+            "camera_ativa": self.camera_ativa,
+            "flash": {
+                "ligado": self.flash_ligado and cam["tem_flash"],
+                "nivel": min(self.flash_nivel, cam["nivel_maximo_flash"]) if cam["tem_flash"] else 0,
+                "maximo": cam["nivel_maximo_flash"],
+            },
+            "ring_light": {**self.ring, "kelvin": KELVIN[self.ring["temperatura"]]},
+            "espelho": dict(self.espelho),
+            "grid": self.grid,
+            "video": {
+                "largura": self.largura,
+                "altura": self.altura,
+                "fps": self.fps,
+                "bitrate_kbps": self.bitrate_kbps,
+            },
+            "orientacao": {
+                "modo": self.modo_orientacao,
+                "enquadramento": self.enquadramento,
+                "rotacao_graus": self.rotacao_graus,
+            },
+            "dim": dict(self.dim),
+            "foco": {"modo": self.foco_modo},
+            "dispositivo": self.telemetria(),
+        }
+
+    def snapshot_render(self) -> dict[str, Any]:
+        """Fotografia leve do estado usada para desenhar um frame (sem copiar o catálogo)."""
+        cam = self.camera()
+        return {
+            "camera_id": cam["id"],
+            "camera_indice": [c["id"] for c in self.cameras].index(cam["id"]),
+            "rotulo": cam["rotulo"],
+            "tem_flash": cam["tem_flash"],
+            "flash_ligado": self.flash_ligado and cam["tem_flash"],
+            "flash_nivel": self.flash_nivel,
+            "flash_maximo": cam["nivel_maximo_flash"],
+            "ring": dict(self.ring),
+            "espelho": dict(self.espelho),
+            "video": self.configuracao_encoder(),
+            "rotacao": self.rotacao_graus,
+            "dim": self.dim["ligado"],
+            "foco_modo": self.foco_modo,
+            "foco_xy": self.foco_xy,
+        }
+
+    # ----------------------------------------------------------------- comandos
+    def aplicar(self, msg: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+        """Aplica um comando do PC. Retorna ``(mensagens_extras, emitir_sync)``."""
+        tipo = msg.get("tipo")
+        extras: list[dict[str, Any]] = []
+
+        def erro(codigo: str, texto: str) -> None:
+            e = {"tipo": "erro", "codigo": codigo, "mensagem": texto}
+            if isinstance(tipo, str):
+                e["comando"] = tipo
+            extras.append(e)
+
+        if tipo == "ping":
+            t = msg.get("t")
+            return [{"tipo": "pong", "t": t if isinstance(t, int) and not isinstance(t, bool) else 0}], False
+
+        handler = getattr(self, f"_cmd_{tipo}", None) if isinstance(tipo, str) else None
+        if handler is None:
+            erro("comando_invalido", f"comando desconhecido: {tipo}")
+            return extras, True
+        handler(msg, erro, extras)
+        return extras, True
+
+    def _cmd_trocar_camera(self, msg, erro, extras) -> None:
+        id_ = msg.get("camera_id")
+        if not isinstance(id_, str) or id_ not in {c["id"] for c in self.cameras}:
+            erro("camera_indisponivel", f"Falha ao abrir a câmera {id_}")
+            return
+        self._selecionar(id_)
+
+    def _cmd_inverter_camera(self, msg, erro, extras) -> None:
+        lado = "frontal" if self.camera()["posicao"] == "traseira" else "traseira"
+        self._selecionar(self._ultima[lado])
+
+    def _selecionar(self, id_: str) -> None:
+        cam = self.camera(id_)
+        self.camera_ativa = id_
+        self._ultima[cam["posicao"]] = id_
+        if not cam["tem_flash"]:
+            self.flash_ligado = False
+        # mantém a resolução/FPS atuais se a lente suportar; senão, a mais próxima
+        areas = [(r["largura"], r["altura"]) for r in cam["resolucoes"]]
+        if (self.largura, self.altura) not in areas:
+            alvo = self.largura * self.altura
+            menores = [a for a in areas if a[0] * a[1] <= alvo]
+            self.largura, self.altura = max(menores, key=lambda a: a[0] * a[1]) if menores else areas[0]
+        if self.fps not in cam["fps"]:
+            menores = [f for f in cam["fps"] if f <= self.fps]
+            self.fps = max(menores) if menores else cam["fps"][0]
+
+    def _cmd_config_flash(self, msg, erro, extras) -> None:
+        cam = self.camera()
+        if not cam["tem_flash"]:
+            erro("nao_suportado", f"A câmera {cam['id']} não tem flash")
+            return
+        if "ligado" in msg:
+            if isinstance(msg["ligado"], bool):
+                self.flash_ligado = msg["ligado"]
+            else:
+                erro("valor_fora_da_faixa", "ligado deve ser booleano")
+        if "nivel" in msg:
+            n = msg["nivel"]
+            if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= cam["nivel_maximo_flash"]:
+                self.flash_nivel = n
+            else:
+                erro("valor_fora_da_faixa", f"nivel deve estar em 1..{cam['nivel_maximo_flash']}")
+
+    def _cmd_config_ring_light(self, msg, erro, extras) -> None:
+        for campo, lo, hi in (("brilho", 10, 100), ("espessura", 1, 100)):
+            if campo in msg:
+                v = msg[campo]
+                if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi:
+                    self.ring[campo] = v
+                else:
+                    erro("valor_fora_da_faixa", f"{campo} deve estar em {lo}..{hi}")
+        if "temperatura" in msg:
+            if msg["temperatura"] in KELVIN:
+                self.ring["temperatura"] = msg["temperatura"]
+            else:
+                erro("valor_fora_da_faixa", "temperatura deve ser quente, neutra ou fria")
+        if "ligado" in msg:
+            if isinstance(msg["ligado"], bool):
+                self.ring["ligado"] = msg["ligado"]
+                if msg["ligado"]:
+                    self.dim["ligado"] = False  # Ring Light desliga o Dim Screen
+            else:
+                erro("valor_fora_da_faixa", "ligado deve ser booleano")
+
+    def _cmd_config_video(self, msg, erro, extras) -> None:
+        cam = self.camera()
+        if ("largura" in msg) != ("altura" in msg):
+            erro("comando_invalido", "largura e altura devem vir juntas")
+        elif "largura" in msg:
+            par = (msg["largura"], msg["altura"])
+            if par in {(r["largura"], r["altura"]) for r in cam["resolucoes"]}:
+                self.largura, self.altura = par
+            else:
+                erro("valor_fora_da_faixa", f"resolução {par[0]}x{par[1]} não suportada por {cam['id']}")
+        if "fps" in msg:
+            if msg["fps"] in cam["fps"] and not isinstance(msg["fps"], bool):
+                self.fps = msg["fps"]
+            else:
+                erro("valor_fora_da_faixa", f"fps deve estar em {cam['fps']}")
+        if "bitrate_kbps" in msg:
+            if msg["bitrate_kbps"] in BITRATES_KBPS and not isinstance(msg["bitrate_kbps"], bool):
+                self.bitrate_kbps = msg["bitrate_kbps"]
+            else:
+                erro("valor_fora_da_faixa", f"bitrate_kbps deve estar em {list(BITRATES_KBPS)}")
+
+    def _cmd_config_orientacao(self, msg, erro, extras) -> None:
+        if "modo" in msg:
+            if msg["modo"] in ("automatico", "paisagem", "retrato"):
+                self.modo_orientacao = msg["modo"]
+            else:
+                erro("valor_fora_da_faixa", "modo inválido")
+        if "enquadramento" in msg:
+            if msg["enquadramento"] in ("fit", "fill"):
+                self.enquadramento = msg["enquadramento"]
+            else:
+                erro("valor_fora_da_faixa", "enquadramento inválido")
+
+    def _cmd_alternar_espelho(self, msg, erro, extras) -> None:
+        eixo = msg.get("eixo")
+        if eixo in self.espelho:
+            self.espelho[eixo] = not self.espelho[eixo]
+        else:
+            erro("comando_invalido", "eixo deve ser horizontal ou vertical")
+
+    def _cmd_alternar_grid(self, msg, erro, extras) -> None:
+        ciclo = ["desligado", "tercos", "mira_tercos"]
+        if "modo" in msg:
+            if msg["modo"] in ciclo:
+                self.grid = msg["modo"]
+            else:
+                erro("valor_fora_da_faixa", "modo de grid inválido")
+        else:
+            self.grid = ciclo[(ciclo.index(self.grid) + 1) % len(ciclo)]
+
+    def _cmd_config_dim(self, msg, erro, extras) -> None:
+        if "timer_s" in msg:
+            if msg["timer_s"] in (0, 30, 60) and not isinstance(msg["timer_s"], bool):
+                self.dim["timer_s"] = msg["timer_s"]
+            else:
+                erro("valor_fora_da_faixa", "timer_s deve ser 0, 30 ou 60")
+        if "ligado" in msg:
+            if isinstance(msg["ligado"], bool):
+                self.dim["ligado"] = msg["ligado"]
+                if msg["ligado"]:
+                    self.ring["ligado"] = False  # Dim Screen desliga o Ring Light
+            else:
+                erro("valor_fora_da_faixa", "ligado deve ser booleano")
+
+    def _cmd_foco_ponto(self, msg, erro, extras) -> None:
+        x, y = msg.get("x"), msg.get("y")
+        if not (_numero(x) and _numero(y)):
+            erro("comando_invalido", "foco_ponto exige x e y numéricos")
+            return
+        if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+            erro("valor_fora_da_faixa", "x e y devem estar em 0.0..1.0")
+            return
+        self.foco_modo = "ponto"
+        self.foco_xy = (float(x), float(y))
+        extras.append({"tipo": "evento_foco", "x": float(x), "y": float(y), "origem": "pc", "resultado": "focado"})
+
+    def _cmd_foco_auto(self, msg, erro, extras) -> None:
+        self.foco_modo = "continuo"
+        self.foco_xy = None
+
+    def _cmd_foco_travar(self, msg, erro, extras) -> None:
+        travar = msg.get("travar", True)
+        if not isinstance(travar, bool):
+            erro("valor_fora_da_faixa", "travar deve ser booleano")
+            return
+        self.foco_modo = "travado" if travar else "continuo"
+        if not travar:
+            self.foco_xy = None
+
+
+# --------------------------------------------------------------- fonte 5x7
+
+_GLIFOS_TEXTO = {
+    "0": ".###. #...# #..## #.#.# ##..# #...# .###.",
+    "1": "..#.. .##.. ..#.. ..#.. ..#.. ..#.. .###.",
+    "2": ".###. #...# ....# ...#. ..#.. .#... #####",
+    "3": "####. ....# ....# .###. ....# ....# ####.",
+    "4": "...#. ..##. .#.#. #..#. ##### ...#. ...#.",
+    "5": "##### #.... ####. ....# ....# #...# .###.",
+    "6": ".###. #.... #.... ####. #...# #...# .###.",
+    "7": "##### ....# ...#. ..#.. .#... .#... .#...",
+    "8": ".###. #...# #...# .###. #...# #...# .###.",
+    "9": ".###. #...# #...# .#### ....# ....# .###.",
+    "A": ".###. #...# #...# ##### #...# #...# #...#",
+    "B": "####. #...# #...# ####. #...# #...# ####.",
+    "C": ".###. #...# #.... #.... #.... #...# .###.",
+    "D": "###.. #..#. #...# #...# #...# #..#. ###..",
+    "E": "##### #.... #.... ####. #.... #.... #####",
+    "F": "##### #.... #.... ####. #.... #.... #....",
+    "G": ".###. #...# #.... #.### #...# #...# .####",
+    "H": "#...# #...# #...# ##### #...# #...# #...#",
+    "I": ".###. ..#.. ..#.. ..#.. ..#.. ..#.. .###.",
+    "J": "..### ...#. ...#. ...#. ...#. #..#. .##..",
+    "K": "#...# #..#. #.#.. ##... #.#.. #..#. #...#",
+    "L": "#.... #.... #.... #.... #.... #.... #####",
+    "M": "#...# ##.## #.#.# #.#.# #...# #...# #...#",
+    "N": "#...# ##..# #.#.# #..## #...# #...# #...#",
+    "O": ".###. #...# #...# #...# #...# #...# .###.",
+    "P": "####. #...# #...# ####. #.... #.... #....",
+    "Q": ".###. #...# #...# #...# #.#.# #..#. .##.#",
+    "R": "####. #...# #...# ####. #.#.. #..#. #...#",
+    "S": ".#### #.... #.... .###. ....# ....# ####.",
+    "T": "##### ..#.. ..#.. ..#.. ..#.. ..#.. ..#..",
+    "U": "#...# #...# #...# #...# #...# #...# .###.",
+    "V": "#...# #...# #...# #...# #...# .#.#. ..#..",
+    "W": "#...# #...# #...# #.#.# #.#.# ##.## #...#",
+    "X": "#...# #...# .#.#. ..#.. .#.#. #...# #...#",
+    "Y": "#...# #...# .#.#. ..#.. ..#.. ..#.. ..#..",
+    "Z": "##### ....# ...#. ..#.. .#... #.... #####",
+    ":": "..... ..#.. ..#.. ..... ..#.. ..#.. .....",
+    ".": "..... ..... ..... ..... ..... .##.. .##..",
+    ",": "..... ..... ..... ..... .##.. ..#.. .#...",
+    "/": "....# ....# ...#. ..#.. .#... #.... #....",
+    "-": "..... ..... ..... ##### ..... ..... .....",
+    "+": "..... ..#.. ..#.. ##### ..#.. ..#.. .....",
+    "(": "...#. ..#.. .#... .#... .#... ..#.. ...#.",
+    ")": ".#... ..#.. ...#. ...#. ...#. ..#.. .#...",
+    "%": "##..# ##..# ...#. ..#.. .#... #..## #..##",
+    " ": "..... ..... ..... ..... ..... ..... .....",
+}
+_GLIFOS: dict[str, np.ndarray] = {
+    c: np.array([[ch == "#" for ch in linha] for linha in desc.split()], dtype=bool)
+    for c, desc in _GLIFOS_TEXTO.items()
+}
+_LARGURA_GLIFO = 6  # 5 colunas + 1 de espaço
+
+
+def _normalizar_texto(texto: str) -> str:
+    sem_acento = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode("ascii")
+    return "".join(c if c in _GLIFOS else " " for c in sem_acento.upper())
+
+
+def mascara_texto(texto: str, escala: int) -> np.ndarray:
+    """Máscara booleana do texto (fonte 5x7 ampliada ``escala`` vezes)."""
+    texto = _normalizar_texto(texto)
+    if not texto:
+        return np.zeros((7 * escala, 0), dtype=bool)
+    colunas = [np.pad(_GLIFOS[c], ((0, 0), (0, 1))) for c in texto]
+    return np.kron(np.concatenate(colunas, axis=1), np.ones((escala, escala), dtype=bool))
+
+
+def desenhar_retangulo(img: np.ndarray, x: int, y: int, w: int, h: int, cor) -> None:
+    h_img, w_img = img.shape[:2]
+    x0, y0, x1, y1 = max(0, x), max(0, y), min(w_img, x + w), min(h_img, y + h)
+    if x1 > x0 and y1 > y0:
+        img[y0:y1, x0:x1] = cor
+
+
+def desenhar_texto(img: np.ndarray, texto: str, x: int, y: int, escala: int, cor, fundo=(0, 0, 0)) -> int:
+    """Desenha ``texto`` com fundo escuro e devolve a altura ocupada (para empilhar linhas)."""
+    m = mascara_texto(texto, escala)
+    h, w = m.shape
+    pad = escala * 2
+    desenhar_retangulo(img, x - pad, y - pad, w + 2 * pad, h + 2 * pad, fundo)
+    h_img, w_img = img.shape[:2]
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(w_img, x + w), min(h_img, y + h)
+    if x1 > x0 and y1 > y0:
+        sub = m[y0 - y : y1 - y, x0 - x : x1 - x]
+        img[y0:y1, x0:x1][sub] = cor
+    return h + 3 * pad
+
+
+# ------------------------------------------------------------------- cena
+
+_PALETA_CAMERAS = [  # tom de fundo por câmera (facilita ver a troca no preview)
+    (40, 70, 110),
+    (45, 90, 70),
+    (100, 60, 60),
+    (80, 55, 110),
+    (95, 85, 45),
+]
+_CACHE_FUNDO: dict[tuple, np.ndarray] = {}
+
+
+def _fundo(indice: int, largura: int, altura: int) -> np.ndarray:
+    chave = (indice, largura, altura)
+    coluna = _CACHE_FUNDO.get(chave)
+    if coluna is None:
+        base = np.array(_PALETA_CAMERAS[indice % len(_PALETA_CAMERAS)], dtype=np.float32)
+        fator = np.linspace(0.45, 1.0, altura, dtype=np.float32)[:, None, None]
+        coluna = (base[None, None, :] * fator).astype(np.uint8)
+        if len(_CACHE_FUNDO) > 32:
+            _CACHE_FUNDO.clear()
+        _CACHE_FUNDO[chave] = coluna
+    img = np.empty((altura, largura, 3), dtype=np.uint8)
+    img[:] = coluna
+    return img
+
+
+def _anel(img: np.ndarray, cx: float, cy: float, raio: float, espessura: float, cor) -> None:
+    h, w = img.shape[:2]
+    r = int(raio + espessura + 1)
+    x0, x1 = max(0, int(cx) - r), min(w, int(cx) + r + 1)
+    y0, y1 = max(0, int(cy) - r), min(h, int(cy) + r + 1)
+    if x1 <= x0 or y1 <= y0:
+        return
+    yy, xx = np.ogrid[y0:y1, x0:x1]
+    d = np.hypot(xx - cx, yy - cy)
+    img[y0:y1, x0:x1][(d >= raio) & (d <= raio + espessura)] = cor
+
+
+def renderizar_cena(estado: dict[str, Any], agora_s: float, largura: int, altura: int) -> np.ndarray:
+    """Desenha a cena em pé (referencial do usuário, antes do espelho) em ``altura x largura``."""
+    img = _fundo(estado["camera_indice"], largura, altura)
+    menor = min(largura, altura)
+    esc = max(1, round(menor / 200))
+    margem = esc * 6
+    y = margem
+
+    # relógio de parede (com milissegundos) e dados da câmera
+    ms = int((agora_s % 1) * 1000)
+    hora = time.strftime("%H:%M:%S", time.localtime(agora_s))
+    y += desenhar_texto(img, f"{hora}.{ms:03d}", margem, y, esc * 2, (255, 255, 255))
+    y += desenhar_texto(img, estado["rotulo"], margem, y, esc, (230, 230, 230))
+    larg, alt, fps, kbps = estado["video"]
+    y += desenhar_texto(img, f"{larg}X{alt} {fps}FPS {kbps}KBPS ROT {estado['rotacao']}", margem, y, esc, (200, 200, 200))
+    if estado["dim"]:
+        y += desenhar_texto(img, "DIM SCREEN", margem, y, esc, (255, 255, 255))
+
+    # bloco em movimento (garante P-frames com conteúdo)
+    pos = abs(((agora_s * 0.5) % 2.0) - 1.0)
+    lado = max(4, int(menor * 0.06))
+    desenhar_retangulo(img, int(pos * (largura - lado)), int(altura * 0.55), lado, lado, (255, 255, 255))
+
+    # indicadores no rodapé: foco, ring light e flash
+    base = altura - margem
+    linhas: list[tuple[str, tuple[int, int, int]]] = []
+    if estado["foco_modo"] == "ponto" and estado["foco_xy"]:
+        fx, fy = estado["foco_xy"]
+        linhas.append((f"FOCO PONTO {fx:.2f} {fy:.2f}", COR_FOCO))
+    elif estado["foco_modo"] == "travado":
+        linhas.append(("AF/AE TRAVADO", COR_FOCO))
+    else:
+        linhas.append(("AF CONTINUO", (200, 200, 200)))
+    ring = estado["ring"]
+    if ring["ligado"]:
+        linhas.append((f"RING LIGHT {ring['brilho']}% {KELVIN[ring['temperatura']]}K", COR_LUZ[ring["temperatura"]]))
+    if not estado["tem_flash"]:
+        linhas.append(("SEM FLASH", (160, 160, 160)))
+    elif estado["flash_ligado"]:
+        linhas.append((f"FLASH {estado['flash_nivel']}/{estado['flash_maximo']}", COR_FLASH))
+    else:
+        linhas.append(("FLASH OFF", (160, 160, 160)))
+    altura_linha = 7 * esc + 6 * esc
+    topo = base - altura_linha * len(linhas)
+    for i, (texto, cor) in enumerate(linhas):
+        desenhar_texto(img, texto, margem, topo + i * altura_linha + esc * 2, esc, cor)
+    if estado["tem_flash"] and estado["flash_ligado"]:  # barra de segmentos do flash
+        seg_w, seg_h = esc * 8, esc * 4
+        for n in range(estado["flash_maximo"]):
+            cor = COR_FLASH if n < estado["flash_nivel"] else (70, 70, 70)
+            desenhar_retangulo(img, margem + n * (seg_w + esc * 2), topo - seg_h - esc * 4, seg_w, seg_h, cor)
+
+    # ring light: moldura luminosa na cor da temperatura
+    if ring["ligado"]:
+        cor = np.array(COR_LUZ[ring["temperatura"]], dtype=np.float32) * (ring["brilho"] / 100.0)
+        cor = tuple(int(c) for c in cor)
+        e = max(2, int(menor * 0.12 * ring["espessura"] / 100.0))
+        img[:e, :] = cor
+        img[-e:, :] = cor
+        img[:, :e] = cor
+        img[:, -e:] = cor
+
+    # ponto de foco (no referencial antes do espelho, para ficar onde o usuário clicou)
+    if estado["foco_modo"] == "ponto" and estado["foco_xy"]:
+        fx, fy = ponto_pre_espelho(*estado["foco_xy"], estado["espelho"]["horizontal"], estado["espelho"]["vertical"])
+        cx, cy = fx * (largura - 1), fy * (altura - 1)
+        raio = menor * 0.05
+        esp = max(2, esc)
+        _anel(img, cx, cy, raio, esp, COR_FOCO)
+        desenhar_retangulo(img, int(cx - raio * 1.5), int(cy - esp // 2), int(raio * 3), esp, COR_FOCO)
+        desenhar_retangulo(img, int(cx - esp // 2), int(cy - raio * 1.5), esp, int(raio * 3), COR_FOCO)
+    return img
+
+
+def cena_para_sensor(cena: np.ndarray, rotacao_graus: int) -> np.ndarray:
+    """Gira a cena em pé no sentido anti-horário, produzindo o buffer do sensor (o PC desfaz com ``rotacao_graus``)."""
+    return np.ascontiguousarray(np.rot90(cena, k=(rotacao_graus % 360) // 90))
+
+
+# --------------------------------------------------------------- codificador
+
+def separar_nals(annexb: bytes) -> list[bytes]:
+    """Divide um fluxo Annex-B em NAL units (cada uma mantendo o seu start code)."""
+    posicoes = []
+    i = 0
+    n = len(annexb)
+    while i + 3 <= n:
+        j = annexb.find(b"\x00\x00\x01", i)
+        if j < 0:
+            break
+        posicoes.append(j - 1 if j > 0 and annexb[j - 1] == 0 else j)
+        i = j + 3
+    if not posicoes:
+        return [annexb] if annexb else []
+    posicoes.append(n)
+    return [annexb[posicoes[k] : posicoes[k + 1]] for k in range(len(posicoes) - 1)]
+
+
+def _tipo_nal(nal: bytes) -> int:
+    inicio = 4 if nal.startswith(b"\x00\x00\x00\x01") else 3
+    return nal[inicio] & 0x1F
+
+
+def _com_start_code_de_4_bytes(nal: bytes) -> bytes:
+    """O protocolo exige start codes ``00 00 00 01`` em todas as NAL units."""
+    return nal if nal.startswith(b"\x00\x00\x00\x01") else b"\x00" + nal
+
+
+class CodificadorH264:
+    """libx264 Baseline sem B-frames, mesma configuração do encoder do celular."""
+
+    def __init__(self, largura: int, altura: int, fps: int, bitrate_kbps: int) -> None:
+        self.largura, self.altura, self.fps, self.bitrate_kbps = largura, altura, fps, bitrate_kbps
+        ctx = av.CodecContext.create("libx264", "w")
+        ctx.width, ctx.height = largura, altura
+        ctx.pix_fmt = "yuv420p"
+        ctx.framerate = fps
+        ctx.time_base = Fraction(1, fps)
+        ctx.bit_rate = bitrate_kbps * 1000
+        ctx.options = {
+            "profile": "baseline",
+            "preset": "ultrafast",
+            "tune": "zerolatency",
+            "g": str(fps * 2),
+            "bf": "0",
+            "forced-idr": "1",
+        }
+        self._ctx = ctx
+        self._pts = 0
+        self.config: bytes | None = None  # último SPS/PPS
+
+    def codificar(self, rgb: np.ndarray, forcar_idr: bool) -> list[tuple[TipoFrame, bytes]]:
+        """Codifica um quadro e devolve ``[(tipo, payload)]`` (CONFIG antes de cada IDR)."""
+        quadro = av.VideoFrame.from_ndarray(rgb, format="rgb24").reformat(format="yuv420p")
+        quadro.pts = self._pts
+        self._pts += 1
+        if forcar_idr:
+            quadro.pict_type = av.video.frame.PictureType.I
+        saida: list[tuple[TipoFrame, bytes]] = []
+        for pacote in self._ctx.encode(quadro):
+            dados = bytes(pacote)
+            nals = [_com_start_code_de_4_bytes(n) for n in separar_nals(dados)]
+            tipos = [_tipo_nal(n) for n in nals]
+            config = b"".join(n for n, t in zip(nals, tipos) if t in (7, 8))
+            imagem = b"".join(n for n, t in zip(nals, tipos) if t not in (7, 8))
+            if config:
+                self.config = config
+            if 5 in tipos:
+                if self.config:
+                    saida.append((TipoFrame.CONFIG, self.config))
+                saida.append((TipoFrame.IDR, imagem))
+            elif imagem:
+                saida.append((TipoFrame.P, imagem))
+        return saida
+
+
+# ---------------------------------------------------------------- servidor
+
+class SimuladorCelular:
+    """Servidor TCP real do protocolo (vídeo + controle) que simula um Galaxy S24.
+
+    ``porta_video``/``porta_controle`` aceitam ``0`` (porta efêmera); as portas efetivas
+    ficam em ``porta_video``/``porta_controle`` após :meth:`iniciar`.
+    """
+
+    def __init__(
+        self,
+        host: str = "0.0.0.0",
+        porta_video: int = PORTA_VIDEO,
+        porta_controle: int = PORTA_CONTROLE,
+        rotacao_dispositivo: int = 0,
+        video: tuple[int, int, int, int] = (1920, 1080, 30, 5000),
+        intervalo_telemetria_s: float = 5.0,
+        conexao: str = "usb",
+    ) -> None:
+        self.host = host
+        self.porta_video = porta_video
+        self.porta_controle = porta_controle
+        self.intervalo_telemetria_s = intervalo_telemetria_s
+        self.estado = EstadoCelular(rotacao_dispositivo, video, conexao)
+
+        self._parar = threading.Event()
+        self._trava = threading.RLock()  # estado + seq
+        self._trava_envio = threading.Lock()
+        self._seq = 0
+        self._srv_video: socket.socket | None = None
+        self._srv_controle: socket.socket | None = None
+        self._sock_controle: socket.socket | None = None
+        self._sock_video: socket.socket | None = None
+        self._idr_pendente = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self.comandos_recebidos: list[dict[str, Any]] = []
+        self.frames_enviados = 0
+
+    # --------------------------------------------------------------- ciclo
+    def iniciar(self) -> "SimuladorCelular":
+        self._srv_video = self._escutar(self.porta_video)
+        self._srv_controle = self._escutar(self.porta_controle)
+        self.porta_video = self._srv_video.getsockname()[1]
+        self.porta_controle = self._srv_controle.getsockname()[1]
+        alvos = (
+            (self._aceitar_controle, "sim-controle"),
+            (self._aceitar_video, "sim-aceita-video"),
+            (self._laco_video, "sim-video"),
+            (self._laco_telemetria, "sim-telemetria"),
+        )
+        for alvo, nome in alvos:
+            t = threading.Thread(target=alvo, name=nome, daemon=True)
+            t.start()
+            self._threads.append(t)
+        log.info("Simulador S24 ouvindo: controle %s:%d, vídeo %s:%d",
+                 self.host, self.porta_controle, self.host, self.porta_video)
+        return self
+
+    def parar(self) -> None:
+        self._parar.set()
+        for s in (self._srv_video, self._srv_controle, self._sock_controle, self._sock_video):
+            self._fechar(s)
+        for t in self._threads:
+            if t is not threading.current_thread():
+                t.join(3.0)
+        self._threads = []
+
+    def __enter__(self) -> "SimuladorCelular":
+        return self.iniciar()
+
+    def __exit__(self, *exc) -> None:
+        self.parar()
+
+    def _escutar(self, porta: int) -> socket.socket:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if sys.platform != "win32":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((self.host, porta))
+        s.listen(1)
+        s.settimeout(0.2)
+        return s
+
+    @staticmethod
+    def _fechar(s: socket.socket | None) -> None:
+        if s is None:
+            return
+        try:
+            s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            s.close()
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------ controle
+    def _aceitar(self, srv: socket.socket) -> socket.socket | None:
+        try:
+            sock, _ = srv.accept()
+        except socket.timeout:
+            return None
+        except OSError:
+            return None
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        return sock
+
+    def _aceitar_controle(self) -> None:
+        while not self._parar.is_set():
+            sock = self._aceitar(self._srv_controle)  # type: ignore[arg-type]
+            if sock is None:
+                continue
+            with self._trava:
+                self._fechar(self._sock_controle)  # nova conexão substitui a anterior
+                self._sock_controle = sock
+                self._seq = 0
+            log.info("Controle: cliente conectado")
+            threading.Thread(target=self._ler_controle, args=(sock,), name="sim-leitor", daemon=True).start()
+            self._enviar_sync(sock)
+
+    def _ler_controle(self, sock: socket.socket) -> None:
+        decod = DecodificadorLinhas()
+        sock.settimeout(0.5)
+        while not self._parar.is_set():
+            try:
+                dados = sock.recv(65536)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not dados:
+                break
+            for msg in decod.alimentar(dados):
+                self._tratar(sock, msg)
+        with self._trava:
+            if self._sock_controle is sock:
+                self._sock_controle = None
+        self._fechar(sock)
+        log.info("Controle: cliente desconectado")
+
+    def _tratar(self, sock: socket.socket, msg: dict[str, Any]) -> None:
+        with self._trava:
+            self.comandos_recebidos.append(msg)
+            extras, emitir = self.estado.aplicar(msg)
+        for e in extras:
+            self._enviar(sock, e)
+        if emitir:
+            self._enviar_sync(sock)
+
+    def _enviar(self, sock: socket.socket, mensagem: dict[str, Any]) -> bool:
+        try:
+            with self._trava_envio:
+                sock.sendall(codificar_mensagem(mensagem))
+            return True
+        except OSError:
+            return False
+
+    def _enviar_sync(self, sock: socket.socket | None = None) -> None:
+        with self._trava:
+            sock = sock or self._sock_controle
+            if sock is None or sock is not self._sock_controle:
+                return
+            self._seq += 1
+            snap = self.estado.snapshot(self._seq)
+        self._enviar(sock, snap)
+
+    def _laco_telemetria(self) -> None:
+        while not self._parar.wait(self.intervalo_telemetria_s):
+            self._enviar_sync()
+
+    # ----------------------------------------------- API para testes / uso manual
+    def definir_rotacao_dispositivo(self, graus: int) -> None:
+        """Simula girar o aparelho (modo ``automatico``); emite novo ``estado_sync``."""
+        with self._trava:
+            self.estado.rotacao_dispositivo = graus % 360
+        self._enviar_sync()
+
+    # --------------------------------------------------------------- vídeo
+    def _aceitar_video(self) -> None:
+        while not self._parar.is_set():
+            sock = self._aceitar(self._srv_video)  # type: ignore[arg-type]
+            if sock is None:
+                continue
+            sock.settimeout(2.0)
+            with self._trava:
+                self._fechar(self._sock_video)
+                self._sock_video = sock
+            self._idr_pendente.set()  # novo cliente: SPS/PPS + IDR imediatos
+            log.info("Vídeo: cliente conectado")
+
+    def _laco_video(self) -> None:
+        codificador: CodificadorH264 | None = None
+        proximo = time.monotonic()
+        t0 = time.monotonic()
+        while not self._parar.is_set():
+            sock = self._sock_video
+            if sock is None:
+                codificador = None
+                self._parar.wait(0.02)
+                proximo = time.monotonic()
+                continue
+            with self._trava:
+                render = self.estado.snapshot_render()
+            cfg = render["video"]
+            if codificador is None or (codificador.largura, codificador.altura, codificador.fps,
+                                       codificador.bitrate_kbps) != cfg:
+                codificador = CodificadorH264(*cfg)
+                self._idr_pendente.set()  # reconfiguração: SPS/PPS novos + IDR
+            largura, altura, fps, _ = cfg
+            rot = render["rotacao"]
+            w_cena, h_cena = (altura, largura) if rot % 180 == 90 else (largura, altura)
+            agora = time.time()
+            cena = renderizar_cena(render, agora, w_cena, h_cena)
+            sensor = cena_para_sensor(cena, rot)
+            forcar = self._idr_pendente.is_set()
+            self._idr_pendente.clear()
+            try:
+                for tipo, payload in codificador.codificar(sensor, forcar):
+                    ts = int((time.monotonic() - t0) * 1_000_000)
+                    sock.sendall(codificar_frame(FrameVideo(tipo, ts, rot, payload)))
+                    if tipo != TipoFrame.CONFIG:
+                        self.frames_enviados += 1
+            except OSError:
+                with self._trava:
+                    if self._sock_video is sock:
+                        self._sock_video = None
+                self._fechar(sock)
+                log.info("Vídeo: cliente desconectado")
+                continue
+            proximo += 1.0 / fps
+            atraso = proximo - time.monotonic()
+            if atraso > 0:
+                self._parar.wait(atraso)
+            else:
+                proximo = time.monotonic()  # atrasado: não acumula latência
+
+
+# --------------------------------------------------------------------- CLI
+
+def _resolucao(texto: str) -> tuple[int, int]:
+    try:
+        l, a = texto.lower().split("x")
+        return int(l), int(a)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError("use LARGURAxALTURA, ex.: 1280x720") from e
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Simulador de celular Galaxy S24 do CelCam Pro")
+    ap.add_argument("--host", default="0.0.0.0", help="endereço de escuta (padrão 0.0.0.0)")
+    ap.add_argument("--porta-video", type=int, default=PORTA_VIDEO)
+    ap.add_argument("--porta-controle", type=int, default=PORTA_CONTROLE)
+    ap.add_argument("--resolucao", type=_resolucao, default=(1920, 1080), help="ex.: 1280x720")
+    ap.add_argument("--fps", type=int, default=30, choices=FPS_VALIDOS)
+    ap.add_argument("--bitrate", type=int, default=5000, choices=BITRATES_KBPS, help="kbps")
+    ap.add_argument("--rotacao", type=int, default=0, choices=(0, 90, 180, 270),
+                    help="rotação do aparelho simulado (metadado dos frames)")
+    ap.add_argument("-v", "--verboso", action="store_true")
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if args.verboso else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
+    sim = SimuladorCelular(args.host, args.porta_video, args.porta_controle, args.rotacao,
+                           (*args.resolucao, args.fps, args.bitrate))
+    try:
+        sim.iniciar()
+    except OSError as e:
+        print(f"Não foi possível abrir as portas: {e}", file=sys.stderr)
+        return 1
+    print(f"Simulador S24 no ar: controle {sim.porta_controle}, vídeo {sim.porta_video}. Ctrl+C para sair.")
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        sim.parar()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

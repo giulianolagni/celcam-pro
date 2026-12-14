@@ -33,5 +33,35 @@ Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o *
 - 5545: controle NDJSON bidirecional.
 - mDNS: `_celcam._tcp.`
 
-## Mapa de módulos
-A preencher nas próximas tarefas (Android: `dominio/`, `camera/`, `rede/`, `servico/`, UI; Desktop: `rede/`, `video/`, `ui/`; `scripts/`).
+## Mapa de módulos (v1.0.0)
+
+### Android (`android/app/src/main/java/com/celcampro/`)
+| Pacote | Arquivos | Papel |
+|---|---|---|
+| `dominio/` | `ModelosCamera`, `MaquinaEstadoWebcam`, `ComandoWebcam`, `CalculadoraRotacao` | Núcleo puro/JVM: modelos, máquina de estados (troca traseira↔frontal, Ring Light × Dim Screen), rotação do stream |
+| `camera/` | `EnumeradorCameras`, `MontadorPerfis`, `MapeadorFoco`, `MotorCamera2`, `CodificadorVideo`, `GeometriaPreview` | Camera2 direto, enumeração completa de lentes, flash com força variável, foco por ponto, encoder H.264 `MediaCodec` |
+| `rede/` | `CodecProtocolo`, `ServidorStream`, `AnunciadorMdns` | Protocolo (5544/5545), servidor TCP, anúncio `_celcam._tcp.` |
+| `servico/` | `WebcamService` | `ForegroundService`, `WakeLock`, bateria/temperatura |
+| `ui/` | `PrincipalActivity`, `PrincipalViewModel`, `ControlesBottomSheet`, `GerenciadorPreview`, `GradeOverlayView`, `AnelFocoView`, `RingLightView`, `TelaEscuraOverlayView` | Views + View Binding + Canvas (sem Compose) |
+
+### Desktop (`desktop/celcam/`)
+| Pacote | Arquivos | Papel |
+|---|---|---|
+| `rede/` | `protocolo`, `cliente`, `ponte_adb`, `descoberta` | Codec puro do protocolo, cliente threaded com reconexão, `adb forward` automático, mDNS + IP manual |
+| `video/` | `decodificador`, `processador`, `pipeline`, `webcam_virtual` | Decoder H.264 (PyAV), rotação/espelho/Fit-Fill, pipeline, webcam virtual com fallback gracioso |
+| `ui/` | `janela_principal`, `painel_controles`, `preview_widget`, `geometria`, `ponte_qt`, `tema` | PySide6: preview com foco por clique, controles, telemetria |
+| `app.py`, `__main__.py` | | Ponto de entrada (`python -m celcam` / `celcam`) |
+
+### Scripts e protocolo
+- `scripts/simulador_celular.py`: simulador Galaxy S24 (servidor real 5544/5545, H.264 via PyAV, 3 traseiras + 2 frontais, flash 5 níveis; desenha relógio, câmera, flash, ring light e ponto de foco).
+- `scripts/instalar_webcam_win.ps1`, `scripts/instalar_webcam_linux.sh`: instalação do driver de webcam virtual.
+- `protocolo/PROTOCOLO.md` e `protocolo/comandos.schema.json`: contrato único.
+
+## Testes (contagem real em 2026-12-14)
+- **Android (JVM, JUnit 4):** 106 testes, 0 falhas (`./gradlew test assembleDebug` em `android/`).
+- **Desktop (pytest):** 158 testes, 0 falhas (`.venv/Scripts/python.exe -m pytest -v` em `desktop/`), dos quais 29 em `test_simulador.py` (regras do celular simulado, cena, encoder) e 26 em `test_e2e_simulador.py` (cliente Desktop real <-> simulador, com validação de toda mensagem de controle contra o JSON Schema).
+
+## Decisões da Tarefa 7
+- O simulador aceita porta `0` (efêmera) para os testes E2E não conflitarem com 5544/5545.
+- O `DecodificadorH264` não alimenta mais SPS/PPS avulsos ao libavcodec (que os rejeita como pacote isolado): guarda-os e os prefixa ao próximo IDR.
+- Os payloads do simulador usam sempre start code de 4 bytes (`00 00 00 01`), como exige o protocolo.

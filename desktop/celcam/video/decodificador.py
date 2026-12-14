@@ -21,6 +21,16 @@ from ..rede.protocolo import FrameVideo, TipoFrame
 log = logging.getLogger(__name__)
 
 
+def _contem_sps(payload: bytes) -> bool:
+    """``True`` se o Annex-B já traz um SPS (NAL tipo 7) em linha."""
+    i = payload.find(b"\x00\x00\x01")
+    while 0 <= i < len(payload) - 3:
+        if payload[i + 3] & 0x1F == 7:
+            return True
+        i = payload.find(b"\x00\x00\x01", i + 3)
+    return False
+
+
 @dataclass(frozen=True)
 class FrameDecodificado:
     """Imagem RGB (altura x largura x 3, uint8) com os metadados do protocolo."""
@@ -45,14 +55,16 @@ class DecodificadorH264:
             if frame.payload != self._config:
                 self._config = frame.payload
                 self._recriar_contexto()
-            # SPS/PPS isolados não geram imagem; alimentar o decodificador é inofensivo.
-            self._alimentar(frame.payload, frame)
+            # SPS/PPS isolados não são um access unit: o libavcodec os rejeita como pacote
+            # avulso. Ficam guardados e são prefixados ao próximo IDR.
             return []
 
         if frame.tipo == TipoFrame.IDR:
             if self._ctx is None:
                 self._recriar_contexto()
             self._aguardando_idr = False
+            if self._config and not _contem_sps(frame.payload):
+                frame = FrameVideo(frame.tipo, frame.timestamp_us, frame.rotacao_graus, self._config + frame.payload)
         elif self._aguardando_idr or self._ctx is None:
             return []  # P antes do primeiro IDR: descartar
 

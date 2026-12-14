@@ -22,4 +22,13 @@ Veja `protocolo/PROTOCOLO.md` para o contrato completo.
 
 ## Status
 
-Em construção (v1.0.0). Detalhes do ambiente e decisões em `docs/CONTEXTO_GERAL.md`.
+v1.0.0. Detalhes do ambiente, mapa de módulos e decisões em `docs/CONTEXTO_GERAL.md`.
+
+## Testar sem celular (simulador)
+
+```
+cd desktop
+.venv/Scripts/python.exe ../scripts/simulador_celular.py          # servidor S24 simulado em 5544/5545
+.venv/Scripts/python.exe -m celcam                                 # app desktop: conectar em 127.0.0.1
+.venv/Scripts/python.exe -m pytest -v                              # suíte completa (inclui E2E)
+```
