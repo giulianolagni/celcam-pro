@@ -16,6 +16,11 @@
         android:paddingEnd="@dimen/margem_tela"
         android:paddingBottom="@dimen/espaco_24">
 
+        <!-- Alça de arrasto (alvo de toque de 48dp que também expande/recolhe a sheet). -->
+        <com.google.android.material.bottomsheet.BottomSheetDragHandleView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -411,10 +416,13 @@
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/botaoEncerrar"
-            style="@style/Widget.Material3.Button.TextButton"
-            android:layout_width="wrap_content"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/espaco_24"
-            android:text="@string/encerrar_webcam" />
+            android:minHeight="@dimen/altura_alvo_toque"
+            android:text="@string/encerrar_webcam"
+            android:textColor="?attr/colorError"
+            app:strokeColor="?attr/colorError" />
     </LinearLayout>
 </androidx.core.widget.NestedScrollView>

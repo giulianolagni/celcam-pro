@@ -230,3 +230,109 @@ def test_cliente_sem_servidor_nao_levanta_excecao_e_desconecta_rapido():
     cli.desconectar()
     assert time.monotonic() - inicio < 3
     assert not cli.ativo
+
+
+# ------------------------------------------- fechamento/reconexão concorrente
+# Regressão do "[WinError 10038] Foi tentada uma operação em algum item que não é um soquete".
+
+class SocketQueFalhaSeFechado:
+    """Imita o Windows: ``recv`` bloqueia e, se o handle é fechado por outra thread,
+    levanta ``OSError`` 10038; chamar ``recv`` depois de fechado também levanta."""
+
+    def __init__(self):
+        self.fechado = threading.Event()
+        self.recv_apos_fechar = 0
+        self.em_recv = threading.Event()
+
+    def recv(self, _n):
+        if self.fechado.is_set():
+            self.recv_apos_fechar += 1
+            raise OSError(10038, "Foi tentada uma operação em algum item que não é um soquete")
+        self.em_recv.set()
+        self.fechado.wait(5)
+        raise OSError(10038, "Foi tentada uma operação em algum item que não é um soquete")
+
+    def sendall(self, _dados):
+        if self.fechado.is_set():
+            raise OSError(10038, "Foi tentada uma operação em algum item que não é um soquete")
+
+    def shutdown(self, _how):
+        self.fechado.set()
+
+    def close(self):
+        self.fechado.set()
+
+
+@pytest.mark.parametrize("canal", ["controle", "video"])
+def test_leitor_sai_em_silencio_quando_o_socket_e_fechado_por_outra_thread(canal):
+    cli = ClienteCelCam("127.0.0.1", 1, 1, reconectar=False)
+    cli._controle_ok.set()
+    falso = SocketQueFalhaSeFechado()
+    assert cli._registrar_socket(canal, falso)
+    ler = cli._ler_controle if canal == "controle" else cli._ler_video
+    resultado = []
+
+    def laco():
+        try:
+            ler(falso)
+            resultado.append("ok")
+        except BaseException as e:  # noqa: BLE001
+            resultado.append(e)
+
+    t = threading.Thread(target=laco, daemon=True)
+    t.start()
+    assert falso.em_recv.wait(3)
+    cli._fechar_socket(canal)  # fechamento concorrente (reconexão/desconexão)
+    t.join(3)
+    assert not t.is_alive()
+    assert resultado == ["ok"]  # nenhum OSError 10038 propagado
+    assert falso.recv_apos_fechar == 0
+
+
+def test_leitor_nao_chama_recv_em_socket_ja_fechado():
+    cli = ClienteCelCam("127.0.0.1", 1, 1, reconectar=False)
+    cli._controle_ok.set()
+    falso = SocketQueFalhaSeFechado()
+    assert cli._registrar_socket("video", falso)
+    cli._fechar_socket("video")
+    cli._ler_video(falso)
+    assert falso.recv_apos_fechar == 0
+
+
+def test_registrar_socket_apos_parar_fecha_o_socket_sem_vazar():
+    cli = ClienteCelCam("127.0.0.1", 1, 1)
+    cli._parar.set()
+    falso = SocketQueFalhaSeFechado()
+    assert cli._registrar_socket("controle", falso) is False
+    assert falso.fechado.is_set()
+    assert cli._sock_controle is None
+
+
+def test_conectar_e_desconectar_em_rajada_nao_gera_erro_espurio(celular):
+    """Encerra/reconecta o cliente repetidamente, inclusive derrubando o controle no meio,
+    e garante que nenhuma exceção de thread nem evento de erro de socket chegue à UI."""
+    excecoes = []
+    antigo = threading.excepthook
+    threading.excepthook = lambda args: excecoes.append(args.exc_value)
+    eventos = []
+    try:
+        cli = ClienteCelCam("127.0.0.1", celular.porta_controle, celular.porta_video)
+        cli.ouvir(eventos.append)
+        for i in range(8):
+            cli.conectar()
+            if i % 2 == 0:
+                esperar(lambda: cli.estado_conexao == CONECTADO, tempo=3.0)
+                celular.derrubar_controle()  # queda do controle: vídeo é refeito
+                time.sleep(0.05)
+            cli.desconectar()
+            assert not cli.ativo
+    finally:
+        threading.excepthook = antigo
+
+    assert excecoes == []
+    suspeitos = ("10038", "não é um soquete", "Bad file descriptor", "closed")
+    for e in eventos:
+        detalhe = str(e.dados.get("detalhe", ""))
+        if e.nome in ("conexao", "video") and detalhe:
+            assert not any(s in detalhe for s in suspeitos), (e.nome, detalhe)
+    assert cli.estado_conexao == "desconectado"

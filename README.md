@@ -22,7 +22,7 @@ Veja `protocolo/PROTOCOLO.md` para o contrato completo.
 
 ## Status
 
-v1.0.0. Detalhes do ambiente, mapa de módulos e decisões em `docs/CONTEXTO_GERAL.md`.
+v1.0.1. Detalhes do ambiente, mapa de módulos e decisões em `docs/CONTEXTO_GERAL.md`.
 
 ## Testar sem celular (simulador)
 

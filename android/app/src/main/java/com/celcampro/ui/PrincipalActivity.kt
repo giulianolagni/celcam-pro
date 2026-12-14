@@ -156,9 +156,19 @@ class PrincipalActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
 
+    /**
+     * Android 17+: o NSD (mDNS) recusa o registro com "Missing local network permission" sem
+     * `ACCESS_LOCAL_NETWORK`, mesmo com targetSdk 35 (visto no Galaxy S24+). Sem ela o USB
+     * (`adb forward`, loopback) segue funcionando; só a descoberta automática no Wi-Fi depende dela.
+     */
+    private fun temRedeLocal() =
+        Build.VERSION.SDK_INT < API_REDE_LOCAL ||
+            ContextCompat.checkSelfPermission(this, PERMISSAO_REDE_LOCAL) == PackageManager.PERMISSION_GRANTED
+
     private fun permissoesFaltando(): Array<String> = buildList {
         if (!temCamera()) add(Manifest.permission.CAMERA)
         if (!temNotificacoes()) add(Manifest.permission.POST_NOTIFICATIONS)
+        if (!temRedeLocal()) add(PERMISSAO_REDE_LOCAL)
     }.toTypedArray()
 
     private fun iniciarSePossivel() {
@@ -172,8 +182,8 @@ class PrincipalActivity : AppCompatActivity() {
             return
         }
         binding.painelPermissao.visibility = View.GONE
-        // Notificações são pedidas uma vez; a negação não bloqueia o serviço.
-        if (!pediuPermissoes && !temNotificacoes()) {
+        // Notificações e rede local são pedidas uma vez; a negação não bloqueia o serviço.
+        if (!pediuPermissoes && (!temNotificacoes() || !temRedeLocal())) {
             pediuPermissoes = true
             pedidoPermissoes.launch(permissoesFaltando())
             return
@@ -516,5 +526,9 @@ class PrincipalActivity : AppCompatActivity() {
     private companion object {
         const val TAG_CONTROLES = "controles"
         const val DURACAO_GIRO_MS = 200L
+
+        /** Android 17 (API 37): permissão de execução para acessar a rede local. */
+        const val API_REDE_LOCAL = 37
+        const val PERMISSAO_REDE_LOCAL = "android.permission.ACCESS_LOCAL_NETWORK"
     }
 }

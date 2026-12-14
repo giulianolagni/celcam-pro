@@ -46,6 +46,8 @@ class ServidorStream(
     private val aoPrecisarQuadroChave: () -> Unit,
     private val portaVideo: Int = ProtocoloCelCam.PORTA_VIDEO,
     private val portaControle: Int = ProtocoloCelCam.PORTA_CONTROLE,
+    /** Cria os `ServerSocket`s (injetável nos testes para simular recusa do sistema). */
+    private val fabricaSocket: () -> ServerSocket = { ServerSocket() },
 ) {
     private val escopo = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val trava = Any()
@@ -73,7 +75,10 @@ class ServidorStream(
     /** `usb` quando o controle chega por loopback (`adb forward`), `wifi` por outro endereço. */
     val conexao: StateFlow<TipoConexao> = _conexao.asStateFlow()
 
-    /** Abre as portas e começa a aceitar clientes. Lança [IOException] se uma porta estiver ocupada. */
+    /**
+     * Abre as portas e começa a aceitar clientes. Lança [IOException] se uma porta estiver ocupada
+     * ou se o sistema recusar o socket (`SecurityException` é convertida); nada fica aberto.
+     */
     fun iniciar() {
         synchronized(trava) {
             check(servidorVideo == null) { "Servidor já iniciado" }
@@ -104,13 +109,17 @@ class ServidorStream(
         escopo.cancel()
     }
 
-    private fun abrir(porta: Int): ServerSocket = ServerSocket().apply {
-        reuseAddress = true
+    private fun abrir(porta: Int): ServerSocket = fabricaSocket().apply {
         try {
+            reuseAddress = true
             bind(InetSocketAddress(porta))
         } catch (e: IOException) {
             runCatching { close() }
             throw e
+        } catch (e: SecurityException) {
+            // Ex.: Android 17+ sem permissão de rede local. Vira IOException: o chamador já trata.
+            runCatching { close() }
+            throw IOException("Sem permissão para abrir a porta $porta: ${e.message}", e)
         }
     }
 
@@ -122,6 +131,11 @@ class ServidorStream(
                 } catch (e: IOException) {
                     if (servidor.isClosed) break
                     Log.w(TAG, "Falha ao aceitar cliente de $nome", e)
+                    delay(200)
+                    continue
+                } catch (e: SecurityException) {
+                    // Conexão recusada pela política de rede local: segue aceitando as demais (USB).
+                    Log.w(TAG, "Cliente de $nome recusado pelo sistema", e)
                     delay(200)
                     continue
                 }
