@@ -52,6 +52,7 @@ def main(argv: list[str] | None = None) -> int:
 
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("CelCam Pro")
+    app.setQuitOnLastWindowClosed(True)  # o X encerra de vez; a bandeja só recebe a janela minimizada
     app.setStyleSheet(tema.FOLHA_ESTILO)
     janela = JanelaPrincipal(
         largura_saida=args.saida[0],
