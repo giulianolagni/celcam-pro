@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Formas -->
+    <style name="ShapeAppearance.CelCamPro.Sheet" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSizeTopLeft">@dimen/raio_sheet</item>
+        <item name="cornerSizeTopRight">@dimen/raio_sheet</item>
+        <item name="cornerSizeBottomLeft">0dp</item>
+        <item name="cornerSizeBottomRight">0dp</item>
+    </style>
+
+    <style name="Widget.CelCamPro.BottomSheet" parent="Widget.Material3.BottomSheet.Modal">
+        <item name="shapeAppearance">@style/ShapeAppearance.CelCamPro.Sheet</item>
+        <item name="shapeAppearanceOverlay">@null</item>
+        <item name="backgroundTint">?attr/colorSurface</item>
+    </style>
+
+    <!-- Texto -->
+    <style name="TextAppearance.CelCamPro.Metrica" parent="TextAppearance.Material3.LabelMedium">
+        <item name="android:textSize">@dimen/texto_metrica</item>
+        <item name="android:fontFeatureSettings">"tnum"</item>
+        <item name="android:textColor">?attr/colorOnSurface</item>
+    </style>
+
+    <style name="TextAppearance.CelCamPro.MetricaSecundaria" parent="TextAppearance.CelCamPro.Metrica">
+        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
+    </style>
+
+    <style name="TextAppearance.CelCamPro.Secao" parent="TextAppearance.Material3.LabelLarge">
+        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0.08</item>
+    </style>
+
+    <style name="TextAppearance.CelCamPro.Titulo" parent="TextAppearance.Material3.TitleMedium">
+        <item name="android:textColor">?attr/colorOnSurface</item>
+    </style>
+
+    <style name="TextAppearance.CelCamPro.Corpo" parent="TextAppearance.Material3.BodyMedium">
+        <item name="android:textColor">?attr/colorOnSurface</item>
+    </style>
+
+    <style name="TextAppearance.CelCamPro.ValorNumerico" parent="TextAppearance.Material3.LabelLarge">
+        <item name="android:fontFeatureSettings">"tnum"</item>
+        <item name="android:textColor">?attr/colorOnSurface</item>
+    </style>
+
+    <!-- Botões de atalho (ícone, 48dp): acento só quando marcado. -->
+    <style name="Widget.CelCamPro.BotaoAtalho" parent="Widget.Material3.Button.IconButton">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">@dimen/altura_alvo_toque</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="iconSize">@dimen/tamanho_icone</item>
+        <item name="iconTint">@color/seletor_icone_atalho</item>
+        <item name="backgroundTint">@color/seletor_fundo_atalho</item>
+        <item name="cornerRadius">@dimen/raio_interno</item>
+        <item name="iconPadding">0dp</item>
+        <item name="android:paddingStart">0dp</item>
+        <item name="android:paddingEnd">0dp</item>
+    </style>
+
+    <!-- Seletores (chips de escolha única). -->
+    <style name="Widget.CelCamPro.Chip" parent="Widget.Material3.Chip.Filter">
+        <item name="android:textAppearance">@style/TextAppearance.CelCamPro.ValorNumerico</item>
+        <item name="checkedIconVisible">false</item>
+        <item name="chipMinHeight">36dp</item>
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearanceOverlay.CelCamPro.Chip</item>
+    </style>
+
+    <style name="ShapeAppearanceOverlay.CelCamPro.Chip" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">@dimen/raio_interno</item>
+    </style>
+
+    <!-- Selo pequeno (ex.: "AF/AE travado"): superfície + borda de 1dp, sem cor chapada. -->
+    <style name="Widget.CelCamPro.Selo" parent="">
+        <item name="android:background">@drawable/fundo_selo</item>
+        <item name="android:textAppearance">@style/TextAppearance.CelCamPro.Metrica</item>
+        <item name="android:paddingStart">@dimen/espaco_8</item>
+        <item name="android:paddingEnd">@dimen/espaco_8</item>
+        <item name="android:paddingTop">@dimen/espaco_4</item>
+        <item name="android:paddingBottom">@dimen/espaco_4</item>
+    </style>
+
+    <style name="Widget.CelCamPro.Divisor" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">@dimen/borda_fina</item>
+        <item name="android:background">?attr/colorOutline</item>
+    </style>
+
+    <style name="Widget.CelCamPro.Slider" parent="Widget.Material3.Slider">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+    </style>
+</resources>

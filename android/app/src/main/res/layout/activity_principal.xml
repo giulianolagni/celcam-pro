@@ -1,0 +1,273 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/raiz"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    tools:context=".ui.PrincipalActivity">
+
+    <!-- Preview: textura + grade + anel de foco. Toque = foco; toque longo = trava AF/AE. -->
+    <FrameLayout
+        android:id="@+id/containerPreview"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="?android:attr/colorBackground"
+        app:layout_constraintBottom_toTopOf="@id/barraAtalhos"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/barraSuperior">
+
+        <TextureView
+            android:id="@+id/texturaPreview"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <com.celcampro.ui.GradeOverlayView
+            android:id="@+id/gradePreview"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <com.celcampro.ui.AnelFocoView
+            android:id="@+id/anelFoco"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <TextView
+            android:id="@+id/seloFocoTravado"
+            style="@style/Widget.CelCamPro.Selo"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:layout_margin="@dimen/margem_tela"
+            android:drawablePadding="@dimen/espaco_4"
+            android:gravity="center_vertical"
+            android:text="@string/status_foco_travado"
+            android:visibility="gone"
+            app:drawableStartCompat="@drawable/ic_cadeado"
+            app:drawableTint="?attr/colorPrimary" />
+    </FrameLayout>
+
+    <!-- Moldura do Ring Light: acima do preview, abaixo das barras. -->
+    <com.celcampro.ui.RingLightView
+        android:id="@+id/ringLight"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <!-- Barra superior discreta: superfície + borda sutil de 1dp. -->
+    <LinearLayout
+        android:id="@+id/barraSuperior"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:background="@drawable/fundo_barra_superior"
+        android:orientation="vertical"
+        android:paddingStart="@dimen/margem_tela"
+        android:paddingTop="@dimen/espaco_8"
+        android:paddingEnd="@dimen/margem_tela"
+        android:paddingBottom="@dimen/espaco_8"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:id="@+id/iconeConexao"
+                android:layout_width="@dimen/tamanho_icone_pequeno"
+                android:layout_height="@dimen/tamanho_icone_pequeno"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_wifi"
+                app:tint="?attr/colorOnSurfaceVariant" />
+
+            <TextView
+                android:id="@+id/textoConexao"
+                android:textAppearance="@style/TextAppearance.CelCamPro.Metrica"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/espaco_4"
+                android:text="@string/status_servico_iniciando" />
+
+            <TextView
+                android:id="@+id/textoIp"
+                android:textAppearance="@style/TextAppearance.CelCamPro.MetricaSecundaria"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/espaco_8"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1" />
+
+            <ImageView
+                android:id="@+id/iconeBateria"
+                android:layout_width="@dimen/tamanho_icone_pequeno"
+                android:layout_height="@dimen/tamanho_icone_pequeno"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_bateria"
+                app:tint="?attr/colorOnSurfaceVariant" />
+
+            <TextView
+                android:id="@+id/textoBateria"
+                android:textAppearance="@style/TextAppearance.CelCamPro.Metrica"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/espaco_4" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/espaco_4"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <View
+                android:layout_width="@dimen/tamanho_indicador"
+                android:layout_height="@dimen/tamanho_indicador"
+                android:background="@drawable/indicador_ativo"
+                android:importantForAccessibility="no" />
+
+            <TextView
+                android:id="@+id/textoCameraAtiva"
+                android:textAppearance="@style/TextAppearance.CelCamPro.Metrica"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/espaco_8"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1" />
+
+            <TextView
+                android:id="@+id/textoVideo"
+                android:textAppearance="@style/TextAppearance.CelCamPro.Metrica"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/espaco_8" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Atalhos rápidos. -->
+    <LinearLayout
+        android:id="@+id/barraAtalhos"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:background="@drawable/fundo_barra_inferior"
+        android:orientation="horizontal"
+        android:paddingStart="@dimen/espaco_8"
+        android:paddingTop="@dimen/espaco_8"
+        android:paddingEnd="@dimen/espaco_8"
+        android:paddingBottom="@dimen/espaco_8"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/atalhoInverter"
+            style="@style/Widget.CelCamPro.BotaoAtalho"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/altura_alvo_toque"
+            android:layout_weight="1"
+            android:contentDescription="@string/atalho_inverter_camera"
+            android:tooltipText="@string/atalho_inverter_camera"
+            app:icon="@drawable/ic_inverter_camera" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/atalhoEspelhar"
+            style="@style/Widget.CelCamPro.BotaoAtalho"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/altura_alvo_toque"
+            android:layout_weight="1"
+            android:contentDescription="@string/atalho_espelhar"
+            android:tooltipText="@string/atalho_espelhar"
+            app:icon="@drawable/ic_espelho" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/atalhoGrade"
+            style="@style/Widget.CelCamPro.BotaoAtalho"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/altura_alvo_toque"
+            android:layout_weight="1"
+            android:contentDescription="@string/atalho_grade"
+            android:tooltipText="@string/atalho_grade"
+            app:icon="@drawable/ic_grade" />
+
+        <!-- Ring Light na frontal; Flash na traseira (ícone e ação trocam em tempo de execução). -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/atalhoLuz"
+            style="@style/Widget.CelCamPro.BotaoAtalho"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/altura_alvo_toque"
+            android:layout_weight="1"
+            android:contentDescription="@string/atalho_flash"
+            android:tooltipText="@string/atalho_flash"
+            app:icon="@drawable/ic_flash" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/atalhoDim"
+            style="@style/Widget.CelCamPro.BotaoAtalho"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/altura_alvo_toque"
+            android:layout_weight="1"
+            android:contentDescription="@string/atalho_dim"
+            android:tooltipText="@string/atalho_dim"
+            app:icon="@drawable/ic_dim" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/atalhoControles"
+            style="@style/Widget.CelCamPro.BotaoAtalho"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/altura_alvo_toque"
+            android:layout_weight="1"
+            android:contentDescription="@string/atalho_controles"
+            android:tooltipText="@string/atalho_controles"
+            app:icon="@drawable/ic_controles" />
+    </LinearLayout>
+
+    <!-- Câmera sem permissão: único CTA da tela enquanto aparece. -->
+    <LinearLayout
+        android:id="@+id/painelPermissao"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="@dimen/margem_tela"
+        android:layout_marginEnd="@dimen/margem_tela"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="@id/containerPreview"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="@id/containerPreview">
+
+        <TextView
+            android:id="@+id/textoPermissao"
+            android:textAppearance="@style/TextAppearance.CelCamPro.Corpo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:text="@string/permissao_camera_necessaria" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/botaoPermissao"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/espaco_16"
+            android:text="@string/permissao_camera_pedir" />
+    </LinearLayout>
+
+    <!-- Dim Screen: preto OLED por cima de tudo. -->
+    <com.celcampro.ui.TelaEscuraOverlayView
+        android:id="@+id/telaEscura"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+</androidx.constraintlayout.widget.ConstraintLayout>

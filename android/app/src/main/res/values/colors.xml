@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Paleta do tema escuro de estúdio. Layouts e estilos usam apenas atributos de tema (?attr/...). -->
+    <color name="fundo">#0D0F12</color>
+    <color name="superficie">#14171B</color>
+    <color name="superficie_alta">#1F242A</color>
+    <color name="superficie_mais_alta">#272D34</color>
+    <color name="contorno">#39414A</color>
+    <color name="contorno_suave">#262C33</color>
+    <color name="texto">#E7EAEE</color>
+    <color name="texto_secundario">#9BA4AF</color>
+
+    <!-- Acento único: só em estado ativo e indicadores pequenos. -->
+    <color name="acento">#35D0BA</color>
+    <color name="sobre_acento">#00201B</color>
+    <color name="acento_container">#12423C</color>
+    <color name="sobre_acento_container">#BDF2EA</color>
+    <color name="erro">#FF7A70</color>
+    <color name="sobre_erro">#3A0905</color>
+
+    <!-- Cores físicas do Ring Light (temperatura de cor) e preto OLED do Dim Screen. -->
+    <color name="ring_quente">#FFB46B</color>
+    <color name="ring_neutra">#FFF1E0</color>
+    <color name="ring_fria">#D2E1FF</color>
+    <color name="preto_dim">#000000</color>
+</resources>

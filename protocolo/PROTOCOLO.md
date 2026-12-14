@@ -1,0 +1,205 @@
+# Protocolo CelCam Pro v1
+
+Contrato único entre o app Android (servidor) e o app Desktop (cliente). Versão do protocolo: **1**.
+
+O **celular é o servidor** e a **fonte única de verdade** do estado. O PC conecta, recebe estado e vídeo, e envia comandos. O PC nunca altera seu estado local de forma otimista: ele só reflete o que chega em `estado_sync`.
+
+| Canal | Porta TCP | Conteúdo |
+|---|---|---|
+| Vídeo | `5544` | H.264 Annex-B emoldurado (binário), sentido celular -> PC |
+| Controle | `5545` | NDJSON bidirecional |
+
+- Ambos os sockets usam `TCP_NODELAY` (nos dois lados).
+- Descoberta Wi-Fi: mDNS/NSD, tipo de serviço `_celcam._tcp.`, porta anunciada `5545` (controle), com atributo TXT `video=5544` e `proto=1`.
+- USB: o PC executa `adb forward tcp:5544 tcp:5544` e `adb forward tcp:5545 tcp:5545` e conecta em `127.0.0.1`.
+- Ordem de conexão do cliente: conectar o controle (5545) e depois o vídeo (5544). Um cliente por vez; uma nova conexão de vídeo ou controle substitui a anterior.
+- Toda a comunicação binária e textual é UTF-8 / big-endian (rede).
+
+---
+
+## 1. Canal de vídeo (porta 5544)
+
+Fluxo contínuo de frames. Cada frame é:
+
+```
+Offset  Tam  Tipo            Campo
+0       4    uint32 BE       tamanho_payload (bytes do payload, sem contar o cabeçalho)
+4       1    uint8           tipo
+5       8    int64 BE        timestamp_us
+13      2    uint16 BE       rotacao_graus
+15      N    bytes           payload (N = tamanho_payload)
+```
+
+Cabeçalho = **15 bytes** fixos. Tamanho total do frame = `15 + tamanho_payload`.
+
+### Campos
+- `tamanho_payload`: 0 < N <= 16 777 216 (16 MiB). Valor fora disso = erro de protocolo (fechar conexão).
+- `tipo`:
+  - `0` = SPS/PPS (NAL units de configuração, com start codes, `00 00 00 01 [SPS] 00 00 00 01 [PPS]`)
+  - `1` = IDR (quadro-chave)
+  - `2` = P-FRAME (quadro não-chave)
+- `timestamp_us`: microssegundos, relógio monotônico do celular (`presentationTimeUs` do `MediaCodec`). Base arbitrária, apenas crescente. Frames tipo 0 repetem o timestamp do IDR seguinte (ou 0 se enviado isoladamente).
+- `rotacao_graus`: rotação **horária**, em graus, que o PC deve aplicar ao frame decodificado para exibi-lo em pé. Valores válidos: `0`, `90`, `180`, `270`. Mudanças de orientação do aparelho atualizam apenas esse metadado (o stream não é recodificado).
+- `payload`: bitstream H.264 **Annex-B** (start codes `00 00 00 01`). Perfil Baseline ou Main, sem B-frames. Um payload tipo 1 ou 2 contém exatamente um access unit.
+
+### Regras
+1. Ao conectar um novo cliente de vídeo, o servidor envia imediatamente um frame tipo `0` (SPS/PPS em cache) e pede um IDR ao encoder; o primeiro frame de imagem enviado a esse cliente deve ser tipo `1`. Frames P anteriores ao primeiro IDR não são enviados.
+2. SPS/PPS também são reenviados (tipo `0`) antes de cada IDR após reconfiguração do encoder (mudança de resolução, FPS ou bitrate).
+3. O cliente deve acumular bytes e fazer o parse de forma robusta a fragmentação TCP (um frame pode chegar em vários `recv`, e vários frames em um `recv`).
+4. Se o cliente for lento, o servidor descarta frames P pendentes e envia um novo IDR em vez de acumular latência.
+5. Não há mensagens do cliente para o servidor neste canal.
+
+### Exemplo (hexadecimal)
+Frame IDR de 3 bytes de payload, timestamp 1 000 000 us, rotação 90:
+
+```
+00 00 00 03                      tamanho_payload = 3
+01                               tipo = IDR
+00 00 00 00 00 0F 42 40          timestamp_us = 1000000
+00 5A                            rotacao_graus = 90
+65 88 84                         payload
+```
+
+---
+
+## 2. Canal de controle (porta 5545)
+
+- Codificação: **NDJSON**. Cada mensagem é um objeto JSON em **uma única linha** UTF-8 terminada em `\n`. O JSON não pode conter `\n` literal (use serialização compacta). `\r\n` deve ser tolerado na leitura.
+- Todo objeto tem o campo obrigatório `"tipo"` (string) que identifica a mensagem.
+- Linhas vazias são ignoradas. Linhas inválidas ou com `tipo` desconhecido são ignoradas pelo receptor e (opcionalmente) respondidas com `erro`; nunca fecham a conexão.
+- Campos desconhecidos devem ser ignorados (compatibilidade futura).
+- Comandos com campos opcionais são **parciais**: só os campos presentes são alterados.
+- O servidor processa comandos em ordem e, **após aplicar qualquer alteração** (vinda do PC, do toque no celular ou de mudança de bateria/temperatura), emite um novo `estado_sync` completo. Não há ACK por comando; o `estado_sync` é a confirmação.
+- Esquema formal: `protocolo/comandos.schema.json` (JSON Schema 2020-12).
+
+### 2.1 Mensagens do celular para o PC
+
+#### `estado_sync` (estado completo)
+Enviado (a) imediatamente após a conexão do controle, (b) a cada alteração de qualquer campo e (c) no máximo a cada 5 s para telemetria (bateria/temperatura). `seq` é um contador inteiro crescente por conexão, iniciado em 1.
+
+Campos:
+
+| Campo | Tipo | Descrição |
+|---|---|---|
+| `tipo` | `"estado_sync"` | |
+| `versao_protocolo` | int | `1` |
+| `seq` | int >= 1 | contador crescente |
+| `cameras` | array de `Camera` | todas as câmeras/lentes disponíveis (ver abaixo) |
+| `camera_ativa` | string | `id` de uma das `cameras` |
+| `flash` | objeto | `{ligado: bool, nivel: int, maximo: int}`. `nivel` em `1..maximo`; `maximo` = 1 se o aparelho só liga/desliga; `maximo` = 0 e `ligado` = false se a câmera ativa não tem flash |
+| `ring_light` | objeto | `{ligado: bool, brilho: int 10..100, espessura: int 1..100, temperatura: "quente"\|"neutra"\|"fria", kelvin: int}`. Quente = 3200, neutra = 5000, fria = 6500 (`kelvin` é derivado) |
+| `espelho` | objeto | `{horizontal: bool, vertical: bool}` — aplicado pelo PC na imagem exibida/enviada à webcam virtual e pelo celular no preview local; o stream H.264 **não** é espelhado |
+| `grid` | string | `"desligado"` \| `"tercos"` \| `"mira_tercos"` (somente visual) |
+| `video` | objeto | `{largura: int, altura: int, fps: int, bitrate_kbps: int}` — valores efetivos do encoder (sem aplicar rotação; ex.: 1920x1080 mesmo com celular em retrato) |
+| `orientacao` | objeto | `{modo: "automatico"\|"paisagem"\|"retrato", enquadramento: "fit"\|"fill", rotacao_graus: 0\|90\|180\|270}` — `rotacao_graus` é o valor corrente enviado nos frames |
+| `dim` | objeto | `{ligado: bool, timer_s: 0\|30\|60}` — `0` = sem timer (desligado) |
+| `foco` | objeto | `{modo: "continuo"\|"travado"\|"ponto"}` — `"ponto"` = foco em ponto escolhido (AF/AE regiões); `"travado"` = AF/AE lock |
+| `dispositivo` | objeto | `{bateria_pct: int 0..100, carregando: bool, temperatura_c: number, conexao: "usb"\|"wifi"\|"desconhecida"}` |
+
+Objeto `Camera`:
+
+| Campo | Tipo | Descrição |
+|---|---|---|
+| `id` | string | identificador estável usado em `trocar_camera` (ex.: `"tras_ultra_wide"`) |
+| `rotulo` | string | texto para a UI (ex.: `"Traseira Ultra-Wide 0.6x"`) |
+| `posicao` | `"traseira"` \| `"frontal"` | |
+| `tipo_lente` | `"ultra_wide"` \| `"principal"` \| `"tele"` \| `"aberta"` \| `"fechada"` \| `"outra"` | `aberta`/`fechada` só para frontais |
+| `zoom` | number | razão de zoom (`CONTROL_ZOOM_RATIO`) aplicada ao selecionar o perfil |
+| `tem_flash` | bool | |
+| `nivel_maximo_flash` | int | 0 se não tem flash |
+| `resolucoes` | array de `{largura, altura}` | suportadas para encoder (480p/720p/1080p/4K filtradas) |
+| `fps` | array de int | subconjunto de `[24, 30, 60]` suportado |
+
+Exemplo (Galaxy S24, câmera principal ativa; quebrado em linhas aqui só para leitura — na rede é **uma linha**):
+
+```json
+{"tipo":"estado_sync","versao_protocolo":1,"seq":1,
+ "cameras":[
+  {"id":"tras_ultra_wide","rotulo":"Traseira Ultra-Wide 0.6x","posicao":"traseira","tipo_lente":"ultra_wide","zoom":0.6,"tem_flash":true,"nivel_maximo_flash":5,"resolucoes":[{"largura":640,"altura":480},{"largura":1280,"altura":720},{"largura":1920,"altura":1080},{"largura":3840,"altura":2160}],"fps":[24,30,60]},
+  {"id":"tras_principal","rotulo":"Traseira Principal 1x","posicao":"traseira","tipo_lente":"principal","zoom":1.0,"tem_flash":true,"nivel_maximo_flash":5,"resolucoes":[{"largura":640,"altura":480},{"largura":1280,"altura":720},{"largura":1920,"altura":1080},{"largura":3840,"altura":2160}],"fps":[24,30,60]},
+  {"id":"tras_tele","rotulo":"Traseira Telefoto 3x","posicao":"traseira","tipo_lente":"tele","zoom":3.0,"tem_flash":true,"nivel_maximo_flash":5,"resolucoes":[{"largura":640,"altura":480},{"largura":1280,"altura":720},{"largura":1920,"altura":1080}],"fps":[24,30,60]},
+  {"id":"frontal_aberta","rotulo":"Frontal Aberta (Wide)","posicao":"frontal","tipo_lente":"aberta","zoom":1.0,"tem_flash":false,"nivel_maximo_flash":0,"resolucoes":[{"largura":1280,"altura":720},{"largura":1920,"altura":1080}],"fps":[24,30]},
+  {"id":"frontal_fechada","rotulo":"Frontal Fechada (Padrão)","posicao":"frontal","tipo_lente":"fechada","zoom":1.25,"tem_flash":false,"nivel_maximo_flash":0,"resolucoes":[{"largura":1280,"altura":720},{"largura":1920,"altura":1080}],"fps":[24,30]}
+ ],
+ "camera_ativa":"tras_principal",
+ "flash":{"ligado":false,"nivel":1,"maximo":5},
+ "ring_light":{"ligado":false,"brilho":80,"espessura":40,"temperatura":"neutra","kelvin":5000},
+ "espelho":{"horizontal":false,"vertical":false},
+ "grid":"desligado",
+ "video":{"largura":1920,"altura":1080,"fps":30,"bitrate_kbps":5000},
+ "orientacao":{"modo":"automatico","enquadramento":"fit","rotacao_graus":0},
+ "dim":{"ligado":false,"timer_s":0},
+ "foco":{"modo":"continuo"},
+ "dispositivo":{"bateria_pct":87,"carregando":true,"temperatura_c":33.5,"conexao":"usb"}}
+```
+
+#### `evento_foco`
+Emitido quando um foco por ponto é aplicado (por toque no celular **ou** por `foco_ponto` do PC), para que o PC desenhe o anel de confirmação.
+
+```json
+{"tipo":"evento_foco","x":0.62,"y":0.40,"origem":"celular","resultado":"focado"}
+```
+- `x`, `y`: normalizados 0.0..1.0 no mesmo referencial de `foco_ponto` (ver 2.2).
+- `origem`: `"pc"` \| `"celular"`.
+- `resultado`: `"iniciado"` \| `"focado"` \| `"falhou"`.
+
+#### `erro`
+```json
+{"tipo":"erro","codigo":"camera_indisponivel","mensagem":"Falha ao abrir a câmera tras_tele","comando":"trocar_camera"}
+```
+- `codigo`: string curta (`comando_invalido`, `valor_fora_da_faixa`, `camera_indisponivel`, `nao_suportado`, `interno`).
+- `comando` (opcional): `tipo` do comando que originou o erro.
+Após um erro, o servidor também emite `estado_sync` refletindo o estado real.
+
+#### `pong`
+Resposta a `ping`: `{"tipo":"pong","t":1700000000123}` (`t` ecoa o valor recebido).
+
+### 2.2 Comandos do PC para o celular
+
+Referencial de coordenadas de `foco_ponto` e `evento_foco`: imagem **como o usuário a vê**, ou seja, após aplicar `rotacao_graus` e o espelhamento de `estado_sync`, **antes** do ajuste Fit/Fill/letterbox do PC. Origem `(0,0)` no canto superior esquerdo, `(1,1)` no inferior direito. O PC deve descontar letterbox/pillarbox (e o recorte do Fill) antes de enviar. O celular (`MapeadorFoco`) converte para o sensor considerando espelhamento, rotação, `SENSOR_ORIENTATION` e `SCALER_CROP_REGION`.
+
+| Comando | Campos | Efeito |
+|---|---|---|
+| `trocar_camera` | `camera_id` (string, obrigatório) | Seleciona a câmera/lente pelo `id` de `cameras` |
+| `inverter_camera` | — | Alterna traseira <-> frontal (volta à última lente usada em cada lado; padrão: `tras_principal` / `frontal_fechada`) |
+| `config_flash` | `ligado` (bool), `nivel` (int 1..maximo) — ambos opcionais | Liga/desliga torch e ajusta `FLASH_STRENGTH_LEVEL` (API 35+; abaixo disso apenas liga/desliga) |
+| `config_ring_light` | `ligado` (bool), `brilho` (10..100), `espessura` (1..100), `temperatura` (`"quente"`\|`"neutra"`\|`"fria"`) — opcionais | Ligar desliga o Dim Screen automaticamente |
+| `config_video` | `largura`, `altura` (int, par suportado em `resolucoes`), `fps` (24\|30\|60), `bitrate_kbps` (2000\|5000\|10000\|18000) — opcionais | Reconfigura o encoder; `largura` e `altura` devem vir juntas |
+| `config_orientacao` | `modo` (`"automatico"`\|`"paisagem"`\|`"retrato"`), `enquadramento` (`"fit"`\|`"fill"`) — opcionais | |
+| `alternar_espelho` | `eixo` (`"horizontal"`\|`"vertical"`, obrigatório) | Inverte o estado do eixo |
+| `alternar_grid` | `modo` (`"desligado"`\|`"tercos"`\|`"mira_tercos"`, opcional) | Com `modo`: define; sem `modo`: cicla desligado -> tercos -> mira_tercos -> desligado |
+| `config_dim` | `ligado` (bool), `timer_s` (0\|30\|60) — opcionais | Ligar Dim Screen desliga o Ring Light |
+| `foco_ponto` | `x`, `y` (number 0.0..1.0, obrigatórios) | Foco/exposição no ponto; `foco.modo` vira `"ponto"` |
+| `foco_auto` | — | Volta a AF contínuo (`CONTROL_AF_MODE_CONTINUOUS_VIDEO`), destravando AF/AE |
+| `foco_travar` | `travar` (bool, opcional, padrão `true`) | Trava/destrava AF e AE no estado atual; `foco.modo` vira `"travado"` / `"continuo"` |
+| `ping` | `t` (int, opcional) | Resposta: `pong` |
+
+Exemplos (cada um em uma linha, terminado por `\n`):
+
+```json
+{"tipo":"trocar_camera","camera_id":"tras_ultra_wide"}
+{"tipo":"inverter_camera"}
+{"tipo":"config_flash","ligado":true,"nivel":3}
+{"tipo":"config_ring_light","ligado":true,"brilho":90,"espessura":50,"temperatura":"quente"}
+{"tipo":"config_video","largura":1280,"altura":720,"fps":60,"bitrate_kbps":10000}
+{"tipo":"config_orientacao","modo":"paisagem","enquadramento":"fill"}
+{"tipo":"alternar_espelho","eixo":"horizontal"}
+{"tipo":"alternar_grid","modo":"mira_tercos"}
+{"tipo":"alternar_grid"}
+{"tipo":"config_dim","ligado":true,"timer_s":30}
+{"tipo":"foco_ponto","x":0.5,"y":0.35}
+{"tipo":"foco_auto"}
+{"tipo":"foco_travar","travar":true}
+{"tipo":"ping","t":1700000000123}
+```
+
+### 2.3 Validação e erros
+- Valores fora da faixa: o servidor ignora o campo inválido, emite `erro` com `valor_fora_da_faixa` e um `estado_sync`.
+- `trocar_camera` com `camera_id` inexistente: `erro` `camera_indisponivel`.
+- `config_flash` em câmera sem flash: `erro` `nao_suportado`.
+- `config_ring_light` só tem efeito visual no celular; `ligado:true` pode ser aceito com qualquer câmera, mas a UI do app o oferece com a frontal.
+
+### 2.4 Resumo de prioridades (regras de domínio)
+1. Ring Light ligado => Dim Screen desligado e brilho da tela elevado (e vice-versa: ligar Dim desliga o Ring Light). O `estado_sync` já reflete a regra.
+2. O grid é puramente visual: nunca é gravado no stream de vídeo nem na webcam virtual.
+3. Espelhamento nunca altera o H.264 transmitido.

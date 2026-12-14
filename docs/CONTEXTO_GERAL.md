@@ -1,0 +1,67 @@
+# CelCam Pro — Contexto Geral
+
+Versão alvo: 1.0.0 (versionCode 1). Branch de trabalho: `feat/v1-webcam-completa`.
+
+## Visão geral
+Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o **celular** (emite `estado_sync`). O PC envia comandos e reflete o estado recebido. Contrato em `protocolo/PROTOCOLO.md`.
+
+## Ambiente (diagnóstico da Tarefa 1)
+
+| Item | Resultado |
+|---|---|
+| SO | Windows 11 Pro (Git Bash e PowerShell) |
+| Git | 2.56.1.windows.1 |
+| Java | OpenJDK Temurin 17.0.21.1 (JDK 17, OK) |
+| Python | 3.12.10 (`C:\Users\giuli\AppData\Local\Programs\Python\Python312`), pip 25.0.1 |
+| ANDROID_HOME | `C:\Users\giuli\AppData\Local\Android\Sdk` |
+| SDK platforms | apenas `android-37.0` |
+| build-tools | 36.0.0 |
+| cmdline-tools | `latest` (no PATH) |
+| NDK | não instalado |
+| adb | 1.0.41 (37.0.3-16887417) em `...\Sdk\platform-tools\adb.exe` (no PATH) |
+| Dispositivos adb | nenhum conectado no diagnóstico |
+| Gradle global | não instalado (usar Gradle Wrapper gerado em `android/`; Tarefa 2) |
+
+### Decisões de build
+- **compileSdk / targetSdk: 37** (platform `android-37.0` instalada; é >= 35, então `FLASH_STRENGTH_LEVEL` (API 35+) está disponível; manter fallback seguro para API < 35 em runtime, pois `minSdk` = 26). Como a pasta se chama `android-37.0`, o AGP 9 pode exigir a sintaxe `compileSdk { version = release(37) }` em vez de inteiro; validar na Tarefa 2.
+- `minSdk` 26, JDK 17 (`JAVA_HOME`/toolchain 17).
+- `local.properties` (com `sdk.dir`) é local e ignorado pelo Git.
+- Desktop: Python 3.12 atende ao requisito 3.11+; ambiente virtual em `desktop/.venv`.
+
+## Portas e protocolo (resumo)
+- 5544: vídeo H.264 (cabeçalho de 15 bytes + payload).
+- 5545: controle NDJSON bidirecional.
+- mDNS: `_celcam._tcp.`
+
+## Mapa de módulos (v1.0.0)
+
+### Android (`android/app/src/main/java/com/celcampro/`)
+| Pacote | Arquivos | Papel |
+|---|---|---|
+| `dominio/` | `ModelosCamera`, `MaquinaEstadoWebcam`, `ComandoWebcam`, `CalculadoraRotacao` | Núcleo puro/JVM: modelos, máquina de estados (troca traseira↔frontal, Ring Light × Dim Screen), rotação do stream |
+| `camera/` | `EnumeradorCameras`, `MontadorPerfis`, `MapeadorFoco`, `MotorCamera2`, `CodificadorVideo`, `GeometriaPreview` | Camera2 direto, enumeração completa de lentes, flash com força variável, foco por ponto, encoder H.264 `MediaCodec` |
+| `rede/` | `CodecProtocolo`, `ServidorStream`, `AnunciadorMdns` | Protocolo (5544/5545), servidor TCP, anúncio `_celcam._tcp.` |
+| `servico/` | `WebcamService` | `ForegroundService`, `WakeLock`, bateria/temperatura |
+| `ui/` | `PrincipalActivity`, `PrincipalViewModel`, `ControlesBottomSheet`, `GerenciadorPreview`, `GradeOverlayView`, `AnelFocoView`, `RingLightView`, `TelaEscuraOverlayView` | Views + View Binding + Canvas (sem Compose) |
+
+### Desktop (`desktop/celcam/`)
+| Pacote | Arquivos | Papel |
+|---|---|---|
+| `rede/` | `protocolo`, `cliente`, `ponte_adb`, `descoberta` | Codec puro do protocolo, cliente threaded com reconexão, `adb forward` automático, mDNS + IP manual |
+| `video/` | `decodificador`, `processador`, `pipeline`, `webcam_virtual` | Decoder H.264 (PyAV), rotação/espelho/Fit-Fill, pipeline, webcam virtual com fallback gracioso |
+| `ui/` | `janela_principal`, `painel_controles`, `preview_widget`, `geometria`, `ponte_qt`, `tema` | PySide6: preview com foco por clique, controles, telemetria |
+| `app.py`, `__main__.py` | | Ponto de entrada (`python -m celcam` / `celcam`) |
+
+### Scripts e protocolo
+- `scripts/simulador_celular.py`: simulador Galaxy S24 (servidor real 5544/5545, H.264 via PyAV, 3 traseiras + 2 frontais, flash 5 níveis; desenha relógio, câmera, flash, ring light e ponto de foco).
+- `scripts/instalar_webcam_win.ps1`, `scripts/instalar_webcam_linux.sh`: instalação do driver de webcam virtual.
+- `protocolo/PROTOCOLO.md` e `protocolo/comandos.schema.json`: contrato único.
+
+## Testes (contagem real em 2026-12-14)
+- **Android (JVM, JUnit 4):** 106 testes, 0 falhas (`./gradlew test assembleDebug` em `android/`).
+- **Desktop (pytest):** 158 testes, 0 falhas (`.venv/Scripts/python.exe -m pytest -v` em `desktop/`), dos quais 29 em `test_simulador.py` (regras do celular simulado, cena, encoder) e 26 em `test_e2e_simulador.py` (cliente Desktop real <-> simulador, com validação de toda mensagem de controle contra o JSON Schema).
+
+## Decisões da Tarefa 7
+- O simulador aceita porta `0` (efêmera) para os testes E2E não conflitarem com 5544/5545.
+- O `DecodificadorH264` não alimenta mais SPS/PPS avulsos ao libavcodec (que os rejeita como pacote isolado): guarda-os e os prefixa ao próximo IDR.
+- Os payloads do simulador usam sempre start code de 4 bytes (`00 00 00 01`), como exige o protocolo.

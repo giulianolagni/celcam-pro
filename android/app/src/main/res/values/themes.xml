@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Tema escuro técnico (Material Components 3). Todas as cores de layout vêm daqui. -->
+    <style name="Theme.CelCamPro" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/acento</item>
+        <item name="colorOnPrimary">@color/sobre_acento</item>
+        <item name="colorPrimaryContainer">@color/acento_container</item>
+        <item name="colorOnPrimaryContainer">@color/sobre_acento_container</item>
+        <item name="colorSecondary">@color/texto_secundario</item>
+        <item name="colorOnSecondary">@color/fundo</item>
+        <item name="colorSecondaryContainer">@color/acento_container</item>
+        <item name="colorOnSecondaryContainer">@color/sobre_acento_container</item>
+        <item name="colorTertiary">@color/acento</item>
+        <item name="colorOnTertiary">@color/sobre_acento</item>
+        <item name="colorError">@color/erro</item>
+        <item name="colorOnError">@color/sobre_erro</item>
+
+        <item name="android:colorBackground">@color/fundo</item>
+        <item name="colorOnBackground">@color/texto</item>
+        <item name="colorSurface">@color/superficie</item>
+        <item name="colorOnSurface">@color/texto</item>
+        <item name="colorSurfaceVariant">@color/superficie_alta</item>
+        <item name="colorOnSurfaceVariant">@color/texto_secundario</item>
+        <item name="colorSurfaceContainerLowest">@color/fundo</item>
+        <item name="colorSurfaceContainerLow">@color/superficie</item>
+        <item name="colorSurfaceContainer">@color/superficie</item>
+        <item name="colorSurfaceContainerHigh">@color/superficie_alta</item>
+        <item name="colorSurfaceContainerHighest">@color/superficie_mais_alta</item>
+        <item name="colorOutline">@color/contorno</item>
+        <item name="colorOutlineVariant">@color/contorno_suave</item>
+
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowBackground">?android:attr/colorBackground</item>
+
+        <item name="bottomSheetDialogTheme">@style/ThemeOverlay.CelCamPro.BottomSheetDialog</item>
+    </style>
+
+    <style name="ThemeOverlay.CelCamPro.BottomSheetDialog" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/Widget.CelCamPro.BottomSheet</item>
+    </style>
+</resources>

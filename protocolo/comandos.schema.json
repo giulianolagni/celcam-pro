@@ -1,0 +1,305 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://celcam.local/protocolo/comandos.schema.json",
+  "title": "CelCam Pro - Mensagens do canal de controle (NDJSON, porta 5545)",
+  "description": "Cada linha NDJSON valida contra exatamente um item de oneOf, discriminado por 'tipo'.",
+  "oneOf": [
+    { "$ref": "#/$defs/estado_sync" },
+    { "$ref": "#/$defs/evento_foco" },
+    { "$ref": "#/$defs/erro" },
+    { "$ref": "#/$defs/pong" },
+    { "$ref": "#/$defs/trocar_camera" },
+    { "$ref": "#/$defs/inverter_camera" },
+    { "$ref": "#/$defs/config_flash" },
+    { "$ref": "#/$defs/config_ring_light" },
+    { "$ref": "#/$defs/config_video" },
+    { "$ref": "#/$defs/config_orientacao" },
+    { "$ref": "#/$defs/alternar_espelho" },
+    { "$ref": "#/$defs/alternar_grid" },
+    { "$ref": "#/$defs/config_dim" },
+    { "$ref": "#/$defs/foco_ponto" },
+    { "$ref": "#/$defs/foco_auto" },
+    { "$ref": "#/$defs/foco_travar" },
+    { "$ref": "#/$defs/ping" }
+  ],
+  "$defs": {
+    "coordenada": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+    "temperatura_luz": { "enum": ["quente", "neutra", "fria"] },
+    "modo_grid": { "enum": ["desligado", "tercos", "mira_tercos"] },
+    "modo_orientacao": { "enum": ["automatico", "paisagem", "retrato"] },
+    "enquadramento": { "enum": ["fit", "fill"] },
+    "rotacao": { "enum": [0, 90, 180, 270] },
+    "resolucao": {
+      "type": "object",
+      "required": ["largura", "altura"],
+      "properties": {
+        "largura": { "type": "integer", "minimum": 1 },
+        "altura": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": true
+    },
+    "camera": {
+      "type": "object",
+      "required": ["id", "rotulo", "posicao", "tipo_lente", "zoom", "tem_flash", "nivel_maximo_flash", "resolucoes", "fps"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "rotulo": { "type": "string" },
+        "posicao": { "enum": ["traseira", "frontal"] },
+        "tipo_lente": { "enum": ["ultra_wide", "principal", "tele", "aberta", "fechada", "outra"] },
+        "zoom": { "type": "number", "exclusiveMinimum": 0 },
+        "tem_flash": { "type": "boolean" },
+        "nivel_maximo_flash": { "type": "integer", "minimum": 0 },
+        "resolucoes": { "type": "array", "items": { "$ref": "#/$defs/resolucao" } },
+        "fps": { "type": "array", "items": { "enum": [24, 30, 60] } }
+      },
+      "additionalProperties": true
+    },
+    "estado_sync": {
+      "type": "object",
+      "required": ["tipo", "versao_protocolo", "seq", "cameras", "camera_ativa", "flash", "ring_light", "espelho", "grid", "video", "orientacao", "dim", "foco", "dispositivo"],
+      "properties": {
+        "tipo": { "const": "estado_sync" },
+        "versao_protocolo": { "const": 1 },
+        "seq": { "type": "integer", "minimum": 1 },
+        "cameras": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/camera" } },
+        "camera_ativa": { "type": "string", "minLength": 1 },
+        "flash": {
+          "type": "object",
+          "required": ["ligado", "nivel", "maximo"],
+          "properties": {
+            "ligado": { "type": "boolean" },
+            "nivel": { "type": "integer", "minimum": 0 },
+            "maximo": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": true
+        },
+        "ring_light": {
+          "type": "object",
+          "required": ["ligado", "brilho", "espessura", "temperatura", "kelvin"],
+          "properties": {
+            "ligado": { "type": "boolean" },
+            "brilho": { "type": "integer", "minimum": 10, "maximum": 100 },
+            "espessura": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "temperatura": { "$ref": "#/$defs/temperatura_luz" },
+            "kelvin": { "enum": [3200, 5000, 6500] }
+          },
+          "additionalProperties": true
+        },
+        "espelho": {
+          "type": "object",
+          "required": ["horizontal", "vertical"],
+          "properties": {
+            "horizontal": { "type": "boolean" },
+            "vertical": { "type": "boolean" }
+          },
+          "additionalProperties": true
+        },
+        "grid": { "$ref": "#/$defs/modo_grid" },
+        "video": {
+          "type": "object",
+          "required": ["largura", "altura", "fps", "bitrate_kbps"],
+          "properties": {
+            "largura": { "type": "integer", "minimum": 1 },
+            "altura": { "type": "integer", "minimum": 1 },
+            "fps": { "enum": [24, 30, 60] },
+            "bitrate_kbps": { "type": "integer", "minimum": 1 }
+          },
+          "additionalProperties": true
+        },
+        "orientacao": {
+          "type": "object",
+          "required": ["modo", "enquadramento", "rotacao_graus"],
+          "properties": {
+            "modo": { "$ref": "#/$defs/modo_orientacao" },
+            "enquadramento": { "$ref": "#/$defs/enquadramento" },
+            "rotacao_graus": { "$ref": "#/$defs/rotacao" }
+          },
+          "additionalProperties": true
+        },
+        "dim": {
+          "type": "object",
+          "required": ["ligado", "timer_s"],
+          "properties": {
+            "ligado": { "type": "boolean" },
+            "timer_s": { "enum": [0, 30, 60] }
+          },
+          "additionalProperties": true
+        },
+        "foco": {
+          "type": "object",
+          "required": ["modo"],
+          "properties": {
+            "modo": { "enum": ["continuo", "travado", "ponto"] }
+          },
+          "additionalProperties": true
+        },
+        "dispositivo": {
+          "type": "object",
+          "required": ["bateria_pct", "carregando", "temperatura_c", "conexao"],
+          "properties": {
+            "bateria_pct": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "carregando": { "type": "boolean" },
+            "temperatura_c": { "type": "number" },
+            "conexao": { "enum": ["usb", "wifi", "desconhecida"] }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "evento_foco": {
+      "type": "object",
+      "required": ["tipo", "x", "y", "origem", "resultado"],
+      "properties": {
+        "tipo": { "const": "evento_foco" },
+        "x": { "$ref": "#/$defs/coordenada" },
+        "y": { "$ref": "#/$defs/coordenada" },
+        "origem": { "enum": ["pc", "celular"] },
+        "resultado": { "enum": ["iniciado", "focado", "falhou"] }
+      },
+      "additionalProperties": true
+    },
+    "erro": {
+      "type": "object",
+      "required": ["tipo", "codigo", "mensagem"],
+      "properties": {
+        "tipo": { "const": "erro" },
+        "codigo": { "enum": ["comando_invalido", "valor_fora_da_faixa", "camera_indisponivel", "nao_suportado", "interno"] },
+        "mensagem": { "type": "string" },
+        "comando": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "pong": {
+      "type": "object",
+      "required": ["tipo"],
+      "properties": {
+        "tipo": { "const": "pong" },
+        "t": { "type": "integer" }
+      },
+      "additionalProperties": true
+    },
+    "ping": {
+      "type": "object",
+      "required": ["tipo"],
+      "properties": {
+        "tipo": { "const": "ping" },
+        "t": { "type": "integer" }
+      },
+      "additionalProperties": true
+    },
+    "trocar_camera": {
+      "type": "object",
+      "required": ["tipo", "camera_id"],
+      "properties": {
+        "tipo": { "const": "trocar_camera" },
+        "camera_id": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": true
+    },
+    "inverter_camera": {
+      "type": "object",
+      "required": ["tipo"],
+      "properties": { "tipo": { "const": "inverter_camera" } },
+      "additionalProperties": true
+    },
+    "config_flash": {
+      "type": "object",
+      "required": ["tipo"],
+      "properties": {
+        "tipo": { "const": "config_flash" },
+        "ligado": { "type": "boolean" },
+        "nivel": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": true
+    },
+    "config_ring_light": {
+      "type": "object",
+      "required": ["tipo"],
+      "properties": {
+        "tipo": { "const": "config_ring_light" },
+        "ligado": { "type": "boolean" },
+        "brilho": { "type": "integer", "minimum": 10, "maximum": 100 },
+        "espessura": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "temperatura": { "$ref": "#/$defs/temperatura_luz" }
+      },
+      "additionalProperties": true
+    },
+    "config_video": {
+      "type": "object",
+      "required": ["tipo"],
+      "properties": {
+        "tipo": { "const": "config_video" },
+        "largura": { "type": "integer", "minimum": 1 },
+        "altura": { "type": "integer", "minimum": 1 },
+        "fps": { "enum": [24, 30, 60] },
+        "bitrate_kbps": { "enum": [2000, 5000, 10000, 18000] }
+      },
+      "dependentRequired": { "largura": ["altura"], "altura": ["largura"] },
+      "additionalProperties": true
+    },
+    "config_orientacao": {
+      "type": "object",
+      "required": ["tipo"],
+      "properties": {
+        "tipo": { "const": "config_orientacao" },
+        "modo": { "$ref": "#/$defs/modo_orientacao" },
+        "enquadramento": { "$ref": "#/$defs/enquadramento" }
+      },
+      "additionalProperties": true
+    },
+    "alternar_espelho": {
+      "type": "object",
+      "required": ["tipo", "eixo"],
+      "properties": {
+        "tipo": { "const": "alternar_espelho" },
+        "eixo": { "enum": ["horizontal", "vertical"] }
+      },
+      "additionalProperties": true
+    },
+    "alternar_grid": {
+      "type": "object",
+      "required": ["tipo"],
+      "properties": {
+        "tipo": { "const": "alternar_grid" },
+        "modo": { "$ref": "#/$defs/modo_grid" }
+      },
+      "additionalProperties": true
+    },
+    "config_dim": {
+      "type": "object",
+      "required": ["tipo"],
+      "properties": {
+        "tipo": { "const": "config_dim" },
+        "ligado": { "type": "boolean" },
+        "timer_s": { "enum": [0, 30, 60] }
+      },
+      "additionalProperties": true
+    },
+    "foco_ponto": {
+      "type": "object",
+      "required": ["tipo", "x", "y"],
+      "properties": {
+        "tipo": { "const": "foco_ponto" },
+        "x": { "$ref": "#/$defs/coordenada" },
+        "y": { "$ref": "#/$defs/coordenada" }
+      },
+      "additionalProperties": true
+    },
+    "foco_auto": {
+      "type": "object",
+      "required": ["tipo"],
+      "properties": { "tipo": { "const": "foco_auto" } },
+      "additionalProperties": true
+    },
+    "foco_travar": {
+      "type": "object",
+      "required": ["tipo"],
+      "properties": {
+        "tipo": { "const": "foco_travar" },
+        "travar": { "type": "boolean", "default": true }
+      },
+      "additionalProperties": true
+    }
+  }
+}
