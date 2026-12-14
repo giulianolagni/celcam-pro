@@ -31,6 +31,17 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.CelCamPro">
 
+        <!-- Retrato fixo: os controles giram por código e o preview não é recriado a cada giro. -->
+        <activity
+            android:name=".ui.PrincipalActivity"
+            android:exported="true"
+            android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".servico.WebcamService"
             android:exported="false"

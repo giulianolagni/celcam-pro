@@ -13,4 +13,88 @@
     <string name="notificacao_sem_camera">Nenhuma câmera disponível neste aparelho.</string>
     <string name="notificacao_sem_permissao_camera">Permissão de câmera necessária.</string>
     <string name="notificacao_porta_ocupada">Portas 5544/5545 em uso por outro aplicativo.</string>
+
+    <!-- Permissões -->
+    <string name="permissao_camera_necessaria">A câmera é necessária para transmitir ao PC. Conceda a permissão para continuar.</string>
+    <string name="permissao_camera_abrir_ajustes">Abrir ajustes</string>
+    <string name="permissao_camera_pedir">Conceder permissão</string>
+
+    <!-- Barra superior -->
+    <string name="status_aguardando_pc">Aguardando PC</string>
+    <string name="status_usb">USB</string>
+    <string name="status_wifi">Wi-Fi</string>
+    <string name="status_servico_iniciando">Iniciando…</string>
+    <string name="status_sem_ip">IP indisponível</string>
+    <string name="status_video">%1$d×%2$d · %3$d fps</string>
+    <string name="status_bateria">%1$d%%</string>
+    <string name="status_foco_travado">AF/AE travado</string>
+    <string name="status_servico_falha">Falha: %1$s</string>
+
+    <!-- Atalhos -->
+    <string name="atalho_inverter_camera">Inverter câmera</string>
+    <string name="atalho_espelhar">Espelhar imagem</string>
+    <string name="atalho_grade">Grade de enquadramento</string>
+    <string name="atalho_ring_light">Ring Light</string>
+    <string name="atalho_flash">Flash</string>
+    <string name="atalho_dim">Dim Screen</string>
+    <string name="atalho_controles">Abrir controles completos</string>
+    <string name="grade_rotulo_desligada">Grade desligada</string>
+    <string name="grade_rotulo_tercos">Grade: regra dos terços</string>
+    <string name="grade_rotulo_mira_tercos">Grade: mira e terços</string>
+
+    <!-- Dim Screen -->
+    <string name="dim_toque_duplo_para_acordar">Toque 2x para acordar</string>
+
+    <!-- Controles (bottom sheet) -->
+    <string name="controles_titulo">Controles</string>
+    <string name="secao_cameras">Câmeras</string>
+    <string name="secao_flash">Flash</string>
+    <string name="secao_ring_light">Ring Light</string>
+    <string name="secao_video">Vídeo</string>
+    <string name="secao_orientacao">Orientação e enquadramento</string>
+    <string name="secao_foco">Foco</string>
+    <string name="secao_dim">Dim Screen</string>
+    <string name="camera_subtitulo">%1$s · zoom %2$.2fx</string>
+    <string name="camera_subtitulo_flash">%1$s · zoom %2$.2fx · flash</string>
+    <string name="camera_posicao_traseira">Traseira</string>
+    <string name="camera_posicao_frontal">Frontal</string>
+    <string name="camera_selecionada">Câmera selecionada</string>
+    <string name="flash_ligado">Flash ligado</string>
+    <string name="flash_forca">Força do flash</string>
+    <string name="flash_nivel">Nível %1$d de %2$d</string>
+    <string name="flash_sem_suporte">A câmera ativa não tem flash.</string>
+    <string name="ring_ligado">Ring Light ligado</string>
+    <string name="ring_brilho">Brilho</string>
+    <string name="ring_espessura">Espessura</string>
+    <string name="ring_temperatura">Temperatura de cor</string>
+    <string name="ring_quente">Quente 3200K</string>
+    <string name="ring_neutra">Neutra 5000K</string>
+    <string name="ring_fria">Fria 6500K</string>
+    <string name="percentual">%1$d%%</string>
+    <string name="video_resolucao">Resolução</string>
+    <string name="video_fps">FPS</string>
+    <string name="video_bitrate">Bitrate</string>
+    <string name="valor_fps">%1$d fps</string>
+    <string name="valor_bitrate">%1$d Mbps</string>
+    <string name="resolucao_480p">480p</string>
+    <string name="resolucao_720p">720p</string>
+    <string name="resolucao_1080p">1080p</string>
+    <string name="resolucao_4k">4K</string>
+    <string name="resolucao_outra">%1$d×%2$d</string>
+    <string name="orientacao_modo">Orientação</string>
+    <string name="orientacao_automatico">Automático</string>
+    <string name="orientacao_paisagem">Paisagem</string>
+    <string name="orientacao_retrato">Retrato</string>
+    <string name="enquadramento_titulo">Enquadramento</string>
+    <string name="enquadramento_fit">Fit</string>
+    <string name="enquadramento_fill">Fill</string>
+    <string name="foco_continuo">AF Contínuo</string>
+    <string name="foco_travar">Travar foco</string>
+    <string name="foco_dica">Toque na imagem para focar; mantenha pressionado para travar AF/AE.</string>
+    <string name="dim_ligado">Dim Screen ligado</string>
+    <string name="dim_timer">Escurecer sozinho após inatividade</string>
+    <string name="dim_timer_desligado">Desligado</string>
+    <string name="dim_timer_30">30 s</string>
+    <string name="dim_timer_60">60 s</string>
+    <string name="encerrar_webcam">Encerrar webcam</string>
 </resources>

@@ -100,6 +100,30 @@ object MapeadorFoco {
     }
 
     /**
+     * Caminho inverso de [usuarioParaBuffer]: ponto normalizado do buffer (orientação do sensor)
+     * para a imagem como o usuário a vê (rotacionada por [rotacaoGraus] e depois espelhada).
+     */
+    fun bufferParaUsuario(
+        bx: Double,
+        by: Double,
+        rotacaoGraus: Int,
+        espelhoHorizontal: Boolean,
+        espelhoVertical: Boolean,
+    ): Pair<Double, Double> {
+        val x = bx.coerceIn(0.0, 1.0)
+        val y = by.coerceIn(0.0, 1.0)
+        var (u, v) = when (normalizarRotacao(rotacaoGraus)) {
+            0 -> x to y
+            90 -> 1.0 - y to x
+            180 -> 1.0 - x to 1.0 - y
+            else -> y to 1.0 - x
+        }
+        if (espelhoHorizontal) u = 1.0 - u
+        if (espelhoVertical) v = 1.0 - v
+        return u to v
+    }
+
+    /**
      * Área do sensor que aparece no stream: centro da [GeometriaFoco.regiaoCorte] recortado para
      * a proporção do stream (regra do Camera2 para saídas com proporção diferente do corte).
      */

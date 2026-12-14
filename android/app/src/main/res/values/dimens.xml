@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Espaços (grid de 4dp/8dp). -->
+    <dimen name="margem_tela">16dp</dimen>
+    <dimen name="espaco_entre_cards">12dp</dimen>
+    <dimen name="espaco_4">4dp</dimen>
+    <dimen name="espaco_8">8dp</dimen>
+    <dimen name="espaco_16">16dp</dimen>
+    <dimen name="espaco_24">24dp</dimen>
+
+    <!-- Raios (raio interno = raio externo - padding). -->
+    <dimen name="raio_sheet">20dp</dimen>
+    <dimen name="raio_card">12dp</dimen>
+    <dimen name="raio_interno">8dp</dimen>
+    <dimen name="raio_selo">4dp</dimen>
+
+    <dimen name="borda_fina">1dp</dimen>
+    <dimen name="altura_alvo_toque">48dp</dimen>
+    <dimen name="tamanho_icone">24dp</dimen>
+    <dimen name="tamanho_icone_pequeno">16dp</dimen>
+    <dimen name="tamanho_indicador">8dp</dimen>
+    <dimen name="texto_metrica">12sp</dimen>
+
+    <!-- Overlays em Canvas. -->
+    <dimen name="anel_foco_raio">36dp</dimen>
+    <dimen name="anel_foco_traco">2dp</dimen>
+    <dimen name="grade_traco">1dp</dimen>
+    <dimen name="mira_meia_largura">10dp</dimen>
+    <dimen name="ring_espessura_minima">12dp</dimen>
+    <dimen name="ring_espessura_maxima">72dp</dimen>
+    <dimen name="dim_aviso_texto">14sp</dimen>
+</resources>

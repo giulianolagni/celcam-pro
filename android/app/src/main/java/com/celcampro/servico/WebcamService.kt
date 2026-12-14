@@ -152,6 +152,8 @@ class WebcamService : Service() {
     }
 
     private fun encerrar() {
+        // Avisa a UI vinculada (que mantém o serviço vivo) para largá-lo.
+        if (_estadoServico.value !is EstadoServico.Falha) _estadoServico.value = EstadoServico.Parado
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
