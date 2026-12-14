@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "celcam-desktop"
+version = "1.0.0"
+description = "CelCam Pro - aplicativo Desktop: webcam profissional usando o celular Android"
+readme = "../README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.7",
+    "av>=12.0",
+    "numpy>=1.26",
+    "pyvirtualcam>=0.11",
+    "zeroconf>=0.130",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "jsonschema>=4.20"]
+
+[tool.setuptools.packages.find]
+include = ["celcam*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+filterwarnings = ["ignore::pytest.PytestUnraisableExceptionWarning"]

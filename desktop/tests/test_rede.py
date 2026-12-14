@@ -1,0 +1,232 @@
+"""Testes da ponte ADB, descoberta e do cliente (com servidor falso em sockets locais)."""
+
+import socket
+import threading
+import time
+
+import pytest
+
+from celcam.rede import protocolo as p
+from celcam.rede.cliente import CONECTADO, ClienteCelCam
+from celcam.rede.descoberta import (
+    EnderecoInvalido,
+    dispositivo_de_servico,
+    interpretar_endereco_manual,
+)
+from celcam.rede.ponte_adb import DispositivoAdb, escolher_dispositivo, interpretar_adb_devices
+
+# ------------------------------------------------------------------- ADB
+
+SAIDA_ADB = """List of devices attached
+R5CX123ABC             device usb:1-3 product:e1sxxx model:SM_S921B device:e1s transport_id:2
+emulator-5554          offline transport_id:3
+0123456789             unauthorized usb:1-4 transport_id:4
+
+"""
+
+
+def test_interpretar_adb_devices():
+    ds = interpretar_adb_devices(SAIDA_ADB)
+    assert [(d.serial, d.estado) for d in ds] == [
+        ("R5CX123ABC", "device"),
+        ("emulator-5554", "offline"),
+        ("0123456789", "unauthorized"),
+    ]
+    assert ds[0].modelo == "SM S921B" and ds[0].pronto and not ds[1].pronto
+
+
+def test_interpretar_adb_devices_ignora_mensagens_do_daemon():
+    saida = "* daemon not running; starting now at tcp:5037\n* daemon started successfully\nList of devices attached\n"
+    assert interpretar_adb_devices(saida) == []
+
+
+def test_escolher_dispositivo():
+    a, b = DispositivoAdb("A", "device"), DispositivoAdb("B", "device")
+    off = DispositivoAdb("C", "offline")
+    assert escolher_dispositivo([off, a, b]) == a
+    assert escolher_dispositivo([a, b], "B") == b
+    assert escolher_dispositivo([a, off], "C") == a  # preferido não pronto: cai no primeiro pronto
+    assert escolher_dispositivo([off]) is None
+
+
+# ------------------------------------------------------------- descoberta
+
+def test_endereco_manual():
+    d = interpretar_endereco_manual(" 192.168.0.10 ")
+    assert (d.host, d.porta_controle, d.porta_video) == ("192.168.0.10", 5545, 5544)
+    assert interpretar_endereco_manual("10.0.0.2:6000").porta_controle == 6000
+    assert interpretar_endereco_manual("celular.local").host == "celular.local"
+    assert interpretar_endereco_manual("[::1]:5545").host == "::1"
+
+
+@pytest.mark.parametrize("texto", ["", "  ", "192.168.0.10:abc", "10.0.0.1:99999", "ip inválido!", "[::1"])
+def test_endereco_manual_invalido(texto):
+    with pytest.raises(EnderecoInvalido):
+        interpretar_endereco_manual(texto)
+
+
+def test_dispositivo_de_servico_prefere_ipv4_e_le_porta_de_video():
+    d = dispositivo_de_servico(
+        "Galaxy S24._celcam._tcp.local.", ["fe80::1", "192.168.1.50"], 5545, {b"video": b"5544", b"proto": b"1"}
+    )
+    assert d is not None
+    assert (d.nome, d.host, d.porta_controle, d.porta_video) == ("Galaxy S24", "192.168.1.50", 5545, 5544)
+    assert dispositivo_de_servico("x._celcam._tcp.local.", [], 5545, {}) is None
+
+
+# ---------------------------------------------------------------- cliente
+
+class CelularFalso:
+    """Servidor mínimo com os dois canais em portas efêmeras."""
+
+    def __init__(self):
+        self.srv_controle = self._escutar()
+        self.srv_video = self._escutar()
+        self.porta_controle = self.srv_controle.getsockname()[1]
+        self.porta_video = self.srv_video.getsockname()[1]
+        self.recebido = []
+        self.conexoes_controle = 0
+        self._ctl = None
+        self._fim = threading.Event()
+        self._threads = [
+            threading.Thread(target=self._aceitar_controle, daemon=True),
+            threading.Thread(target=self._aceitar_video, daemon=True),
+        ]
+        for t in self._threads:
+            t.start()
+
+    @staticmethod
+    def _escutar():
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        s.listen(1)
+        s.settimeout(0.2)
+        return s
+
+    def _aceitar_controle(self):
+        while not self._fim.is_set():
+            try:
+                c, _ = self.srv_controle.accept()
+            except (socket.timeout, OSError):
+                continue
+            self.conexoes_controle += 1
+            self._ctl = c
+            c.sendall(p.codificar_mensagem({"tipo": "estado_sync", "versao_protocolo": 1, "seq": 1}))
+            dec = p.DecodificadorLinhas()
+            c.settimeout(0.2)
+            while not self._fim.is_set():
+                try:
+                    dados = c.recv(4096)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                if not dados:
+                    break
+                for m in dec.alimentar(dados):
+                    self.recebido.append(m)
+                    if m["tipo"] == "ping":
+                        c.sendall(p.codificar_mensagem({"tipo": "pong", "t": m.get("t")}))
+
+    def _aceitar_video(self):
+        while not self._fim.is_set():
+            try:
+                v, _ = self.srv_video.accept()
+            except (socket.timeout, OSError):
+                continue
+            # envia SPS/PPS + IDR em pedaços pequenos (fragmentação TCP)
+            dados = p.codificar_frame(p.FrameVideo(p.TipoFrame.CONFIG, 0, 0, b"\x00\x00\x00\x01\x67\x00\x00\x00\x01\x68")) + \
+                p.codificar_frame(p.FrameVideo(p.TipoFrame.IDR, 42, 90, b"\x65" * 100))
+            for i in range(0, len(dados), 9):
+                v.sendall(dados[i : i + 9])
+            try:
+                v.settimeout(5)
+                while not self._fim.is_set() and v.recv(1024):
+                    pass
+            except OSError:
+                pass
+
+    def derrubar_controle(self):
+        if self._ctl:
+            self._ctl.shutdown(socket.SHUT_RDWR)
+            self._ctl.close()
+
+    def fechar(self):
+        self._fim.set()
+        self.srv_controle.close()
+        self.srv_video.close()
+
+
+def esperar(condicao, tempo=5.0):
+    limite = time.monotonic() + tempo
+    while time.monotonic() < limite:
+        if condicao():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+@pytest.fixture
+def celular():
+    c = CelularFalso()
+    yield c
+    c.fechar()
+
+
+def test_cliente_recebe_estado_video_e_envia_comandos(celular):
+    eventos, frames = [], []
+    cli = ClienteCelCam("127.0.0.1", celular.porta_controle, celular.porta_video)
+    cli.ouvir(eventos.append)
+    cli.ouvir_frames(frames.append)
+    cli.conectar()
+    try:
+        assert esperar(lambda: cli.estado_conexao == CONECTADO)
+        assert esperar(lambda: cli.ultimo_estado_sync is not None)
+        assert esperar(lambda: len(frames) == 2)
+        assert [f.tipo for f in frames] == [p.TipoFrame.CONFIG, p.TipoFrame.IDR]
+        assert frames[1].rotacao_graus == 90 and frames[1].timestamp_us == 42
+
+        assert cli.enviar(p.cmd_foco_ponto(0.25, 0.75))
+        assert esperar(lambda: any(m["tipo"] == "foco_ponto" for m in celular.recebido))
+        foco = next(m for m in celular.recebido if m["tipo"] == "foco_ponto")
+        assert (foco["x"], foco["y"]) == (0.25, 0.75)
+        assert any(e.nome == "estado_sync" for e in eventos)
+    finally:
+        cli.desconectar()
+    assert cli.enviar(p.cmd_ping()) is False  # desconectado: não envia
+
+
+def test_cliente_mede_latencia_por_ping_pong(celular):
+    cli = ClienteCelCam("127.0.0.1", celular.porta_controle, celular.porta_video)
+    cli.conectar()
+    try:
+        assert esperar(lambda: cli.latencia_ms is not None)
+        assert cli.latencia_ms < 1000
+    finally:
+        cli.desconectar()
+
+
+def test_cliente_reconecta_apos_queda_do_controle(celular):
+    cli = ClienteCelCam("127.0.0.1", celular.porta_controle, celular.porta_video)
+    cli.conectar()
+    try:
+        assert esperar(lambda: celular.conexoes_controle == 1 and cli.estado_conexao == CONECTADO)
+        celular.derrubar_controle()
+        assert esperar(lambda: celular.conexoes_controle >= 2, tempo=8.0)
+        assert esperar(lambda: cli.estado_conexao == CONECTADO)
+    finally:
+        cli.desconectar()
+
+
+def test_cliente_sem_servidor_nao_levanta_excecao_e_desconecta_rapido():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    porta = s.getsockname()[1]
+    s.close()  # porta livre e sem ninguém escutando
+    cli = ClienteCelCam("127.0.0.1", porta, porta, reconectar=True)
+    cli.conectar()
+    time.sleep(0.6)
+    inicio = time.monotonic()
+    cli.desconectar()
+    assert time.monotonic() - inicio < 3
+    assert not cli.ativo
