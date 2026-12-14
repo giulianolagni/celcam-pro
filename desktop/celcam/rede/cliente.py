@@ -176,6 +176,49 @@ class ClienteCelCam:
         if self._estado != DESCONECTADO:
             self._definir_estado(DESCONECTADO)
 
+    def _registrar_socket(self, qual: str, sock: socket.socket) -> bool:
+        """Publica o socket como o atual do canal.
+
+        Retorna ``False`` (e fecha o socket) se o cliente já foi parado: evita vazar um
+        socket aberto quando ``desconectar()`` correu entre o ``connect`` e o registro.
+        """
+        with self._trava_socks:
+            if self._parar.is_set():
+                aceito = False
+            else:
+                aceito = True
+                if qual == "controle":
+                    self._sock_controle = sock
+                else:
+                    self._sock_video = sock
+        if not aceito:
+            self._fechar_objeto(sock)
+        return aceito
+
+    def _socket_vigente(self, qual: str, sock: socket.socket) -> bool:
+        """``True`` enquanto ``sock`` ainda é o socket oficial do canal.
+
+        Quando alguém chamou ``_fechar_socket`` (desconexão, queda do controle ou
+        reconexão), o socket deixa de ser vigente e as threads leitoras devem sair em
+        silêncio, sem chamar ``recv()`` num handle já fechado (``[WinError 10038]``).
+        """
+        if self._parar.is_set():
+            return False
+        with self._trava_socks:
+            atual = self._sock_controle if qual == "controle" else self._sock_video
+        return atual is sock
+
+    @staticmethod
+    def _fechar_objeto(sock: socket.socket) -> None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            sock.close()
+        except OSError:
+            pass
+
     def _fechar_socket(self, qual: str) -> None:
         with self._trava_socks:
             sock = self._sock_controle if qual == "controle" else self._sock_video
@@ -184,19 +227,13 @@ class ClienteCelCam:
             else:
                 self._sock_video = None
         if sock is not None:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            try:
-                sock.close()
-            except OSError:
-                pass
+            self._fechar_objeto(sock)
 
     # -------------------------------------------------------------- envio
     def enviar(self, mensagem: dict[str, Any]) -> bool:
         """Envia um comando pelo canal de controle. ``False`` se não conectado."""
-        sock = self._sock_controle
+        with self._trava_socks:
+            sock = self._sock_controle
         if sock is None or not self._controle_ok.is_set():
             return False
         try:
@@ -205,7 +242,10 @@ class ClienteCelCam:
                 sock.sendall(dados)
             return True
         except (OSError, ValueError):
-            log.warning("Falha ao enviar %s", mensagem.get("tipo"))
+            if self._socket_vigente("controle", sock):
+                log.warning("Falha ao enviar %s", mensagem.get("tipo"))
+            else:  # fechado de propósito durante o envio (desconexão/reconexão)
+                log.debug("Envio de %s descartado: socket já fechado", mensagem.get("tipo"))
             return False
 
     # --------------------------------------------------------- laços de rede
@@ -237,8 +277,8 @@ class ClienteCelCam:
                 backoff = self._espera_backoff(backoff)
                 continue
 
-            with self._trava_socks:
-                self._sock_controle = sock
+            if not self._registrar_socket("controle", sock):
+                break  # desconectar() correu junto com a conexão
             backoff = _BACKOFF_INICIAL_S
             primeira = False
             self._controle_ok.set()
@@ -270,12 +310,18 @@ class ClienteCelCam:
             if agora - ultimo_ping >= _INTERVALO_PING_S:
                 ultimo_ping = agora
                 self.enviar(protocolo.cmd_ping(int(time.time() * 1000)))
+            if not self._socket_vigente("controle", sock):
+                return  # fechado de propósito: nunca chamar recv() em socket fechado
             try:
                 dados = sock.recv(65536)
             except socket.timeout:
                 if time.monotonic() - ultimo_recebido > _SILENCIO_MAXIMO_S:
                     raise OSError("sem resposta do celular (timeout)")
                 continue
+            except OSError:
+                if not self._socket_vigente("controle", sock):
+                    return  # [WinError 10038]/EBADF causado pelo nosso próprio fechamento
+                raise
             if not dados:
                 return
             ultimo_recebido = time.monotonic()
@@ -308,11 +354,13 @@ class ClienteCelCam:
             try:
                 sock = self._abrir(self.porta_video)
             except OSError as e:
+                if self._parar.is_set():
+                    break
                 self._emitir("video", ativo=False, detalhe=str(e))
                 backoff = self._espera_backoff(backoff)
                 continue
-            with self._trava_socks:
-                self._sock_video = sock
+            if not self._registrar_socket("video", sock):
+                break  # desconectar() correu junto com a conexão
             if not self._controle_ok.is_set():  # controle caiu durante a conexão
                 self._fechar_socket("video")
                 continue
@@ -326,17 +374,24 @@ class ClienteCelCam:
                 motivo = str(e)
             finally:
                 self._fechar_socket("video")
+            if self._parar.is_set():
+                break  # encerramento solicitado: não notifica erro espúrio à UI
             self._emitir("video", ativo=False, detalhe=motivo)
-            if not self._parar.is_set():
-                backoff = self._espera_backoff(backoff)
+            backoff = self._espera_backoff(backoff)
 
     def _ler_video(self, sock: socket.socket) -> None:
         decod = DecodificadorFrames()
-        while not self._parar.is_set() and self._controle_ok.is_set():
+        while self._controle_ok.is_set():
+            if not self._socket_vigente("video", sock):
+                return  # fechado de propósito: nunca chamar recv() em socket fechado
             try:
                 dados = sock.recv(262144)
             except socket.timeout:
                 continue
+            except OSError:
+                if not self._socket_vigente("video", sock):
+                    return  # [WinError 10038]/EBADF causado pelo nosso próprio fechamento
+                raise
             if not dados:
                 return
             for frame in decod.alimentar(dados):
