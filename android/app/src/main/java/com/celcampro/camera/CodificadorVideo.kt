@@ -73,8 +73,15 @@ class CodificadorVideo(
     private var codec: MediaCodec? = null
     private var thread: HandlerThread? = null
 
+    /**
+     * Só um encoder por vez publica no stream. Enquanto estiver desligado, o encoder guarda o
+     * SPS/PPS e descarta a saída; ligado, emite o SPS/PPS logo antes de cada IDR.
+     */
     @Volatile
-    private var configEmitida = false
+    private var publicando = false
+
+    @Volatile
+    private var configAtual: ByteArray? = null
 
     @Volatile
     private var configDoFormato: ByteArray? = null
@@ -105,7 +112,7 @@ class CodificadorVideo(
 
             var ultimaFalha: Exception? = null
             var configurado = false
-            for (perfil in PERFIS) {
+            for (perfil in perfis()) {
                 try {
                     novo.setCallback(chamadas, handler)
                     novo.configure(formato(efetivo, perfil, cbr), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -121,7 +128,8 @@ class CodificadorVideo(
             if (!configurado) throw IllegalStateException("Encoder H.264 não aceitou a configuração $efetivo", ultimaFalha)
 
             val superficie = novo.createInputSurface()
-            configEmitida = false
+            publicando = false
+            configAtual = null
             configDoFormato = null
             codec = novo
             thread = t
@@ -219,19 +227,27 @@ class CodificadorVideo(
 
     private fun entregar(bytes: ByteArray, info: MediaCodec.BufferInfo) {
         if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
-            configEmitida = true
-            aoSaida(TipoFrame.CONFIG, 0L, bytes)
+            configAtual = bytes // só guarda; sai junto do próximo IDR
             return
         }
-        if (!configEmitida) {
-            // Alguns aparelhos só informam SPS/PPS no formato de saída (csd-0/csd-1).
-            configDoFormato?.let {
-                configEmitida = true
-                aoSaida(TipoFrame.CONFIG, 0L, it)
-            }
-        }
+        if (!publicando) return
         val chave = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+        if (chave) {
+            // SPS/PPS imediatamente antes de cada IDR (alguns aparelhos só os informam no formato).
+            (configAtual ?: configDoFormato)?.let { aoSaida(TipoFrame.CONFIG, info.presentationTimeUs, it) }
+        }
         aoSaida(if (chave) TipoFrame.IDR else TipoFrame.P, info.presentationTimeUs, bytes)
+    }
+
+    /** Passa a publicar no stream e pede um IDR para o cliente começar logo. */
+    fun ativarPublicacao() {
+        publicando = true
+        solicitarQuadroChave()
+    }
+
+    /** Para de publicar (o encoder continua rodando até [parar]). */
+    fun pausarPublicacao() {
+        publicando = false
     }
 
     private companion object {
@@ -239,11 +255,18 @@ class CodificadorVideo(
         const val MIME = MediaFormat.MIMETYPE_VIDEO_AVC
         const val INTERVALO_IDR_S = 1
 
-        /** Main, depois Baseline, depois o padrão do aparelho (`null`). Sem B-frames em todos. */
-        val PERFIS: List<Int?> = listOf(
-            MediaCodecInfo.CodecProfileLevel.AVCProfileMain,
-            MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline,
-            null,
-        )
+        /**
+         * Main, depois Baseline, depois o padrão do aparelho (`null`). Antes da API 29 não dá para
+         * proibir B-frames (`KEY_MAX_B_FRAMES`), então Baseline vem primeiro.
+         */
+        fun perfis(): List<Int?> {
+            val main = MediaCodecInfo.CodecProfileLevel.AVCProfileMain
+            val baseline = MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                listOf(main, baseline, null)
+            } else {
+                listOf(baseline, main, null)
+            }
+        }
     }
 }

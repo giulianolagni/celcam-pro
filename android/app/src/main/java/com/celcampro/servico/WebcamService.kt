@@ -115,6 +115,10 @@ class WebcamService : Service() {
     @Volatile
     private var ultimoPontoFoco: PontoFoco? = null
 
+    /** Lente para a qual uma troca falha está voltando; uma volta que falha não reverte outra vez. */
+    @Volatile
+    private var destinoReversao: String? = null
+
     private val travaDispositivo = Any()
     private var iniciado = false
 
@@ -230,6 +234,7 @@ class WebcamService : Service() {
         superficieEncoder = sessao.superficie
         aplicarVideoEfetivo(estado.video, sessao.efetivo.also { videoAplicado = it })
         motor.iniciar(perfil, superficies(), sessao.efetivo.resolucao, sessao.efetivo.fps)
+        codificador?.ativarPublicacao()
         // Estado inicial de flash/foco já na câmera recém-aberta.
         motor.configurarFlash(estado.flash.ligado, estado.flash.nivel)
     }
@@ -278,8 +283,10 @@ class WebcamService : Service() {
 
     private suspend fun trocarCamera(motor: MotorCamera2, a: EstadoWebcam, n: EstadoWebcam) {
         val perfil = n.perfilAtivo ?: return
+        val ehReversao = perfil.id == destinoReversao
         try {
             motor.trocarPerfil(perfil)
+            if (ehReversao) destinoReversao = null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -287,8 +294,16 @@ class WebcamService : Service() {
             servidor?.enviarErro(
                 ErroComando(CodigoErro.CAMERA_INDISPONIVEL, "Falha ao abrir a câmera ${perfil.id}", "trocar_camera"),
             )
+            if (ehReversao) {
+                // A volta também falhou: não reverte de novo (evitaria um vai-e-volta infinito).
+                destinoReversao = null
+                return
+            }
             // Volta para a lente anterior, que estava funcionando.
-            if (a.cameraAtiva.isNotEmpty()) maquina.aplicar(ComandoWebcam.TrocarCamera(a.cameraAtiva))
+            if (a.cameraAtiva.isNotEmpty()) {
+                destinoReversao = a.cameraAtiva
+                maquina.aplicar(ComandoWebcam.TrocarCamera(a.cameraAtiva))
+            }
         }
     }
 
@@ -335,8 +350,11 @@ class WebcamService : Service() {
         val fpsMudou = sessao.efetivo.fps != atual?.fps
         superficieEncoder = sessao.superficie
         videoAplicado = sessao.efetivo
-        if (fpsMudou) motor.configurarFps(sessao.efetivo.fps)
+        antigo?.pausarPublicacao()
+        novo.ativarPublicacao()
         motor.trocarSuperficies(superficies(), sessao.efetivo.resolucao)
+        // O FPS só depois da troca: o pedido antigo ainda apontaria para a superfície do encoder parado.
+        if (fpsMudou) motor.configurarFps(sessao.efetivo.fps)
         antigo?.parar()
         aplicarVideoEfetivo(pedido, sessao.efetivo)
     }
@@ -350,6 +368,7 @@ class WebcamService : Service() {
             codificador = recuperado
             superficieEncoder = s.superficie
             videoAplicado = s.efetivo
+            recuperado.ativarPublicacao()
             motor.trocarSuperficies(superficies(), s.efetivo.resolucao)
             maquina.atualizarVideoEfetivo(s.efetivo)
         } catch (e: Exception) {
