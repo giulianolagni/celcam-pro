@@ -16,10 +16,14 @@ from __future__ import annotations
 import logging
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from enum import Enum
+from typing import Callable
 
 import numpy as np
+
+from .placeholder import gerar_frame_sem_sinal
 
 log = logging.getLogger(__name__)
 
@@ -66,8 +70,25 @@ def dica_instalacao(plataforma: str | None = None) -> str:
 class WebcamVirtual:
     """Saída de vídeo para um driver de webcam virtual."""
 
-    def __init__(self, backends: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        backends: list[str] | None = None,
+        *,
+        placeholder: bool = True,
+        timeout_sem_sinal_s: float = 1.5,
+        intervalo_placeholder_s: float = 0.5,
+        relogio: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._backends = backends if backends is not None else backends_candidatos()
+        self._placeholder_ativo = placeholder
+        self._timeout_sem_sinal_s = timeout_sem_sinal_s
+        self._intervalo_placeholder_s = intervalo_placeholder_s
+        self._relogio = relogio
+        self._ultimo_real: float | None = None
+        self._placeholder: np.ndarray | None = None
+        self._trava_envio = threading.Lock()
+        self._evento_placeholder: threading.Event | None = None
+        self._thread_placeholder: threading.Thread | None = None
         self._camera = None
         self._status = StatusWebcam()
         self._trava = threading.Lock()
@@ -107,6 +128,9 @@ class WebcamVirtual:
                     continue
                 self._camera = cam
                 self._falhas_envio = 0
+                self._ultimo_real = None
+                self._placeholder = None
+                self._iniciar_thread_placeholder()
                 self._status = StatusWebcam(
                     EstadoWebcam.ATIVA, backend=backend, dispositivo=str(getattr(cam, "device", ""))
                 )
@@ -122,12 +146,63 @@ class WebcamVirtual:
             return self._status
 
     def enviar(self, imagem: np.ndarray) -> bool:
-        """Envia um frame RGB (altura x largura x 3 uint8). ``False`` se inativa/falhou."""
+        """Envia um frame RGB real (altura x largura x 3 uint8). ``False`` se inativa/falhou.
+
+        Registra o instante do frame: enquanto chegarem frames reais, o placeholder
+        "sem sinal" fica quieto.
+        """
+        self._ultimo_real = self._relogio()
+        return self._enviar_bruto(imagem)
+
+    def enviar_placeholder_se_ocioso(self) -> bool:
+        """Envia o frame "sem sinal" se não há frame real há ``timeout_sem_sinal_s``.
+
+        Chamado periodicamente (1–2 FPS) pela thread do placeholder; também útil em
+        testes. Retorna ``True`` se um placeholder foi enviado.
+        """
+        if self._camera is None or self._dims is None:
+            return False
+        ultimo = self._ultimo_real
+        if ultimo is not None and self._relogio() - ultimo < self._timeout_sem_sinal_s:
+            return False
+        largura, altura, _ = self._dims
+        if self._placeholder is None or self._placeholder.shape[:2] != (altura, largura):
+            self._placeholder = gerar_frame_sem_sinal(largura, altura)
+        return self._enviar_bruto(self._placeholder)
+
+    def _laco_placeholder(self, parar: threading.Event) -> None:
+        while not parar.wait(self._intervalo_placeholder_s):
+            try:
+                self.enviar_placeholder_se_ocioso()
+            except Exception:  # noqa: BLE001 - nunca derruba a thread
+                log.exception("Falha ao enviar placeholder da webcam virtual")
+
+    def _iniciar_thread_placeholder(self) -> None:
+        self._parar_thread_placeholder()
+        if not self._placeholder_ativo:
+            return
+        evento = threading.Event()
+        t = threading.Thread(
+            target=self._laco_placeholder, args=(evento,), name="webcam-placeholder", daemon=True
+        )
+        self._evento_placeholder, self._thread_placeholder = evento, t
+        t.start()
+
+    def _parar_thread_placeholder(self) -> None:
+        evento, self._evento_placeholder = self._evento_placeholder, None
+        t, self._thread_placeholder = self._thread_placeholder, None
+        if evento is not None:
+            evento.set()
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout=1.0)
+
+    def _enviar_bruto(self, imagem: np.ndarray) -> bool:
         cam = self._camera
         if cam is None:
             return False
         try:
-            cam.send(imagem)
+            with self._trava_envio:
+                cam.send(imagem)
             return True
         except Exception as e:  # noqa: BLE001 - driver pode sumir em execução
             self._falhas_envio += 1
@@ -152,6 +227,7 @@ class WebcamVirtual:
             self._status = StatusWebcam()
 
     def _fechar_sem_trava(self) -> None:
+        self._parar_thread_placeholder()
         cam, self._camera = self._camera, None
         if cam is not None:
             try:
