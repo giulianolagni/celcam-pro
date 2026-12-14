@@ -153,7 +153,36 @@ def test_todos_os_comandos_validam_contra_o_schema():
         p.cmd_foco_ponto(0.5, 0.35),
         p.cmd_foco_auto(),
         p.cmd_foco_travar(True),
+        p.cmd_config_exposicao(3),
+        p.cmd_config_exposicao(0),
         p.cmd_ping(1700000000123),
     ]
     for cmd in comandos:
         jsonschema.validate(cmd, esquema)
+
+
+# ----------------------------------------------------------------- exposição
+
+def test_cmd_config_exposicao_serializa_ev_inteiro():
+    assert p.cmd_config_exposicao(3) == {"tipo": "config_exposicao", "ev": 3}
+    assert p.cmd_config_exposicao(0)["ev"] == 0
+    assert b'"ev":-2' in p.codificar_mensagem(p.cmd_config_exposicao(-2))
+
+
+def test_ler_exposicao_valida_e_com_fallback():
+    e = p.ler_exposicao({"exposicao": {"ev": 3, "min_ev": -12, "max_ev": 12, "passo": 0.3333}})
+    assert (e.ev, e.min_ev, e.max_ev, e.passo, e.suportada) == (3, -12, 12, 0.3333, True)
+    for estado in ({}, None, {"exposicao": None}, {"exposicao": "x"}, {"exposicao": {"min_ev": 5, "max_ev": 2}}):
+        e = p.ler_exposicao(estado)
+        assert (e.ev, e.min_ev, e.max_ev, e.passo) == (0, 0, 0, 0.0) and not e.suportada
+    assert not p.ler_exposicao({"exposicao": {"ev": 0, "min_ev": 0, "max_ev": 0, "passo": 0.5}}).suportada
+    assert p.ler_exposicao({"exposicao": {"ev": 99, "min_ev": -2, "max_ev": 2, "passo": 1}}).ev == 2
+
+
+@pytest.mark.parametrize(
+    ("ev", "passo", "texto"),
+    [(0, 0.3333, "0.0 EV"), (3, 0.3333, "+1.0 EV"), (-3, 0.3333, "-1.0 EV"), (-6, 0.3333, "-2.0 EV"),
+     (1, 0.5, "+0.5 EV"), (1, 0.3333, "+0.3 EV"), (5, 0.0, "0.0 EV")],
+)
+def test_formatar_ev(ev, passo, texto):
+    assert p.formatar_ev(ev, passo) == texto

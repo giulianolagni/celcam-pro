@@ -78,6 +78,12 @@ _RES_4K = {"largura": 3840, "altura": 2160}
 
 # ------------------------------------------------------------------ catálogo
 
+# Compensação de exposição (mesma faixa em todas as lentes do simulador)
+EV_MIN = -12
+EV_MAX = 12
+EV_PASSO = round(1 / 3, 4)  # 0.3333, como o Android arredonda
+
+
 def catalogo_s24() -> list[dict[str, Any]]:
     """Câmeras do Galaxy S24 exatamente como no exemplo do protocolo."""
 
@@ -143,6 +149,7 @@ class EstadoCelular:
         self.dim = {"ligado": False, "timer_s": 0}
         self.foco_modo = "continuo"
         self.foco_xy: tuple[float, float] | None = None
+        self.ev = 0
         self.conexao = conexao
         self._inicio = time.monotonic()
 
@@ -203,6 +210,12 @@ class EstadoCelular:
             },
             "dim": dict(self.dim),
             "foco": {"modo": self.foco_modo},
+            "exposicao": {
+                "ev": self.ev,
+                "min_ev": EV_MIN,
+                "max_ev": EV_MAX,
+                "passo": EV_PASSO,
+            },
             "dispositivo": self.telemetria(),
         }
 
@@ -224,6 +237,8 @@ class EstadoCelular:
             "dim": self.dim["ligado"],
             "foco_modo": self.foco_modo,
             "foco_xy": self.foco_xy,
+            "ev": self.ev,
+            "ev_passo": EV_PASSO,
         }
 
     # ----------------------------------------------------------------- comandos
@@ -263,6 +278,7 @@ class EstadoCelular:
     def _selecionar(self, id_: str) -> None:
         cam = self.camera(id_)
         self.camera_ativa = id_
+        self.ev = 0  # a exposição volta a 0 ao trocar de câmera
         self._ultima[cam["posicao"]] = id_
         if not cam["tem_flash"]:
             self.flash_ligado = False
@@ -389,6 +405,20 @@ class EstadoCelular:
         self.foco_modo = "ponto"
         self.foco_xy = (float(x), float(y))
         extras.append({"tipo": "evento_foco", "x": float(x), "y": float(y), "origem": "pc", "resultado": "focado"})
+
+    def _cmd_config_exposicao(self, msg, erro, extras) -> None:
+        cam = self.camera()
+        if EV_MIN == EV_MAX:
+            erro("nao_suportado", f"A câmera {cam['id']} não suporta compensação de exposição")
+            return
+        ev = msg.get("ev")
+        if not isinstance(ev, int) or isinstance(ev, bool):
+            erro("comando_invalido", "config_exposicao exige ev inteiro")
+            return
+        if not EV_MIN <= ev <= EV_MAX:
+            erro("valor_fora_da_faixa", f"ev deve estar em {EV_MIN}..{EV_MAX}")
+            return
+        self.ev = ev
 
     def _cmd_foco_auto(self, msg, erro, extras) -> None:
         self.foco_modo = "continuo"
@@ -607,6 +637,11 @@ def renderizar_cena(estado: dict[str, Any], agora_s: float, largura: int, altura
         _anel(img, cx, cy, raio, esp, COR_FOCO)
         desenhar_retangulo(img, int(cx - raio * 1.5), int(cy - esp // 2), int(raio * 3), esp, COR_FOCO)
         desenhar_retangulo(img, int(cx - esp // 2), int(cy - raio * 1.5), esp, int(raio * 3), COR_FOCO)
+
+    # compensação de exposição: brilho da cena multiplicado por 2**(EV em stops)
+    ev_stops = estado.get("ev", 0) * estado.get("ev_passo", 0.0)
+    if ev_stops:
+        img = np.clip(img.astype(np.float32) * (2.0 ** ev_stops), 0, 255).astype(np.uint8)
     return img
 
 

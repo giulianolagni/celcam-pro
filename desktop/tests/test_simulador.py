@@ -235,3 +235,34 @@ def test_idr_forcado_no_meio_do_stream_repete_config():
         tipos += [t for t, _ in cod.codificar(cena, forcar_idr=i in (0, 3))]
     assert tipos == [TipoFrame.CONFIG, TipoFrame.IDR, TipoFrame.P, TipoFrame.P,
                      TipoFrame.CONFIG, TipoFrame.IDR, TipoFrame.P]
+
+
+# ---------------------------------------------------------------- exposição
+
+def test_exposicao_snapshot_validacoes_e_reset_na_troca():
+    s = sim.EstadoCelular()
+    assert s.snapshot(1)["exposicao"] == {"ev": 0, "min_ev": -12, "max_ev": 12, "passo": 0.3333}
+    extras, _ = s.aplicar({"tipo": "config_exposicao", "ev": -3})
+    assert not extras and s.snapshot(2)["exposicao"]["ev"] == -3
+    for ruim, codigo in ((13, "valor_fora_da_faixa"), (-13, "valor_fora_da_faixa"),
+                         ("1", "comando_invalido"), (1.5, "comando_invalido"), (True, "comando_invalido"),
+                         (None, "comando_invalido")):
+        extras, _ = s.aplicar({"tipo": "config_exposicao", "ev": ruim})
+        assert _erros(extras) == [codigo] and extras[0]["comando"] == "config_exposicao"
+        assert s.ev == -3
+    extras, _ = s.aplicar({"tipo": "config_exposicao"})
+    assert _erros(extras) == ["comando_invalido"]
+    s.aplicar({"tipo": "foco_auto"})
+    assert s.ev == -3  # foco não mexe na exposição
+    s.aplicar({"tipo": "inverter_camera"})
+    assert s.ev == 0
+
+
+def test_exposicao_escurece_e_clareia_a_cena():
+    s = sim.EstadoCelular()
+
+    def media(ev):
+        s.ev = ev
+        return float(sim.renderizar_cena(s.snapshot_render(), 0.0, 320, 180).mean())
+
+    assert media(-6) < media(0) < media(6)

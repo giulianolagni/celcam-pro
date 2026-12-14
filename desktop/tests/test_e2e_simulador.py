@@ -470,3 +470,19 @@ def test_pipeline_do_desktop_entrega_canvas_16x9_com_espelho_do_estado(celular):
         assert pipeline.decodificador.erros == 0
     finally:
         cliente.desconectar()
+
+
+# ----------------------------------------------------------------- exposição
+
+def test_exposicao_e2e_altera_brilho_erros_e_reset_na_troca_de_camera(sessao):
+    assert sessao.estado["exposicao"] == {"ev": 0, "min_ev": -12, "max_ev": 12, "passo": 0.3333}
+    base = float(sessao.ultimo[0].mean())
+    sessao.comandar(p.cmd_config_exposicao(6), lambda e: e["exposicao"]["ev"] == 6, "ev 6")
+    sessao.esperar(lambda: float(sessao.ultimo[0].mean()) > base + 5, "cena mais clara")
+    sessao.enviar(p.cmd_config_exposicao(99))
+    sessao.esperar(lambda: any(e["codigo"] == "valor_fora_da_faixa" for e in sessao.erros), "erro de faixa")
+    assert sessao.estado["exposicao"]["ev"] == 6
+    sessao.enviar({"tipo": "config_exposicao", "ev": "x"})
+    sessao.esperar(lambda: any(e["codigo"] == "comando_invalido" for e in sessao.erros), "erro comando_invalido")
+    sessao.comandar(p.cmd_trocar_camera("tras_tele"), lambda e: e["camera_ativa"] == "tras_tele", "troca")
+    assert sessao.estado["exposicao"]["ev"] == 0

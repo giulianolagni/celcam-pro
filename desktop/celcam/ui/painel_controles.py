@@ -107,6 +107,7 @@ class SliderRotulado(QWidget):
         self._sufixo = sufixo
         self._maximo_texto = False
         self._sincronizando = False
+        self._formatador: Callable[[int], str] | None = None
         self.slider = SliderSemRolagem(Qt.Orientation.Horizontal)
         self.slider.setRange(minimo, maximo)
         self.valor = rotulo_numero()
@@ -148,9 +149,16 @@ class SliderRotulado(QWidget):
         if not self._sincronizando:
             self._timer.start()
 
+    def definir_formatador(self, formatador: Callable[[int], str] | None) -> None:
+        """Define como o valor é exibido (ex.: ``+0.5 EV``)."""
+        self._formatador = formatador
+        self._atualizar_texto()
+
     def _atualizar_texto(self) -> None:
         v = self.slider.value()
-        if self._maximo_texto:
+        if self._formatador is not None:
+            self.valor.setText(self._formatador(v))
+        elif self._maximo_texto:
             self.valor.setText(f"{v}/{self.slider.maximum()}")
         else:
             self.valor.setText(f"{v}{self._sufixo}")
@@ -295,6 +303,7 @@ class PainelControles(QWidget):
             self._card_video(),
             self._card_imagem(),
             self._card_foco(),
+            self._card_exposicao(),
         ):
             raiz.addWidget(card)
         raiz.addStretch(1)
@@ -439,7 +448,26 @@ class PainelControles(QWidget):
         lay.addWidget(self.lbl_foco)
         return card
 
+    def _card_exposicao(self) -> QFrame:
+        card, lay = criar_card("Exposição (EV)")
+        self._exposicao = proto.Exposicao()
+        self.slider_ev = SliderRotulado(0, 0)
+        self.slider_ev.valor.setMinimumWidth(80)
+        self.slider_ev.definir_formatador(lambda v: proto.formatar_ev(v, self._exposicao.passo))
+        self.slider_ev.valor_confirmado.connect(lambda n: self.comando.emit(proto.cmd_config_exposicao(n)))
+        self.btn_ev_reset = QPushButton("0 EV")
+        self.btn_ev_reset.setToolTip("Zera a compensação de exposição")
+        self.btn_ev_reset.clicked.connect(self.resetar_exposicao)
+        lay.addWidget(self.slider_ev)
+        lay.addWidget(self.btn_ev_reset)
+        self.lbl_ev = rotulo_secundario("")
+        lay.addWidget(self.lbl_ev)
+        return card
+
     # ------------------------------------------------------------ ações
+    def resetar_exposicao(self) -> None:
+        self.comando.emit(proto.cmd_config_exposicao(0))
+
     def inverter_camera(self) -> None:
         self.comando.emit(proto.cmd_inverter_camera())
 
@@ -522,6 +550,16 @@ class PainelControles(QWidget):
         self.btn_dim.setChecked(bool(dim.get("ligado", False)))
         _selecionar(self.combo_dim, int(dim.get("timer_s", 0)), f"{dim.get('timer_s', 0)} s")
         self._refletir_foco()
+        self._refletir_exposicao(estado)
+
+    def _refletir_exposicao(self, estado: dict) -> None:
+        exp = proto.ler_exposicao(estado)
+        self._exposicao = exp
+        self.slider_ev.definir_faixa(exp.min_ev, exp.max_ev)
+        self.slider_ev.definir_valor(exp.ev)
+        self.slider_ev.setEnabled(exp.suportada)
+        self.btn_ev_reset.setEnabled(exp.suportada and exp.ev != 0)
+        self.lbl_ev.setText("" if exp.suportada else "A câmera ativa não suporta compensação de exposição.")
 
     def _atualizar_cameras(self, cameras: list[dict]) -> None:
         ids = [c.get("id", "") for c in cameras]

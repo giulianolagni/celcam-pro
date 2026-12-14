@@ -224,5 +224,51 @@ def cmd_foco_travar(travar: bool = True) -> dict[str, Any]:
     return {"tipo": "foco_travar", "travar": bool(travar)}
 
 
+def cmd_config_exposicao(ev: int) -> dict[str, Any]:
+    """Compensação de exposição: ``ev`` é índice em passos (0 = reset)."""
+    return {"tipo": "config_exposicao", "ev": int(ev)}
+
+
+@dataclass(frozen=True)
+class Exposicao:
+    ev: int = 0
+    min_ev: int = 0
+    max_ev: int = 0
+    passo: float = 0.0
+
+    @property
+    def suportada(self) -> bool:
+        return self.min_ev != self.max_ev
+
+
+def _inteiro(valor: Any, padrao: int = 0) -> int:
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+        return padrao
+    return int(valor)
+
+
+def ler_exposicao(estado: dict[str, Any] | None) -> Exposicao:
+    """Extrai ``exposicao`` do ``estado_sync``; ausente/malformado vira 'sem suporte'."""
+    bruto = (estado or {}).get("exposicao")
+    if not isinstance(bruto, dict):
+        return Exposicao()
+    minimo = _inteiro(bruto.get("min_ev"))
+    maximo = _inteiro(bruto.get("max_ev"))
+    if maximo < minimo:
+        return Exposicao()
+    passo = bruto.get("passo")
+    passo_f = float(passo) if isinstance(passo, (int, float)) and not isinstance(passo, bool) else 0.0
+    ev = min(maximo, max(minimo, _inteiro(bruto.get("ev"))))
+    return Exposicao(ev=ev, min_ev=minimo, max_ev=maximo, passo=passo_f)
+
+
+def formatar_ev(ev: int, passo: float) -> str:
+    """Rótulo ``+0.5 EV`` / ``-1.0 EV`` / ``0.0 EV`` (uma casa, ponto, zero sem sinal)."""
+    valor = round(ev * passo, 1)
+    if valor == 0:
+        return "0.0 EV"
+    return f"{valor:+.1f} EV"
+
+
 def cmd_ping(t: int | None = None) -> dict[str, Any]:
     return _sem_nulos("ping", t=t)
