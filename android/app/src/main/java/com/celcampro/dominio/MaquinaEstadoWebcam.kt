@@ -1,0 +1,286 @@
+package com.celcampro.dominio
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Máquina de estado pura (fonte única de verdade) da webcam.
+ *
+ * - Aplica [ComandoWebcam] (do PC ou da UI) validando faixas do protocolo: campos inválidos são
+ *   ignorados e o retorno traz o [ErroComando]; os campos válidos do mesmo comando são aplicados.
+ * - Troca rápida traseira ↔ frontal: lembra a última lente usada em cada lado
+ *   (padrão `tras_principal` / `frontal_fechada`).
+ * - Ao trocar de câmera, ajusta flash (nível limitado ao máximo da nova lente, desliga se não há
+ *   flash), resolução/FPS (para os suportados) e volta o foco para contínuo.
+ * - Prioridade Ring Light × Dim Screen: ligar um desliga o outro.
+ *
+ * Quem executa os efeitos (`MotorCamera2`, encoder, UI, rede) observa [estado] e reage às
+ * diferenças. Thread-safe: cada alteração é atômica.
+ */
+class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
+
+    private val trava = Any()
+    private val _estado = MutableStateFlow(inicial)
+    val estado: StateFlow<EstadoWebcam> = _estado.asStateFlow()
+
+    private var ultimaTraseira: String? = null
+    private var ultimaFrontal: String? = null
+    private var sequenciaFoco = 0L
+
+    val atual: EstadoWebcam get() = _estado.value
+
+    /**
+     * Define a lista de câmeras enumeradas. Mantém a câmera ativa se ela continuar existindo;
+     * senão escolhe `tras_principal`, a primeira traseira ou a primeira da lista.
+     */
+    fun definirCameras(cameras: List<PerfilCamera>) = synchronized(trava) {
+        val e = _estado.value
+        val ativa = cameras.firstOrNull { it.id == e.cameraAtiva }
+            ?: cameras.firstOrNull { it.id == IdsCamera.TRAS_PRINCIPAL }
+            ?: cameras.firstOrNull { it.posicao == PosicaoCamera.TRASEIRA }
+            ?: cameras.firstOrNull()
+        if (cameras.none { it.id == ultimaTraseira }) ultimaTraseira = null
+        if (cameras.none { it.id == ultimaFrontal }) ultimaFrontal = null
+        val base = e.copy(cameras = cameras)
+        _estado.value = if (ativa == null) {
+            base.copy(cameraAtiva = "", flash = base.flash.copy(ligado = false, maximo = 0))
+        } else {
+            ativar(base, ativa, mesmoPerfil = ativa.id == e.cameraAtiva)
+        }
+    }
+
+    /** Aplica um comando. Retorna `null` em caso de sucesso ou o erro a reportar ao PC. */
+    fun aplicar(comando: ComandoWebcam): ErroComando? = synchronized(trava) {
+        val e = _estado.value
+        val (novo, erro) = when (comando) {
+            is ComandoWebcam.TrocarCamera -> trocarCamera(e, comando.cameraId)
+            ComandoWebcam.InverterCamera -> inverterCamera(e)
+            is ComandoWebcam.ConfigFlash -> configFlash(e, comando)
+            is ComandoWebcam.ConfigRingLight -> configRingLight(e, comando)
+            is ComandoWebcam.ConfigVideo -> configVideo(e, comando)
+            is ComandoWebcam.ConfigOrientacao -> e.copy(
+                orientacao = e.orientacao.copy(
+                    modo = comando.modo ?: e.orientacao.modo,
+                    enquadramento = comando.enquadramento ?: e.orientacao.enquadramento,
+                ),
+            ) to null
+            is ComandoWebcam.AlternarEspelho -> e.copy(
+                espelho = when (comando.eixo) {
+                    EixoEspelho.HORIZONTAL -> e.espelho.copy(horizontal = !e.espelho.horizontal)
+                    EixoEspelho.VERTICAL -> e.espelho.copy(vertical = !e.espelho.vertical)
+                },
+            ) to null
+            is ComandoWebcam.AlternarGrid -> e.copy(grid = comando.modo ?: e.grid.proximo()) to null
+            is ComandoWebcam.ConfigDim -> configDim(e, comando)
+            is ComandoWebcam.FocoPonto -> focoPonto(e, comando)
+            ComandoWebcam.FocoAuto -> e.copy(foco = EstadoFoco(ModoFoco.CONTINUO)) to null
+            is ComandoWebcam.FocoTravar -> e.copy(
+                foco = if (comando.travar) {
+                    e.foco.copy(modo = ModoFoco.TRAVADO)
+                } else {
+                    EstadoFoco(ModoFoco.CONTINUO)
+                },
+            ) to null
+        }
+        _estado.value = novo
+        erro?.copy(comando = comando.tipo)
+    }
+
+    /** Atualiza a rotação corrente enviada nos frames (0/90/180/270). */
+    fun atualizarRotacao(graus: Int): ErroComando? = synchronized(trava) {
+        if (graus !in EstadoOrientacao.ROTACOES_VALIDAS) {
+            return erroFaixa("rotacao_graus deve ser 0, 90, 180 ou 270 (recebido $graus)")
+        }
+        val e = _estado.value
+        _estado.value = e.copy(orientacao = e.orientacao.copy(rotacaoGraus = graus))
+        null
+    }
+
+    /** Atualiza a telemetria do aparelho (bateria, temperatura, tipo de conexão). */
+    fun atualizarDispositivo(dispositivo: EstadoDispositivo) = synchronized(trava) {
+        _estado.value = _estado.value.copy(
+            dispositivo = dispositivo.copy(bateriaPct = dispositivo.bateriaPct.coerceIn(0, 100)),
+        )
+    }
+
+    /** Ajusta os parâmetros efetivos do encoder (ex.: após o encoder recusar uma resolução). */
+    fun atualizarVideoEfetivo(video: ParametrosVideo) = synchronized(trava) {
+        _estado.value = _estado.value.copy(video = video)
+    }
+
+    // ---------------------------------------------------------------- câmeras
+
+    private fun trocarCamera(e: EstadoWebcam, id: String): Pair<EstadoWebcam, ErroComando?> {
+        val perfil = e.cameras.firstOrNull { it.id == id }
+            ?: return e to ErroComando(CodigoErro.CAMERA_INDISPONIVEL, "Câmera inexistente: $id")
+        return ativar(e, perfil, mesmoPerfil = perfil.id == e.cameraAtiva) to null
+    }
+
+    private fun inverterCamera(e: EstadoWebcam): Pair<EstadoWebcam, ErroComando?> {
+        val ladoAtual = e.perfilAtivo?.posicao ?: PosicaoCamera.FRONTAL
+        val destino = if (ladoAtual == PosicaoCamera.TRASEIRA) {
+            escolherNoLado(e, PosicaoCamera.FRONTAL, ultimaFrontal, IdsCamera.FRONTAL_FECHADA)
+        } else {
+            escolherNoLado(e, PosicaoCamera.TRASEIRA, ultimaTraseira, IdsCamera.TRAS_PRINCIPAL)
+        } ?: return e to ErroComando(
+            CodigoErro.CAMERA_INDISPONIVEL,
+            "Não há câmera do outro lado para inverter",
+        )
+        return ativar(e, destino, mesmoPerfil = false) to null
+    }
+
+    private fun escolherNoLado(
+        e: EstadoWebcam,
+        lado: PosicaoCamera,
+        ultima: String?,
+        padrao: String,
+    ): PerfilCamera? {
+        val doLado = e.cameras.filter { it.posicao == lado }
+        return doLado.firstOrNull { it.id == ultima }
+            ?: doLado.firstOrNull { it.id == padrao }
+            ?: doLado.firstOrNull()
+    }
+
+    /** Torna [perfil] a câmera ativa, normalizando flash, vídeo e foco para a nova lente. */
+    private fun ativar(e: EstadoWebcam, perfil: PerfilCamera, mesmoPerfil: Boolean): EstadoWebcam {
+        when (perfil.posicao) {
+            PosicaoCamera.TRASEIRA -> ultimaTraseira = perfil.id
+            PosicaoCamera.FRONTAL -> ultimaFrontal = perfil.id
+        }
+        val maximo = if (perfil.temFlash) perfil.nivelMaximoFlash.coerceAtLeast(1) else 0
+        val flash = EstadoFlash(
+            ligado = e.flash.ligado && maximo > 0,
+            // Sem flash, o nível escolhido é preservado para quando voltar a uma lente com flash.
+            nivel = if (maximo > 0) e.flash.nivel.coerceIn(1, maximo) else e.flash.nivel,
+            maximo = maximo,
+        )
+        return e.copy(
+            cameraAtiva = perfil.id,
+            flash = flash,
+            video = ajustarVideo(e.video, perfil),
+            foco = if (mesmoPerfil) e.foco else EstadoFoco(ModoFoco.CONTINUO),
+        )
+    }
+
+    /** Mantém resolução/FPS se suportados; senão escolhe o mais próximo abaixo (ou o menor). */
+    private fun ajustarVideo(video: ParametrosVideo, perfil: PerfilCamera): ParametrosVideo {
+        val resolucao = when {
+            perfil.resolucoes.isEmpty() || video.resolucao in perfil.resolucoes -> video.resolucao
+            else -> perfil.resolucoes.filter { it.area <= video.resolucao.area }.maxByOrNull { it.area }
+                ?: perfil.resolucoes.minBy { it.area }
+        }
+        val fps = when {
+            perfil.fps.isEmpty() || video.fps in perfil.fps -> video.fps
+            else -> perfil.fps.filter { it <= video.fps }.maxOrNull() ?: perfil.fps.min()
+        }
+        return video.copy(largura = resolucao.largura, altura = resolucao.altura, fps = fps)
+    }
+
+    // ---------------------------------------------------------------- flash e luzes
+
+    private fun configFlash(e: EstadoWebcam, c: ComandoWebcam.ConfigFlash): Pair<EstadoWebcam, ErroComando?> {
+        if (e.flash.maximo <= 0) {
+            return e to ErroComando(CodigoErro.NAO_SUPORTADO, "A câmera ativa não tem flash")
+        }
+        var erro: ErroComando? = null
+        var nivel = e.flash.nivel
+        if (c.nivel != null) {
+            if (c.nivel in 1..e.flash.maximo) {
+                nivel = c.nivel
+            } else {
+                erro = erroFaixa("nivel do flash deve estar em 1..${e.flash.maximo} (recebido ${c.nivel})")
+            }
+        }
+        return e.copy(flash = e.flash.copy(ligado = c.ligado ?: e.flash.ligado, nivel = nivel)) to erro
+    }
+
+    private fun configRingLight(
+        e: EstadoWebcam,
+        c: ComandoWebcam.ConfigRingLight,
+    ): Pair<EstadoWebcam, ErroComando?> {
+        var erro: ErroComando? = null
+        var ring = e.ringLight.copy(temperatura = c.temperatura ?: e.ringLight.temperatura)
+        if (c.brilho != null) {
+            if (c.brilho in EstadoRingLight.FAIXA_BRILHO) {
+                ring = ring.copy(brilho = c.brilho)
+            } else {
+                erro = erroFaixa("brilho do ring light deve estar em 10..100 (recebido ${c.brilho})")
+            }
+        }
+        if (c.espessura != null) {
+            if (c.espessura in EstadoRingLight.FAIXA_ESPESSURA) {
+                ring = ring.copy(espessura = c.espessura)
+            } else {
+                erro = erro ?: erroFaixa("espessura do ring light deve estar em 1..100 (recebido ${c.espessura})")
+            }
+        }
+        if (c.ligado != null) ring = ring.copy(ligado = c.ligado)
+        // Regra de prioridade: Ring Light ligado desliga o Dim Screen.
+        val dim = if (ring.ligado) e.dim.copy(ligado = false) else e.dim
+        return e.copy(ringLight = ring, dim = dim) to erro
+    }
+
+    private fun configDim(e: EstadoWebcam, c: ComandoWebcam.ConfigDim): Pair<EstadoWebcam, ErroComando?> {
+        var erro: ErroComando? = null
+        var dim = e.dim
+        if (c.timerS != null) {
+            if (c.timerS in EstadoDim.TIMERS_VALIDOS) {
+                dim = dim.copy(timerS = c.timerS)
+            } else {
+                erro = erroFaixa("timer_s deve ser 0, 30 ou 60 (recebido ${c.timerS})")
+            }
+        }
+        if (c.ligado != null) dim = dim.copy(ligado = c.ligado)
+        // Regra de prioridade: Dim Screen ligado desliga o Ring Light.
+        val ring = if (dim.ligado) e.ringLight.copy(ligado = false) else e.ringLight
+        return e.copy(dim = dim, ringLight = ring) to erro
+    }
+
+    // ---------------------------------------------------------------- vídeo
+
+    private fun configVideo(e: EstadoWebcam, c: ComandoWebcam.ConfigVideo): Pair<EstadoWebcam, ErroComando?> {
+        val perfil = e.perfilAtivo
+        var erro: ErroComando? = null
+        var video = e.video
+        if ((c.largura == null) != (c.altura == null)) {
+            erro = ErroComando(CodigoErro.COMANDO_INVALIDO, "largura e altura devem vir juntas")
+        } else if (c.largura != null && c.altura != null) {
+            val pedida = Resolucao(c.largura, c.altura)
+            val suportadas = perfil?.resolucoes.orEmpty()
+            if (pedida in suportadas) {
+                video = video.copy(largura = pedida.largura, altura = pedida.altura)
+            } else {
+                erro = erroFaixa("Resolução $pedida não suportada pela câmera ativa")
+            }
+        }
+        if (c.fps != null) {
+            val suportados = perfil?.fps?.takeIf { it.isNotEmpty() } ?: ParametrosVideo.FPS_PERMITIDOS
+            if (c.fps in ParametrosVideo.FPS_PERMITIDOS && c.fps in suportados) {
+                video = video.copy(fps = c.fps)
+            } else {
+                erro = erro ?: erroFaixa("FPS ${c.fps} não suportado pela câmera ativa")
+            }
+        }
+        if (c.bitrateKbps != null) {
+            if (c.bitrateKbps in ParametrosVideo.BITRATES_KBPS) {
+                video = video.copy(bitrateKbps = c.bitrateKbps)
+            } else {
+                erro = erro ?: erroFaixa("bitrate_kbps deve ser 2000, 5000, 10000 ou 18000")
+            }
+        }
+        return e.copy(video = video) to erro
+    }
+
+    // ---------------------------------------------------------------- foco
+
+    private fun focoPonto(e: EstadoWebcam, c: ComandoWebcam.FocoPonto): Pair<EstadoWebcam, ErroComando?> {
+        if (c.x.isNaN() || c.y.isNaN() || c.x !in 0.0..1.0 || c.y !in 0.0..1.0) {
+            return e to erroFaixa("x e y do foco devem estar em 0.0..1.0")
+        }
+        sequenciaFoco++
+        return e.copy(foco = EstadoFoco(ModoFoco.PONTO, PontoFoco(c.x, c.y, c.origem, sequenciaFoco))) to null
+    }
+
+    private fun erroFaixa(mensagem: String) = ErroComando(CodigoErro.VALOR_FORA_DA_FAIXA, mensagem)
+}

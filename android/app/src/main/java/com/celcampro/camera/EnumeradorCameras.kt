@@ -1,0 +1,90 @@
+package com.celcampro.camera
+
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.MediaCodec
+import android.os.Build
+import android.util.Log
+import com.celcampro.dominio.FaixaFps
+import com.celcampro.dominio.PerfilCamera
+import com.celcampro.dominio.PosicaoCamera
+import com.celcampro.dominio.Resolucao
+
+/**
+ * Enumera TODAS as câmeras acessíveis via Camera2 (`cameraIdList` + `physicalCameraIds` +
+ * `CONTROL_ZOOM_RATIO_RANGE`) e devolve a lista unificada de [PerfilCamera].
+ *
+ * Esta classe só lê o `CameraManager` e converte para [DadosLente]; as regras de montagem
+ * (deduplicação, ultra-wide/principal/tele, frontal Aberta/Fechada) ficam em [MontadorPerfis],
+ * que é puro e testado na JVM.
+ */
+class EnumeradorCameras(private val gerenciador: CameraManager) {
+
+    fun enumerar(): List<PerfilCamera> {
+        val abertas = gerenciador.cameraIdList.mapNotNull { id -> lerComSeguranca(id) }
+        val fisicas = mutableMapOf<String, DadosLente>()
+        abertas.flatMap { it.idsFisicos }.distinct().forEach { id ->
+            lerComSeguranca(id)?.let { fisicas[id] = it }
+        }
+        val perfis = MontadorPerfis.montar(abertas, fisicas)
+        Log.i(TAG, "Câmeras: ${abertas.map { it.id }}, físicas: ${fisicas.keys}, perfis: ${perfis.map { it.id }}")
+        return perfis
+    }
+
+    private fun lerComSeguranca(id: String): DadosLente? = try {
+        ler(id, gerenciador.getCameraCharacteristics(id))
+    } catch (e: Exception) {
+        // Câmera ocupada por outra política, ID físico não consultável etc.: segue sem ela.
+        Log.w(TAG, "Não foi possível ler a câmera $id", e)
+        null
+    }
+
+    private fun ler(id: String, c: CameraCharacteristics): DadosLente {
+        val posicao = when (c.get(CameraCharacteristics.LENS_FACING)) {
+            CameraCharacteristics.LENS_FACING_BACK -> PosicaoCamera.TRASEIRA
+            CameraCharacteristics.LENS_FACING_FRONT -> PosicaoCamera.FRONTAL
+            else -> null
+        }
+        val tamanhoSensor = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val faixaZoom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) else null
+        val idsFisicos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) c.physicalCameraIds.toList() else emptyList()
+        val temFlash = c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        val mapa = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val tamanhos = mapa?.getOutputSizes(MediaCodec::class.java).orEmpty()
+        val faixasFps = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
+
+        return DadosLente(
+            id = id,
+            posicao = posicao,
+            focais = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.toList().orEmpty(),
+            larguraSensorMm = tamanhoSensor?.width ?: 0f,
+            alturaSensorMm = tamanhoSensor?.height ?: 0f,
+            zoomMinimo = faixaZoom?.lower,
+            zoomMaximo = faixaZoom?.upper,
+            zoomDigitalMaximo = c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f,
+            idsFisicos = idsFisicos,
+            temFlash = temFlash,
+            nivelMaximoFlash = MontadorPerfis.nivelMaximoFlashEfetivo(
+                sdk = Build.VERSION.SDK_INT,
+                temFlash = temFlash,
+                maximoTorchApi35 = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    c.get(CameraCharacteristics.FLASH_TORCH_STRENGTH_MAX_LEVEL)
+                } else {
+                    null
+                },
+                maximoInfoApi33 = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    c.get(CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL)
+                } else {
+                    null
+                },
+            ),
+            resolucoes = tamanhos.map { Resolucao(it.width, it.height) },
+            faixasFps = faixasFps.map { FaixaFps(it.lower, it.upper) },
+            orientacaoSensor = c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90,
+        )
+    }
+
+    private companion object {
+        const val TAG = "EnumeradorCameras"
+    }
+}

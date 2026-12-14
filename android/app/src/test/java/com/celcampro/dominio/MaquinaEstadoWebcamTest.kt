@@ -1,0 +1,319 @@
+package com.celcampro.dominio
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class MaquinaEstadoWebcamTest {
+
+    private val todasResolucoes = Resolucao.PADRAO
+    private val ate1080 = listOf(Resolucao.P480, Resolucao.P720, Resolucao.P1080)
+
+    private fun perfil(
+        id: String,
+        posicao: PosicaoCamera,
+        tipo: TipoLente,
+        temFlash: Boolean = posicao == PosicaoCamera.TRASEIRA,
+        maximo: Int = if (temFlash) 5 else 0,
+        resolucoes: List<Resolucao> = todasResolucoes,
+        fps: List<Int> = listOf(24, 30, 60),
+    ) = PerfilCamera(
+        id = id, rotulo = id, posicao = posicao, tipoLente = tipo, zoom = 1f, temFlash = temFlash,
+        nivelMaximoFlash = maximo, resolucoes = resolucoes, fps = fps, idCamera = "0",
+    )
+
+    /** Galaxy S24: 3 traseiras + 2 frontais. */
+    private val camerasS24 = listOf(
+        perfil(IdsCamera.TRAS_ULTRA_WIDE, PosicaoCamera.TRASEIRA, TipoLente.ULTRA_WIDE),
+        perfil(IdsCamera.TRAS_PRINCIPAL, PosicaoCamera.TRASEIRA, TipoLente.PRINCIPAL),
+        perfil(IdsCamera.TRAS_TELE, PosicaoCamera.TRASEIRA, TipoLente.TELE, resolucoes = ate1080),
+        perfil(IdsCamera.FRONTAL_ABERTA, PosicaoCamera.FRONTAL, TipoLente.ABERTA, resolucoes = ate1080, fps = listOf(24, 30)),
+        perfil(IdsCamera.FRONTAL_FECHADA, PosicaoCamera.FRONTAL, TipoLente.FECHADA, resolucoes = ate1080, fps = listOf(24, 30)),
+    )
+
+    private lateinit var maquina: MaquinaEstadoWebcam
+    private val estado get() = maquina.atual
+
+    @Before
+    fun preparar() {
+        maquina = MaquinaEstadoWebcam()
+        maquina.definirCameras(camerasS24)
+    }
+
+    // ---------------------------------------------------------------- câmeras
+
+    @Test
+    fun `definir cameras ativa a principal traseira por padrao com flash de 5 niveis`() {
+        assertEquals(IdsCamera.TRAS_PRINCIPAL, estado.cameraAtiva)
+        assertEquals(EstadoFlash(ligado = false, nivel = 1, maximo = 5), estado.flash)
+        assertEquals(5, estado.cameras.size)
+    }
+
+    @Test
+    fun `redefinir cameras mantem a ativa se ainda existir e cai para a principal se sumir`() {
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.TRAS_TELE))
+        maquina.definirCameras(camerasS24)
+        assertEquals(IdsCamera.TRAS_TELE, estado.cameraAtiva)
+        maquina.definirCameras(camerasS24.filterNot { it.id == IdsCamera.TRAS_TELE })
+        assertEquals(IdsCamera.TRAS_PRINCIPAL, estado.cameraAtiva)
+    }
+
+    @Test
+    fun `aparelho so com frontal ativa a frontal`() {
+        val m = MaquinaEstadoWebcam()
+        m.definirCameras(camerasS24.filter { it.posicao == PosicaoCamera.FRONTAL })
+        assertEquals(IdsCamera.FRONTAL_ABERTA, m.atual.cameraAtiva)
+        assertEquals(0, m.atual.flash.maximo)
+        val erro = m.aplicar(ComandoWebcam.InverterCamera)
+        assertEquals(CodigoErro.CAMERA_INDISPONIVEL, erro?.codigo)
+    }
+
+    @Test
+    fun `inverter usa frontal fechada por padrao e lembra a ultima lente de cada lado`() {
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.TRAS_TELE))
+        assertNull(maquina.aplicar(ComandoWebcam.InverterCamera))
+        assertEquals(IdsCamera.FRONTAL_FECHADA, estado.cameraAtiva)
+
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.FRONTAL_ABERTA))
+        maquina.aplicar(ComandoWebcam.InverterCamera)
+        assertEquals(IdsCamera.TRAS_TELE, estado.cameraAtiva)
+
+        maquina.aplicar(ComandoWebcam.InverterCamera)
+        assertEquals(IdsCamera.FRONTAL_ABERTA, estado.cameraAtiva)
+    }
+
+    @Test
+    fun `trocar para camera inexistente gera camera_indisponivel e nao muda o estado`() {
+        val antes = estado
+        val erro = maquina.aplicar(ComandoWebcam.TrocarCamera("tras_macro"))
+        assertNotNull(erro)
+        assertEquals(CodigoErro.CAMERA_INDISPONIVEL, erro!!.codigo)
+        assertEquals("trocar_camera", erro.comando)
+        assertEquals(antes, estado)
+    }
+
+    @Test
+    fun `trocar para frontal desliga o flash e zera o maximo e a volta restaura o maximo`() {
+        maquina.aplicar(ComandoWebcam.ConfigFlash(ligado = true, nivel = 4))
+        assertEquals(EstadoFlash(true, 4, 5), estado.flash)
+
+        maquina.aplicar(ComandoWebcam.InverterCamera)
+        assertFalse(estado.flash.ligado)
+        assertEquals(0, estado.flash.maximo)
+
+        maquina.aplicar(ComandoWebcam.InverterCamera)
+        assertEquals(EstadoFlash(ligado = false, nivel = 4, maximo = 5), estado.flash)
+    }
+
+    @Test
+    fun `trocar entre traseiras com flash mantem o torch ligado e limita o nivel ao maximo da lente`() {
+        val cameras = camerasS24.map { if (it.id == IdsCamera.TRAS_TELE) it.copy(nivelMaximoFlash = 3) else it }
+        maquina.definirCameras(cameras)
+        maquina.aplicar(ComandoWebcam.ConfigFlash(ligado = true, nivel = 5))
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.TRAS_TELE))
+        assertEquals(EstadoFlash(ligado = true, nivel = 3, maximo = 3), estado.flash)
+    }
+
+    @Test
+    fun `trocar de camera volta o foco para continuo`() {
+        maquina.aplicar(ComandoWebcam.FocoPonto(0.3, 0.3))
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.TRAS_ULTRA_WIDE))
+        assertEquals(EstadoFoco(ModoFoco.CONTINUO), estado.foco)
+    }
+
+    // ---------------------------------------------------------------- flash
+
+    @Test
+    fun `config_flash em camera sem flash gera nao_suportado`() {
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.FRONTAL_ABERTA))
+        val erro = maquina.aplicar(ComandoWebcam.ConfigFlash(ligado = true))
+        assertEquals(CodigoErro.NAO_SUPORTADO, erro?.codigo)
+        assertFalse(estado.flash.ligado)
+    }
+
+    @Test
+    fun `config_flash com nivel fora da faixa aplica o ligado e mantem o nivel`() {
+        maquina.aplicar(ComandoWebcam.ConfigFlash(nivel = 2))
+        val erro = maquina.aplicar(ComandoWebcam.ConfigFlash(ligado = true, nivel = 9))
+        assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, erro?.codigo)
+        assertEquals(EstadoFlash(ligado = true, nivel = 2, maximo = 5), estado.flash)
+        assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, maquina.aplicar(ComandoWebcam.ConfigFlash(nivel = 0))?.codigo)
+    }
+
+    // ---------------------------------------------------------------- Ring Light × Dim
+
+    @Test
+    fun `ligar ring light desliga o dim e eleva o brilho da tela`() {
+        maquina.aplicar(ComandoWebcam.ConfigDim(ligado = true, timerS = 30))
+        assertEquals(EstadoWebcam.BRILHO_DIM, estado.brilhoTelaDesejado)
+
+        maquina.aplicar(ComandoWebcam.ConfigRingLight(ligado = true))
+        assertTrue(estado.ringLight.ligado)
+        assertFalse(estado.dim.ligado)
+        assertEquals(30, estado.dim.timerS)
+        assertEquals(EstadoWebcam.BRILHO_RING_LIGHT, estado.brilhoTelaDesejado)
+    }
+
+    @Test
+    fun `ligar dim desliga o ring light e baixa o brilho`() {
+        maquina.aplicar(ComandoWebcam.ConfigRingLight(ligado = true))
+        maquina.aplicar(ComandoWebcam.ConfigDim(ligado = true))
+        assertFalse(estado.ringLight.ligado)
+        assertTrue(estado.dim.ligado)
+        assertEquals(EstadoWebcam.BRILHO_DIM, estado.brilhoTelaDesejado)
+
+        maquina.aplicar(ComandoWebcam.ConfigDim(ligado = false))
+        assertNull(estado.brilhoTelaDesejado)
+    }
+
+    @Test
+    fun `ring light valida faixas e aplica os campos validos`() {
+        val erro = maquina.aplicar(
+            ComandoWebcam.ConfigRingLight(brilho = 5, espessura = 60, temperatura = TemperaturaCor.QUENTE),
+        )
+        assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, erro?.codigo)
+        assertEquals(80, estado.ringLight.brilho)
+        assertEquals(60, estado.ringLight.espessura)
+        assertEquals(3200, estado.ringLight.kelvin)
+        assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, maquina.aplicar(ComandoWebcam.ConfigRingLight(espessura = 0))?.codigo)
+        assertNull(maquina.aplicar(ComandoWebcam.ConfigRingLight(brilho = 100, temperatura = TemperaturaCor.FRIA)))
+        assertEquals(6500, estado.ringLight.kelvin)
+    }
+
+    @Test
+    fun `config_dim rejeita timer invalido`() {
+        val erro = maquina.aplicar(ComandoWebcam.ConfigDim(ligado = true, timerS = 45))
+        assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, erro?.codigo)
+        assertEquals(EstadoDim(ligado = true, timerS = 0), estado.dim)
+    }
+
+    // ---------------------------------------------------------------- vídeo
+
+    @Test
+    fun `config_video aplica resolucao fps e bitrate suportados`() {
+        assertNull(maquina.aplicar(ComandoWebcam.ConfigVideo(1280, 720, 60, 10000)))
+        assertEquals(ParametrosVideo(1280, 720, 60, 10000), estado.video)
+    }
+
+    @Test
+    fun `config_video rejeita resolucao fora da camera e largura sem altura`() {
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.TRAS_TELE))
+        val erro = maquina.aplicar(ComandoWebcam.ConfigVideo(largura = 3840, altura = 2160, bitrateKbps = 18000))
+        assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, erro?.codigo)
+        assertEquals(Resolucao.P1080, estado.video.resolucao)
+        assertEquals(18000, estado.video.bitrateKbps)
+
+        assertEquals(CodigoErro.COMANDO_INVALIDO, maquina.aplicar(ComandoWebcam.ConfigVideo(largura = 1280))?.codigo)
+        assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, maquina.aplicar(ComandoWebcam.ConfigVideo(bitrateKbps = 7000))?.codigo)
+        assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, maquina.aplicar(ComandoWebcam.ConfigVideo(fps = 25))?.codigo)
+    }
+
+    @Test
+    fun `trocar de camera ajusta resolucao e fps para os suportados pela nova lente`() {
+        maquina.aplicar(ComandoWebcam.ConfigVideo(3840, 2160, 60))
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.TRAS_TELE))
+        assertEquals(ParametrosVideo(1920, 1080, 60, 5000), estado.video)
+
+        maquina.aplicar(ComandoWebcam.InverterCamera)
+        assertEquals(ParametrosVideo(1920, 1080, 30, 5000), estado.video)
+    }
+
+    // ---------------------------------------------------------------- visuais
+
+    @Test
+    fun `alternar grid cicla na ordem do protocolo e aceita modo explicito`() {
+        maquina.aplicar(ComandoWebcam.AlternarGrid())
+        assertEquals(ModoGrid.TERCOS, estado.grid)
+        maquina.aplicar(ComandoWebcam.AlternarGrid())
+        assertEquals(ModoGrid.MIRA_TERCOS, estado.grid)
+        maquina.aplicar(ComandoWebcam.AlternarGrid())
+        assertEquals(ModoGrid.DESLIGADO, estado.grid)
+        maquina.aplicar(ComandoWebcam.AlternarGrid(ModoGrid.MIRA_TERCOS))
+        assertEquals(ModoGrid.MIRA_TERCOS, estado.grid)
+    }
+
+    @Test
+    fun `alternar espelho inverte so o eixo pedido`() {
+        maquina.aplicar(ComandoWebcam.AlternarEspelho(EixoEspelho.HORIZONTAL))
+        assertEquals(EstadoEspelho(horizontal = true, vertical = false), estado.espelho)
+        maquina.aplicar(ComandoWebcam.AlternarEspelho(EixoEspelho.VERTICAL))
+        maquina.aplicar(ComandoWebcam.AlternarEspelho(EixoEspelho.HORIZONTAL))
+        assertEquals(EstadoEspelho(horizontal = false, vertical = true), estado.espelho)
+    }
+
+    @Test
+    fun `orientacao parcial e rotacao validada`() {
+        maquina.aplicar(ComandoWebcam.ConfigOrientacao(enquadramento = Enquadramento.FILL))
+        assertEquals(EstadoOrientacao(ModoOrientacao.AUTOMATICO, Enquadramento.FILL, 0), estado.orientacao)
+        assertNull(maquina.atualizarRotacao(270))
+        assertEquals(270, estado.orientacao.rotacaoGraus)
+        assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, maquina.atualizarRotacao(45)?.codigo)
+        assertEquals(270, estado.orientacao.rotacaoGraus)
+    }
+
+    // ---------------------------------------------------------------- foco
+
+    @Test
+    fun `foco por ponto gera estados distintos mesmo no mesmo lugar`() {
+        maquina.aplicar(ComandoWebcam.FocoPonto(0.62, 0.40, OrigemFoco.CELULAR))
+        val primeiro = estado.foco
+        assertEquals(ModoFoco.PONTO, primeiro.modo)
+        assertEquals(OrigemFoco.CELULAR, primeiro.ponto?.origem)
+
+        maquina.aplicar(ComandoWebcam.FocoPonto(0.62, 0.40, OrigemFoco.CELULAR))
+        assertNotEquals(primeiro, estado.foco)
+        assertTrue(estado.foco.ponto!!.sequencia > primeiro.ponto!!.sequencia)
+    }
+
+    @Test
+    fun `foco fora da faixa gera erro e nao altera o modo`() {
+        val erro = maquina.aplicar(ComandoWebcam.FocoPonto(1.2, 0.5))
+        assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, erro?.codigo)
+        assertEquals(ModoFoco.CONTINUO, estado.foco.modo)
+        assertNotNull(maquina.aplicar(ComandoWebcam.FocoPonto(Double.NaN, 0.5)))
+    }
+
+    @Test
+    fun `travar destravar e voltar ao foco automatico`() {
+        maquina.aplicar(ComandoWebcam.FocoPonto(0.5, 0.5))
+        maquina.aplicar(ComandoWebcam.FocoTravar())
+        assertEquals(ModoFoco.TRAVADO, estado.foco.modo)
+        maquina.aplicar(ComandoWebcam.FocoTravar(travar = false))
+        assertEquals(EstadoFoco(ModoFoco.CONTINUO), estado.foco)
+
+        maquina.aplicar(ComandoWebcam.FocoPonto(0.1, 0.9))
+        maquina.aplicar(ComandoWebcam.FocoAuto)
+        assertEquals(EstadoFoco(ModoFoco.CONTINUO), estado.foco)
+    }
+
+    // ---------------------------------------------------------------- telemetria e fluxo
+
+    @Test
+    fun `telemetria limita a bateria a 0 a 100`() {
+        maquina.atualizarDispositivo(EstadoDispositivo(bateriaPct = 130, carregando = true, temperaturaC = 33.5, conexao = TipoConexao.USB))
+        assertEquals(EstadoDispositivo(100, true, 33.5, TipoConexao.USB), estado.dispositivo)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `estado emite cada alteracao para os observadores`() = runTest {
+        val vistos = mutableListOf<EstadoWebcam>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { maquina.estado.collect { vistos += it } }
+
+        maquina.aplicar(ComandoWebcam.ConfigRingLight(ligado = true))
+        maquina.aplicar(ComandoWebcam.ConfigDim(ligado = true))
+
+        assertEquals(3, vistos.size)
+        assertTrue(vistos[1].ringLight.ligado)
+        assertTrue(vistos[2].dim.ligado && !vistos[2].ringLight.ligado)
+    }
+}

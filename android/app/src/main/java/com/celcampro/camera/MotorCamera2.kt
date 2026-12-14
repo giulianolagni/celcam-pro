@@ -1,0 +1,486 @@
+package com.celcampro.camera
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Rect
+import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.MeteringRectangle
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import android.util.Range
+import android.view.Surface
+import com.celcampro.dominio.EstadoEspelho
+import com.celcampro.dominio.FaixaFps
+import com.celcampro.dominio.PerfilCamera
+import com.celcampro.dominio.Resolucao
+import com.celcampro.dominio.ResultadoFoco
+import com.celcampro.dominio.Retangulo
+import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.Executor
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/** Estado do motor de câmera. */
+sealed interface EstadoMotor {
+    data object Fechado : EstadoMotor
+    data object Abrindo : EstadoMotor
+    data class Ativo(val perfil: PerfilCamera) : EstadoMotor
+    data class Erro(val mensagem: String) : EstadoMotor
+}
+
+/**
+ * Motor Camera2 (sem CameraX): abre a câmera do [PerfilCamera], mantém um `RepeatingRequest`
+ * (TEMPLATE_RECORD) para as superfícies de saída (encoder `MediaCodec` + preview) e aplica, nesse
+ * mesmo request, zoom, FPS, flash com força variável e foco.
+ *
+ * - **Troca fluida de perfil:** perfis com a mesma câmera aberta e o mesmo roteamento físico só
+ *   mudam `CONTROL_ZOOM_RATIO` (ou `SCALER_CROP_REGION`) no request, sem reabrir nada. Em lentes
+ *   diferentes a câmera é reaberta com as MESMAS superfícies: o encoder continua vivo e o stream
+ *   TCP não cai (apenas pausa alguns quadros).
+ * - **Flash:** `FLASH_MODE_TORCH` com `CONTROL_AE_MODE_ON` e, na API 35+, `FLASH_STRENGTH_LEVEL`
+ *   (abaixo disso só liga/desliga).
+ * - **Foco:** ponto com `CONTROL_AF_REGIONS` + `CONTROL_AE_REGIONS` + `CONTROL_AF_TRIGGER_START`
+ *   ([focarPonto]), volta a `CONTROL_AF_MODE_CONTINUOUS_VIDEO` ([focoContinuo]) e trava AF/AE
+ *   ([travarFoco]).
+ *
+ * Tudo roda numa `HandlerThread` própria; os métodos públicos são `suspend` e serializados.
+ * O chamador precisa ter a permissão `CAMERA` concedida antes de [iniciar].
+ */
+class MotorCamera2(contexto: Context) {
+
+    private val gerenciador = contexto.getSystemService(CameraManager::class.java)
+    private val thread = HandlerThread("MotorCamera2").apply { start() }
+    private val handler = Handler(thread.looper)
+    private val executor = Executor { handler.post(it) }
+    private val despachante = handler.asCoroutineDispatcher("MotorCamera2")
+    private val mutex = Mutex()
+
+    private val _estado = MutableStateFlow<EstadoMotor>(EstadoMotor.Fechado)
+    val estado: StateFlow<EstadoMotor> = _estado.asStateFlow()
+
+    /** Resultado do foco por ponto (chamado na thread da câmera). */
+    @Volatile
+    var aoResultadoFoco: ((ResultadoFoco) -> Unit)? = null
+
+    private var dispositivo: CameraDevice? = null
+    private var sessao: CameraCaptureSession? = null
+    private var caracteristicas: CameraCharacteristics? = null
+    private var perfil: PerfilCamera? = null
+    private var superficies: List<Surface> = emptyList()
+    private var resolucaoStream = Resolucao.P1080
+
+    // Parâmetros correntes do RepeatingRequest.
+    private var fps = 30
+    private var flashLigado = false
+    private var nivelFlash = 1
+    private var modoFoco = ModoFocoMotor.CONTINUO
+    private var regiao: MeteringRectangle? = null
+    private var aeTravado = false
+
+    // Acompanhamento do resultado do AF por ponto.
+    @Volatile
+    private var aguardandoFoco = false
+    private var quadrosAguardandoFoco = 0
+
+    private enum class ModoFocoMotor { CONTINUO, PONTO }
+
+    // ---------------------------------------------------------------- ciclo de vida
+
+    /**
+     * Abre a câmera do [perfil] e começa a enviar quadros para [superficies].
+     * @param resolucao tamanho do buffer do encoder (para o mapeamento do foco).
+     */
+    suspend fun iniciar(perfil: PerfilCamera, superficies: List<Surface>, resolucao: Resolucao, fps: Int) =
+        executar {
+            this.superficies = superficies
+            this.resolucaoStream = resolucao
+            this.fps = fps
+            abrir(perfil)
+        }
+
+    /** Troca de lente/perfil sem derrubar as superfícies (stream contínuo). */
+    suspend fun trocarPerfil(novo: PerfilCamera) = executar {
+        val atual = perfil
+        val sessaoAtual = sessao
+        if (sessaoAtual != null && novo.mesmaSessaoQue(atual)) {
+            perfil = novo
+            resetarFoco()
+            if (!novo.temFlash) flashLigado = false
+            atualizarRepeticao()
+            _estado.value = EstadoMotor.Ativo(novo)
+        } else {
+            if (!novo.temFlash) flashLigado = false
+            resetarFoco()
+            fecharInterno()
+            abrir(novo)
+        }
+    }
+
+    /** Substitui as superfícies (ex.: encoder reconfigurado para outra resolução). */
+    suspend fun trocarSuperficies(novas: List<Surface>, resolucao: Resolucao) = executar {
+        superficies = novas
+        resolucaoStream = resolucao
+        val p = perfil ?: return@executar
+        val d = dispositivo
+        if (d == null) {
+            abrir(p)
+        } else {
+            sessao?.close()
+            sessao = null
+            sessao = criarSessao(d, novas, p.idFisico)
+            atualizarRepeticao()
+        }
+    }
+
+    suspend fun configurarFps(novoFps: Int) = executar {
+        fps = novoFps
+        atualizarRepeticao()
+    }
+
+    suspend fun parar() = executar { fecharInterno() }
+
+    /** Fecha a câmera e encerra a thread. O motor não pode ser reutilizado depois. */
+    suspend fun liberar() {
+        parar()
+        thread.quitSafely()
+    }
+
+    // ---------------------------------------------------------------- flash
+
+    /**
+     * Liga/desliga o torch e ajusta a força (1..[PerfilCamera.nivelMaximoFlash]). Na API < 35
+     * o nível é ignorado (apenas liga/desliga), conforme o protocolo.
+     */
+    suspend fun configurarFlash(ligado: Boolean, nivel: Int) = executar {
+        val p = perfil
+        flashLigado = ligado && p?.temFlash == true
+        nivelFlash = nivel.coerceIn(1, (p?.nivelMaximoFlash ?: 1).coerceAtLeast(1))
+        atualizarRepeticao()
+    }
+
+    // ---------------------------------------------------------------- foco
+
+    /**
+     * Foco e exposição no ponto (x, y) normalizado, no referencial da imagem vista pelo usuário
+     * (após [rotacaoGraus] e [espelho]). Retorna a região aplicada, ou `null` sem sessão ativa.
+     * O resultado (focado/falhou) chega por [aoResultadoFoco].
+     */
+    suspend fun focarPonto(x: Double, y: Double, rotacaoGraus: Int, espelho: EstadoEspelho): RegiaoMedicao? =
+        executar {
+            val s = sessao ?: return@executar null
+            val c = caracteristicas ?: return@executar null
+            val array = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return@executar null
+            val geometria = GeometriaFoco(
+                larguraArray = array.width(),
+                alturaArray = array.height(),
+                larguraStream = resolucaoStream.largura,
+                alturaStream = resolucaoStream.altura,
+                rotacaoGraus = rotacaoGraus,
+                espelhoHorizontal = espelho.horizontal,
+                espelhoVertical = espelho.vertical,
+                regiaoCorte = regiaoCorteAtual(c),
+            )
+            val r = MapeadorFoco.mapear(x, y, geometria)
+            regiao = MeteringRectangle(r.x, r.y, r.largura, r.altura, r.peso)
+            aeTravado = false
+            modoFoco = ModoFocoMotor.PONTO
+
+            val suportaAfAuto = suportaModoAf(c, CaptureRequest.CONTROL_AF_MODE_AUTO)
+            atualizarRepeticao()
+            if (suportaAfAuto) {
+                // Cancela um trigger anterior e dispara um novo ciclo de AF na região.
+                s.capture(construir(gatilhoAf = CaptureRequest.CONTROL_AF_TRIGGER_CANCEL), null, handler)
+                s.capture(construir(gatilhoAf = CaptureRequest.CONTROL_AF_TRIGGER_START), null, handler)
+                quadrosAguardandoFoco = 0
+                aguardandoFoco = true
+                aoResultadoFoco?.invoke(ResultadoFoco.INICIADO)
+            } else {
+                // Foco fixo (comum em frontais): só a exposição muda.
+                aoResultadoFoco?.invoke(ResultadoFoco.FOCADO)
+            }
+            r
+        }
+
+    /** Volta ao AF contínuo de vídeo, sem regiões e com AF/AE destravados. */
+    suspend fun focoContinuo() = executar {
+        val s = sessao
+        resetarFoco()
+        if (s != null) {
+            s.capture(construir(gatilhoAf = CaptureRequest.CONTROL_AF_TRIGGER_CANCEL), null, handler)
+            atualizarRepeticao()
+        }
+    }
+
+    /** Trava ([travar] = true) ou destrava AF e AE no estado atual. */
+    suspend fun travarFoco(travar: Boolean) = executar {
+        if (!travar) {
+            val s = sessao
+            resetarFoco()
+            s?.capture(construir(gatilhoAf = CaptureRequest.CONTROL_AF_TRIGGER_CANCEL), null, handler)
+            atualizarRepeticao()
+            return@executar
+        }
+        val s = sessao ?: return@executar
+        aeTravado = true
+        atualizarRepeticao()
+        // No AF contínuo, o TRIGGER_START trava a lente na posição atual. No modo por ponto a
+        // lente já fica parada após o ciclo de AF, então não é preciso disparar de novo.
+        if (modoFoco == ModoFocoMotor.CONTINUO) {
+            s.capture(construir(gatilhoAf = CaptureRequest.CONTROL_AF_TRIGGER_START), null, handler)
+        }
+    }
+
+    // ---------------------------------------------------------------- interno
+
+    private suspend fun <T> executar(bloco: suspend () -> T): T = withContext(despachante) {
+        mutex.withLock {
+            try {
+                bloco()
+            } catch (e: CameraAccessException) {
+                falhar("Câmera inacessível: ${e.message}", e)
+                throw e
+            } catch (e: IllegalStateException) {
+                falhar("Estado inválido da câmera: ${e.message}", e)
+                throw e
+            }
+        }
+    }
+
+    private fun falhar(mensagem: String, e: Throwable) {
+        Log.e(TAG, mensagem, e)
+        _estado.value = EstadoMotor.Erro(mensagem)
+    }
+
+    private suspend fun abrir(novo: PerfilCamera) {
+        _estado.value = EstadoMotor.Abrindo
+        perfil = novo
+        caracteristicas = gerenciador.getCameraCharacteristics(novo.idCamera)
+        val d = abrirDispositivo(novo.idCamera)
+        dispositivo = d
+        if (superficies.isNotEmpty()) {
+            sessao = criarSessao(d, superficies, novo.idFisico)
+            atualizarRepeticao()
+        }
+        _estado.value = EstadoMotor.Ativo(novo)
+    }
+
+    private fun fecharInterno() {
+        aguardandoFoco = false
+        try {
+            sessao?.close()
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "Sessão já fechada", e)
+        }
+        sessao = null
+        dispositivo?.close()
+        dispositivo = null
+        _estado.value = EstadoMotor.Fechado
+    }
+
+    private fun resetarFoco() {
+        modoFoco = ModoFocoMotor.CONTINUO
+        regiao = null
+        aeTravado = false
+        aguardandoFoco = false
+    }
+
+    @SuppressLint("MissingPermission") // Permissão CAMERA verificada pelo chamador antes de iniciar.
+    private suspend fun abrirDispositivo(id: String): CameraDevice = suspendCancellableCoroutine { cont ->
+        gerenciador.openCamera(
+            id,
+            object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    if (cont.isActive) cont.resume(camera) else camera.close()
+                }
+
+                override fun onDisconnected(camera: CameraDevice) {
+                    camera.close()
+                    if (cont.isActive) {
+                        cont.resumeWithException(CameraAccessException(CameraAccessException.CAMERA_DISCONNECTED))
+                    } else if (dispositivo === camera) {
+                        dispositivo = null
+                        sessao = null
+                        _estado.value = EstadoMotor.Erro("Câmera $id desconectada")
+                    }
+                }
+
+                override fun onError(camera: CameraDevice, erro: Int) {
+                    camera.close()
+                    if (cont.isActive) {
+                        cont.resumeWithException(IllegalStateException("Erro $erro ao abrir a câmera $id"))
+                    } else if (dispositivo === camera) {
+                        dispositivo = null
+                        sessao = null
+                        _estado.value = EstadoMotor.Erro("Erro $erro na câmera $id")
+                    }
+                }
+            },
+            handler,
+        )
+    }
+
+    private suspend fun criarSessao(
+        d: CameraDevice,
+        alvos: List<Surface>,
+        idFisico: String?,
+    ): CameraCaptureSession = suspendCancellableCoroutine { cont ->
+        val callback = object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(session: CameraCaptureSession) {
+                if (cont.isActive) cont.resume(session) else session.close()
+            }
+
+            override fun onConfigureFailed(session: CameraCaptureSession) {
+                if (cont.isActive) cont.resumeWithException(IllegalStateException("Falha ao configurar a sessão"))
+            }
+        }
+        val saidas = alvos.map { superficie ->
+            OutputConfiguration(superficie).also { saida ->
+                if (idFisico != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    saida.setPhysicalCameraId(idFisico)
+                }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            d.createCaptureSession(
+                SessionConfiguration(SessionConfiguration.SESSION_REGULAR, saidas, executor, callback),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            d.createCaptureSessionByOutputConfigurations(saidas, callback, handler)
+        }
+    }
+
+    /** (Re)aplica o RepeatingRequest com todos os parâmetros correntes. */
+    private fun atualizarRepeticao() {
+        val s = sessao ?: return
+        s.setRepeatingRequest(construir(gatilhoAf = null), callbackCaptura, handler)
+    }
+
+    private fun construir(gatilhoAf: Int?): CaptureRequest {
+        val d = checkNotNull(dispositivo) { "Câmera fechada" }
+        val c = checkNotNull(caracteristicas)
+        val p = checkNotNull(perfil)
+        val b = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+        superficies.forEach(b::addTarget)
+
+        b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+        // AE_MODE_ON (e não ON_AUTO_FLASH): exigido para o FLASH_MODE_TORCH funcionar.
+        b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+        faixaFps(c)?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(it.minimo, it.maximo)) }
+
+        // Zoom do perfil.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) != null
+        ) {
+            val faixa = c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)!!
+            b.set(CaptureRequest.CONTROL_ZOOM_RATIO, p.zoom.coerceIn(faixa.lower, faixa.upper))
+        } else {
+            b.set(CaptureRequest.SCALER_CROP_REGION, regiaoCorteAtual(c).paraRect())
+        }
+
+        // Flash (torch) com força variável na API 35+.
+        if (flashLigado) {
+            b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM && p.nivelMaximoFlash > 1) {
+                b.set(CaptureRequest.FLASH_STRENGTH_LEVEL, nivelFlash.coerceIn(1, p.nivelMaximoFlash))
+            }
+        } else {
+            b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+        }
+
+        // Foco e exposição.
+        val r = regiao
+        when (modoFoco) {
+            ModoFocoMotor.CONTINUO -> {
+                b.set(CaptureRequest.CONTROL_AF_MODE, modoAfContinuo(c))
+            }
+            ModoFocoMotor.PONTO -> {
+                val afAuto = suportaModoAf(c, CaptureRequest.CONTROL_AF_MODE_AUTO)
+                b.set(CaptureRequest.CONTROL_AF_MODE, if (afAuto) CaptureRequest.CONTROL_AF_MODE_AUTO else modoAfContinuo(c))
+                if (r != null) {
+                    if ((c.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0) {
+                        b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(r))
+                    }
+                    if ((c.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0) > 0) {
+                        b.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(r))
+                    }
+                }
+            }
+        }
+        b.set(CaptureRequest.CONTROL_AE_LOCK, aeTravado)
+        if (gatilhoAf != null) b.set(CaptureRequest.CONTROL_AF_TRIGGER, gatilhoAf)
+        return b.build()
+    }
+
+    /** Região de corte efetiva no sistema do array ativo (array inteiro quando há CONTROL_ZOOM_RATIO). */
+    private fun regiaoCorteAtual(c: CameraCharacteristics): Retangulo {
+        val array = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            ?: return Retangulo.deTamanho(resolucaoStream.largura, resolucaoStream.altura)
+        val usaZoomRatio = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) != null
+        if (usaZoomRatio) return Retangulo.deTamanho(array.width(), array.height())
+        val maxDigital = c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+        val zoom = (perfil?.zoom ?: 1f).coerceIn(1f, maxDigital.coerceAtLeast(1f))
+        return MapeadorFoco.regiaoCorteParaZoom(array.width(), array.height(), zoom)
+    }
+
+    /** `SCALER_CROP_REGION` usa o sistema do array ativo; o Rect fica nesse mesmo sistema. */
+    private fun Retangulo.paraRect() = Rect(esquerda, topo, direita, base)
+
+    private fun faixaFps(c: CameraCharacteristics): FaixaFps? {
+        val faixas = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.map { FaixaFps(it.lower, it.upper) }
+            .orEmpty()
+        return MontadorPerfis.escolherFaixaFps(faixas, fps)
+    }
+
+    private fun suportaModoAf(c: CameraCharacteristics, modo: Int): Boolean =
+        c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.contains(modo) == true
+
+    private fun modoAfContinuo(c: CameraCharacteristics): Int = when {
+        suportaModoAf(c, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+        suportaModoAf(c, CaptureRequest.CONTROL_AF_MODE_AUTO) -> CaptureRequest.CONTROL_AF_MODE_AUTO
+        else -> CaptureRequest.CONTROL_AF_MODE_OFF
+    }
+
+    private val callbackCaptura = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            if (!aguardandoFoco) return
+            quadrosAguardandoFoco++
+            val resultado = when (result.get(CaptureResult.CONTROL_AF_STATE)) {
+                CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED -> ResultadoFoco.FOCADO
+                CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED -> ResultadoFoco.FALHOU
+                else -> if (quadrosAguardandoFoco > LIMITE_QUADROS_FOCO) ResultadoFoco.FALHOU else null
+            }
+            if (resultado != null) {
+                aguardandoFoco = false
+                aoResultadoFoco?.invoke(resultado)
+            }
+        }
+    }
+
+    private companion object {
+        const val TAG = "MotorCamera2"
+
+        /** ~3 s a 30 fps sem travar o AF = falhou. */
+        const val LIMITE_QUADROS_FOCO = 90
+    }
+}
