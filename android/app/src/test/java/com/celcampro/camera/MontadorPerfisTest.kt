@@ -99,6 +99,23 @@ class MontadorPerfisTest {
     }
 
     @Test
+    fun `faixa e passo de compensacao de exposicao vem da camera aberta em todos os perfis`() {
+        val traseira = s24Traseira.copy(minEv = -12, maxEv = 12, passoEv = 0.3333)
+        val frontal = s24Frontal.copy(minEv = -8, maxEv = 8, passoEv = 0.5)
+        val perfis = MontadorPerfis.montar(listOf(traseira, frontal), s24Fisicas)
+
+        val traseiras = perfis.filter { it.posicao == PosicaoCamera.TRASEIRA }
+        assertEquals(3, traseiras.size)
+        assertTrue(traseiras.all { it.minEv == -12 && it.maxEv == 12 && it.passoEv == 0.3333 })
+        val frontais = perfis.filter { it.posicao == PosicaoCamera.FRONTAL }
+        assertTrue(frontais.all { it.minEv == -8 && it.maxEv == 8 && it.passoEv == 0.5 })
+
+        // Sem dados de compensação (padrão do DadosLente): faixa vazia = não suportado.
+        val semEv = MontadorPerfis.montar(listOf(s24Traseira, s24Frontal), s24Fisicas)
+        assertTrue(semEv.all { it.minEv == it.maxEv && it.passoEv == 0.0 })
+    }
+
+    @Test
     fun `sem caracteristicas fisicas a ultra-wide vem do zoom minimo da camera logica`() {
         val semFisicos = s24Traseira.copy(idsFisicos = emptyList())
         val perfis = MontadorPerfis.montar(listOf(semFisicos, s24Frontal))

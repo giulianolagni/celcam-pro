@@ -44,7 +44,11 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
         if (cameras.none { it.id == ultimaFrontal }) ultimaFrontal = null
         val base = e.copy(cameras = cameras)
         _estado.value = if (ativa == null) {
-            base.copy(cameraAtiva = "", flash = base.flash.copy(ligado = false, maximo = 0))
+            base.copy(
+                cameraAtiva = "",
+                flash = base.flash.copy(ligado = false, maximo = 0),
+                exposicao = EstadoExposicao(),
+            )
         } else {
             ativar(base, ativa, mesmoPerfil = ativa.id == e.cameraAtiva)
         }
@@ -82,6 +86,7 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
                     EstadoFoco(ModoFoco.CONTINUO)
                 },
             ) to null
+            is ComandoWebcam.ConfigExposicao -> configExposicao(e, comando)
         }
         _estado.value = novo
         erro?.copy(comando = comando.tipo)
@@ -160,6 +165,18 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
             flash = flash,
             video = ajustarVideo(e.video, perfil),
             foco = if (mesmoPerfil) e.foco else EstadoFoco(ModoFoco.CONTINUO),
+            exposicao = exposicaoDo(perfil, if (mesmoPerfil) e.exposicao.ev else 0),
+        )
+    }
+
+    /** Faixa e passo do [perfil]; [ev] limitado à faixa (sem suporte: faixa vazia e `ev = 0`). */
+    private fun exposicaoDo(perfil: PerfilCamera, ev: Int): EstadoExposicao {
+        val suportada = perfil.maxEv > perfil.minEv
+        return EstadoExposicao(
+            ev = if (suportada) ev.coerceIn(perfil.minEv, perfil.maxEv) else 0,
+            minEv = if (suportada) perfil.minEv else 0,
+            maxEv = if (suportada) perfil.maxEv else 0,
+            passo = if (suportada) perfil.passoEv else 0.0,
         )
     }
 
@@ -270,6 +287,19 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
             }
         }
         return e.copy(video = video) to erro
+    }
+
+    // ---------------------------------------------------------------- exposição
+
+    private fun configExposicao(e: EstadoWebcam, c: ComandoWebcam.ConfigExposicao): Pair<EstadoWebcam, ErroComando?> {
+        val x = e.exposicao
+        if (!x.suportada) {
+            return e to ErroComando(CodigoErro.NAO_SUPORTADO, "A câmera ativa não suporta compensação de exposição")
+        }
+        if (c.ev !in x.minEv..x.maxEv) {
+            return e to erroFaixa("ev deve estar em ${x.minEv}..${x.maxEv} (recebido ${c.ev})")
+        }
+        return e.copy(exposicao = x.copy(ev = c.ev)) to null
     }
 
     // ---------------------------------------------------------------- foco

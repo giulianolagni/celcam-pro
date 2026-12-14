@@ -91,6 +91,7 @@ class MotorCamera2(contexto: Context) {
     private var fps = 30
     private var flashLigado = false
     private var nivelFlash = 1
+    private var ev = 0
     private var modoFoco = ModoFocoMotor.CONTINUO
     private var regiao: MeteringRectangle? = null
     private var aeTravado = false
@@ -120,6 +121,8 @@ class MotorCamera2(contexto: Context) {
     suspend fun trocarPerfil(novo: PerfilCamera) = executar {
         val atual = perfil
         val sessaoAtual = sessao
+        // A máquina de estado volta a compensação para 0 ao trocar de lente.
+        ev = 0
         if (sessaoAtual != null && novo.mesmaSessaoQue(atual)) {
             perfil = novo
             resetarFoco()
@@ -173,6 +176,18 @@ class MotorCamera2(contexto: Context) {
         val p = perfil
         flashLigado = ligado && p?.temFlash == true
         nivelFlash = nivel.coerceIn(1, (p?.nivelMaximoFlash ?: 1).coerceAtLeast(1))
+        atualizarRepeticao()
+    }
+
+    // ---------------------------------------------------------------- exposição
+
+    /**
+     * Aplica a compensação de exposição ([novoEv], em passos) no `RepeatingRequest` e em todos os
+     * requests avulsos (foco por ponto e trava de foco passam por [construir]). Limitada à faixa
+     * `CONTROL_AE_COMPENSATION_RANGE` da câmera aberta.
+     */
+    suspend fun configurarExposicao(novoEv: Int) = executar {
+        ev = novoEv
         atualizarRepeticao()
     }
 
@@ -385,6 +400,12 @@ class MotorCamera2(contexto: Context) {
         // AE_MODE_ON (e não ON_AUTO_FLASH): exigido para o FLASH_MODE_TORCH funcionar.
         b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
         faixaFps(c)?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(it.minimo, it.maximo)) }
+
+        // Compensação de exposição (EV): só quando a câmera suporta (faixa não vazia).
+        val faixaEv = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+        if (faixaEv != null && faixaEv.upper > faixaEv.lower) {
+            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev.coerceIn(faixaEv.lower, faixaEv.upper))
+        }
 
         // Zoom do perfil.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
