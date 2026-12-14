@@ -39,6 +39,10 @@ data class DadosLente(
     val resolucoes: List<Resolucao> = emptyList(),
     val faixasFps: List<FaixaFps> = emptyList(),
     val orientacaoSensor: Int = 90,
+    /** `CONTROL_AE_COMPENSATION_RANGE` (passos) e `CONTROL_AE_COMPENSATION_STEP` (EV por passo). */
+    val minEv: Int = 0,
+    val maxEv: Int = 0,
+    val passoEv: Double = 0.0,
 ) {
     val temFaixaZoom: Boolean get() = zoomMinimo != null && zoomMaximo != null
 
@@ -305,6 +309,10 @@ object MontadorPerfis {
             idCamera = camera.id,
             idFisico = idFisico,
             orientacaoSensor = dadosStream.orientacaoSensor,
+            // A compensação de exposição vale para a câmera aberta (lógica), não para o stream físico.
+            minEv = camera.minEv,
+            maxEv = camera.maxEv,
+            passoEv = camera.passoEv,
         )
     }
 

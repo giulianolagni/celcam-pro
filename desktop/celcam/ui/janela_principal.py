@@ -11,15 +11,18 @@ from __future__ import annotations
 import logging
 import threading
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QBrush, QCloseEvent, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QPushButton,
     QScrollArea,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -72,6 +75,26 @@ def formatar_telemetria(
     }
 
 
+def criar_icone_app() -> QIcon:
+    """Ícone do app desenhado em código (lente em fundo escuro), sem depender de arquivos externos."""
+    lado = 64
+    pixmap = QPixmap(lado, lado)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(QColor("#1c1f24")))
+    p.drawEllipse(2, 2, lado - 4, lado - 4)
+    p.setPen(QPen(QColor("#e6e8eb"), 5))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawEllipse(14, 14, lado - 28, lado - 28)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(QColor("#3b82f6")))
+    p.drawEllipse(26, 26, 12, 12)
+    p.end()
+    return QIcon(pixmap)
+
+
 class JanelaPrincipal(QMainWindow):
     _webcam_atualizada = Signal(object)  # StatusWebcam (emitido por thread auxiliar)
     _ativacao_concluida = Signal(object)  # ResultadoAtivacao (emitido por thread auxiliar)
@@ -107,8 +130,12 @@ class JanelaPrincipal(QMainWindow):
         self._pode_ativar_webcam = usar_webcam and ativacao_webcam.ativacao_disponivel()
         self.atualizador = atualizador or upd.Atualizador(__version__, self._atualizacao_evento.emit)
 
+        self._encerrando = False
+        self.bandeja: QSystemTrayIcon | None = None
+        self.setWindowIcon(criar_icone_app())
         self._montar_ui()
         self._montar_atalhos()
+        self._montar_bandeja()
 
         self._servicos: PonteServicos | None = None
         if iniciar_servicos:
@@ -205,6 +232,56 @@ class JanelaPrincipal(QMainWindow):
             atalho = QShortcut(QKeySequence(tecla), self)
             atalho.setContext(Qt.ShortcutContext.WindowShortcut)
             atalho.activated.connect(acao)
+
+    # --------------------------------------------------------------- bandeja
+    def _montar_bandeja(self) -> None:
+        """Ícone na bandeja do sistema (se disponível): minimizar esconde a janela, o X encerra o app."""
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        bandeja = QSystemTrayIcon(self.windowIcon(), self)
+        bandeja.setToolTip("CelCam Pro")
+        menu = QMenu(self)
+        self._acao_abrir = QAction("Abrir CelCam Pro", menu)
+        self._acao_abrir.triggered.connect(self.restaurar_da_bandeja)
+        self._acao_sair = QAction("Sair", menu)
+        self._acao_sair.triggered.connect(self.sair)
+        menu.addAction(self._acao_abrir)
+        menu.addSeparator()
+        menu.addAction(self._acao_sair)
+        bandeja.setContextMenu(menu)
+        self._menu_bandeja = menu
+        bandeja.activated.connect(self._ao_bandeja_ativada)
+        bandeja.show()
+        self.bandeja = bandeja
+
+    def _ao_bandeja_ativada(self, motivo: QSystemTrayIcon.ActivationReason) -> None:
+        if motivo in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.restaurar_da_bandeja()
+
+    def restaurar_da_bandeja(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _ocultar_na_bandeja(self) -> None:
+        if self.bandeja is not None and self.isMinimized():
+            self.hide()
+
+    def changeEvent(self, evento: QEvent) -> None:  # noqa: N802
+        super().changeEvent(evento)
+        if (
+            evento.type() == QEvent.Type.WindowStateChange
+            and self.bandeja is not None
+            and not self._encerrando
+            and self.isMinimized()
+        ):
+            # adiar o hide() evita problemas de repintura/foco no Windows durante a troca de estado
+            QTimer.singleShot(0, self._ocultar_na_bandeja)
+
+    def sair(self) -> None:
+        """Encerramento limpo (menu da bandeja): fecha a janela e sai do app."""
+        self.close()
+        QApplication.quit()
 
     # ---------------------------------------------------------------- envio
     def enviar_comando(self, comando: dict) -> bool:
@@ -412,10 +489,16 @@ class JanelaPrincipal(QMainWindow):
 
     # ----------------------------------------------------------- encerramento
     def closeEvent(self, evento: QCloseEvent) -> None:  # noqa: N802
-        self._timer_telemetria.stop()
-        self._encerrar_adaptador()
-        if self._servicos is not None:
-            self._servicos.parar()
-        if self.webcam is not None:
-            self.webcam.parar()
+        if not self._encerrando:
+            self._encerrando = True
+            self._timer_telemetria.stop()
+            self._encerrar_adaptador()
+            if self._servicos is not None:
+                self._servicos.parar()
+            if self.webcam is not None:
+                self.webcam.parar()
+            if self.bandeja is not None:
+                self.bandeja.hide()
         super().closeEvent(evento)
+        # o X nunca vai para a bandeja: sai mesmo que a janela estivesse oculta/sem "último janela fechada"
+        QApplication.quit()

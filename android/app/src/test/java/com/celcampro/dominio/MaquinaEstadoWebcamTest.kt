@@ -26,9 +26,13 @@ class MaquinaEstadoWebcamTest {
         maximo: Int = if (temFlash) 5 else 0,
         resolucoes: List<Resolucao> = todasResolucoes,
         fps: List<Int> = listOf(24, 30, 60),
+        minEv: Int = -12,
+        maxEv: Int = 12,
+        passoEv: Double = 0.3333,
     ) = PerfilCamera(
         id = id, rotulo = id, posicao = posicao, tipoLente = tipo, zoom = 1f, temFlash = temFlash,
         nivelMaximoFlash = maximo, resolucoes = resolucoes, fps = fps, idCamera = "0",
+        minEv = minEv, maxEv = maxEv, passoEv = passoEv,
     )
 
     /** Galaxy S24: 3 traseiras + 2 frontais. */
@@ -293,6 +297,93 @@ class MaquinaEstadoWebcamTest {
         maquina.aplicar(ComandoWebcam.FocoPonto(0.1, 0.9))
         maquina.aplicar(ComandoWebcam.FocoAuto)
         assertEquals(EstadoFoco(ModoFoco.CONTINUO), estado.foco)
+    }
+
+    // ---------------------------------------------------------------- exposição (EV)
+
+    @Test
+    fun `exposicao inicial reflete a faixa e o passo da camera ativa com ev zero`() {
+        assertEquals(EstadoExposicao(ev = 0, minEv = -12, maxEv = 12, passo = 0.3333), estado.exposicao)
+        assertTrue(estado.exposicao.suportada)
+    }
+
+    @Test
+    fun `config_exposicao aplica ev dentro da faixa incluindo os limites`() {
+        assertNull(maquina.aplicar(ComandoWebcam.ConfigExposicao(3)))
+        assertEquals(3, estado.exposicao.ev)
+        assertNull(maquina.aplicar(ComandoWebcam.ConfigExposicao(-12)))
+        assertEquals(-12, estado.exposicao.ev)
+        assertNull(maquina.aplicar(ComandoWebcam.ConfigExposicao(12)))
+        assertEquals(12, estado.exposicao.ev)
+        assertNull(maquina.aplicar(ComandoWebcam.ConfigExposicao(0)))
+        assertEquals(0, estado.exposicao.ev)
+    }
+
+    @Test
+    fun `config_exposicao fora da faixa gera valor_fora_da_faixa e mantem o ev`() {
+        maquina.aplicar(ComandoWebcam.ConfigExposicao(4))
+        for (invalido in listOf(13, -13, Int.MAX_VALUE, Int.MIN_VALUE)) {
+            val erro = maquina.aplicar(ComandoWebcam.ConfigExposicao(invalido))
+            assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, erro?.codigo)
+            assertEquals("config_exposicao", erro?.comando)
+            assertEquals(4, estado.exposicao.ev)
+        }
+    }
+
+    @Test
+    fun `config_exposicao em camera sem compensacao gera nao_suportado`() {
+        val semEv = camerasS24.map { if (it.id == IdsCamera.FRONTAL_ABERTA) it.copy(minEv = 0, maxEv = 0, passoEv = 0.0) else it }
+        maquina.definirCameras(semEv)
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.FRONTAL_ABERTA))
+        assertEquals(EstadoExposicao(0, 0, 0, 0.0), estado.exposicao)
+        assertFalse(estado.exposicao.suportada)
+
+        val erro = maquina.aplicar(ComandoWebcam.ConfigExposicao(1))
+        assertEquals(CodigoErro.NAO_SUPORTADO, erro?.codigo)
+        assertEquals(0, estado.exposicao.ev)
+        // Sem suporte, até o ev 0 é recusado (a checagem de suporte vem antes da faixa).
+        assertEquals(CodigoErro.NAO_SUPORTADO, maquina.aplicar(ComandoWebcam.ConfigExposicao(0))?.codigo)
+    }
+
+    @Test
+    fun `trocar de camera reseta o ev para zero e adota a faixa da nova lente`() {
+        maquina.aplicar(ComandoWebcam.ConfigExposicao(6))
+        val cameras = camerasS24.map {
+            if (it.id == IdsCamera.TRAS_TELE) it.copy(minEv = -4, maxEv = 4, passoEv = 0.5) else it
+        }
+        maquina.definirCameras(cameras)
+        assertEquals("redefinir a mesma câmera ativa mantém o ev", 6, estado.exposicao.ev)
+
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.TRAS_TELE))
+        assertEquals(EstadoExposicao(ev = 0, minEv = -4, maxEv = 4, passo = 0.5), estado.exposicao)
+
+        maquina.aplicar(ComandoWebcam.ConfigExposicao(2))
+        maquina.aplicar(ComandoWebcam.InverterCamera)
+        assertEquals(0, estado.exposicao.ev)
+    }
+
+    @Test
+    fun `ev e mantido em foco_auto foco por ponto e travar foco`() {
+        maquina.aplicar(ComandoWebcam.ConfigExposicao(-5))
+        maquina.aplicar(ComandoWebcam.FocoPonto(0.2, 0.8))
+        assertEquals(-5, estado.exposicao.ev)
+        maquina.aplicar(ComandoWebcam.FocoTravar())
+        assertEquals(-5, estado.exposicao.ev)
+        maquina.aplicar(ComandoWebcam.FocoAuto)
+        assertEquals(-5, estado.exposicao.ev)
+    }
+
+    @Test
+    fun `rotulo de ev usa sinal explicito uma casa e zero sem sinal`() {
+        fun rotulo(ev: Int, passo: Double) = EstadoExposicao(ev, -12, 12, passo).rotulo
+        assertEquals("0.0 EV", rotulo(0, 0.3333))
+        assertEquals("+0.5 EV", rotulo(1, 0.5))
+        assertEquals("-1.5 EV", rotulo(-3, 0.5))
+        assertEquals("+1.0 EV", rotulo(3, 0.3333))
+        assertEquals("-0.3 EV", rotulo(-1, 0.3333))
+        assertEquals("+2.0 EV", rotulo(2, 1.0))
+        // Valores que arredondam para zero não mostram "-0.0".
+        assertEquals("0.0 EV", EstadoExposicao.formatarEv(-0.04))
     }
 
     // ---------------------------------------------------------------- telemetria e fluxo

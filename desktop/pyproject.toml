@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "celcam-desktop"
-version = "1.1.0"
+version = "1.2.0"
 description = "CelCam Pro - aplicativo Desktop: webcam profissional usando o celular Android"
 readme = "../README.md"
 requires-python = ">=3.11"

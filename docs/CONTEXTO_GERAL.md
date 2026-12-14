@@ -1,6 +1,6 @@
 # CelCam Pro — Contexto Geral
 
-Versão atual: 1.1.0 (versionCode 3). Branch de trabalho: `feat/v1.1.0-autoupdate-webcam-preview` (mergeada na `main`).
+Versão atual: 1.2.0 (versionCode 4). Branch de trabalho: `feat/v1.2.0-exposicao-bandeja` (mergeada na `main`).
 
 ## Visão geral
 Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o **celular** (emite `estado_sync`). O PC envia comandos e reflete o estado recebido. Contrato em `protocolo/PROTOCOLO.md`.
@@ -87,3 +87,10 @@ Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o *
 - **Contrato dos assets da release:** `*.apk`, `CelCamPro-v<versao>-windows-x64.zip`, `SHA256SUMS.txt` (nomes esperados pelos atualizadores).
 - **Release:** https://github.com/giulianolagni/celcam-pro-releases/releases/tag/v1.1.0 (README do repo atualizado). Testes: 210 pytest passando; `./gradlew test` OK.
 - **Pendente manual:** registro UAC do UnityCapture e fluxo real de auto-update ponta a ponta (v1.0.1 -> v1.1.0) não testados em máquina real.
+
+## v1.2.0 (exposição EV, bandeja, placeholder sem sinal, scroll)
+- **Exposição (EV):** `estado_sync.exposicao = {ev, min_ev, max_ev, passo}` (opcional no schema; servidor sempre emite; sem suporte = `min_ev == max_ev`) e comando `config_exposicao {ev}` (int em passos; erros `nao_suportado` → checado antes de `valor_fora_da_faixa`; `comando_invalido`). `ev` volta a 0 ao trocar/inverter câmera e é mantido nos comandos de foco. Android aplica `CONTROL_AE_EXPOSURE_COMPENSATION` em todos os requests (`MotorCamera2.construir()`); UI no `ControlesBottomSheet`. Desktop: card próprio "Exposição (EV)" logo após o card Foco (limite de 2 ações por card), rótulo `+0.5 EV`/`0.0 EV`; simulador com faixa -12..12, passo 0.3333 e brilho `2**(ev*passo)`.
+- **Scroll:** `ComboSemRolagem`/`SliderSemRolagem` em `painel_controles.py` ignoram `wheelEvent` (scroll vai para o `QScrollArea`); combos novos via `_combo()`, sliders via `SliderRotulado`.
+- **Placeholder sem sinal:** `video/placeholder.py` (NumPy, fonte bitmap 5x7, seguro fora da thread de GUI); `WebcamVirtual` envia a 2 FPS após 1,5 s sem frame real e para assim que chega frame real.
+- **Bandeja do sistema:** minimizar oculta a janela e mantém stream/webcam (só se `isSystemTrayAvailable()`); X e "Sair" encerram o app de vez.
+- **Testes:** Android 143 JVM; desktop 238 pytest.

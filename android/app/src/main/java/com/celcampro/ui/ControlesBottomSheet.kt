@@ -16,6 +16,7 @@ import com.celcampro.databinding.ItemChipBinding
 import com.celcampro.databinding.SheetControlesBinding
 import com.celcampro.dominio.ComandoWebcam
 import com.celcampro.dominio.Enquadramento
+import com.celcampro.dominio.EstadoExposicao
 import com.celcampro.dominio.EstadoWebcam
 import com.celcampro.dominio.ModoFoco
 import com.celcampro.dominio.ModoOrientacao
@@ -47,6 +48,9 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
 
     /** `true` enquanto o estado é aplicado nos widgets (suprime ouvintes). */
     private var aplicandoEstado = false
+
+    /** EV por passo da câmera ativa (rótulo do slider = passos * passo). */
+    private var passoExposicao = 0.0
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         _binding = SheetControlesBinding.inflate(inflater, container, false)
@@ -106,6 +110,13 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
             if (doUsuario) viewModel.enviar(ComandoWebcam.ConfigRingLight(espessura = valor.toInt()))
         }
 
+        sliderExposicao.addOnChangeListener { _, valor, doUsuario ->
+            textoExposicao.text = EstadoExposicao.formatarEv(valor * passoExposicao)
+            if (doUsuario) viewModel.enviar(ComandoWebcam.ConfigExposicao(valor.toInt()))
+        }
+        sliderExposicao.setLabelFormatter { valor -> EstadoExposicao.formatarEv(valor * passoExposicao) }
+        botaoExposicaoReset.setOnClickListener { viewModel.enviar(ComandoWebcam.ConfigExposicao(0)) }
+
         switchDim.setOnCheckedChangeListener { _, ligado ->
             if (!aplicandoEstado) viewModel.enviar(ComandoWebcam.ConfigDim(ligado = ligado))
         }
@@ -160,6 +171,7 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
             aplicarVideo(e)
             aplicarOrientacao(e)
             aplicarFoco(e)
+            aplicarExposicao(e)
             aplicarDim(e)
         } finally {
             aplicandoEstado = false
@@ -287,6 +299,17 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
         ) { travar ->
             viewModel.enviar(if (travar) ComandoWebcam.FocoTravar(true) else ComandoWebcam.FocoAuto)
         }
+    }
+
+    private fun aplicarExposicao(e: EstadoWebcam) = with(binding) {
+        val x = e.exposicao
+        // O Slider do Material exige valueFrom < valueTo: sem faixa (minEv == maxEv) o bloco some.
+        blocoExposicao.visibility = if (x.suportada) View.VISIBLE else View.GONE
+        if (!x.suportada) return@with
+        passoExposicao = x.passo
+        definirSlider(sliderExposicao, x.minEv, x.maxEv, x.ev)
+        textoExposicao.text = x.rotulo
+        botaoExposicaoReset.isEnabled = x.ev != 0
     }
 
     private fun aplicarDim(e: EstadoWebcam) = with(binding) {

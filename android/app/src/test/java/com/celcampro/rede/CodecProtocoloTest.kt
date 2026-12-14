@@ -6,6 +6,7 @@ import com.celcampro.dominio.EixoEspelho
 import com.celcampro.dominio.Enquadramento
 import com.celcampro.dominio.ErroComando
 import com.celcampro.dominio.EstadoDispositivo
+import com.celcampro.dominio.EstadoExposicao
 import com.celcampro.dominio.EstadoFlash
 import com.celcampro.dominio.EstadoWebcam
 import com.celcampro.dominio.IdsCamera
@@ -307,7 +308,7 @@ class CodecProtocoloTest {
         assertEquals(1L, m["versao_protocolo"])
         assertEquals(7L, m["seq"])
         assertEquals(IdsCamera.TRAS_ULTRA_WIDE, m["camera_ativa"])
-        for (k in listOf("cameras", "flash", "ring_light", "espelho", "grid", "video", "orientacao", "dim", "foco", "dispositivo")) {
+        for (k in listOf("cameras", "flash", "ring_light", "espelho", "grid", "video", "orientacao", "dim", "foco", "exposicao", "dispositivo")) {
             assertTrue("falta $k", m.containsKey(k))
         }
 
@@ -357,6 +358,44 @@ class CodecProtocoloTest {
         assertEquals(100L, d["bateria_pct"])
         assertEquals(0.0, d["temperatura_c"])
         assertEquals("desconhecida", d["conexao"])
+    }
+
+    @Test
+    fun estadoSyncEmiteExposicaoComInteirosEPassoArredondado() {
+        val comEv = estado.copy(exposicao = EstadoExposicao(ev = -3, minEv = -12, maxEv = 12, passo = 1.0 / 3.0))
+        val texto = String(CodecControle.linhaEstadoSync(1, comEv), Charsets.UTF_8)
+        // Inteiros saem como inteiros e o passo de 1/3 sai com 4 casas.
+        assertTrue(texto, texto.contains("\"exposicao\":{\"ev\":-3,\"min_ev\":-12,\"max_ev\":12,\"passo\":0.3333}"))
+        assertEquals(
+            mapOf("ev" to -3L, "min_ev" to -12L, "max_ev" to 12L, "passo" to 0.3333),
+            analisar(CodecControle.linhaEstadoSync(1, comEv)).obj("exposicao"),
+        )
+        // Câmera sem compensação: sempre emitido, com faixa vazia.
+        assertEquals(
+            mapOf("ev" to 0L, "min_ev" to 0L, "max_ev" to 0L, "passo" to 0.0),
+            analisar(CodecControle.linhaEstadoSync(2, estado)).obj("exposicao"),
+        )
+    }
+
+    @Test
+    fun configExposicaoEInterpretadoEExigeEvInteiro() {
+        assertEquals(ComandoWebcam.ConfigExposicao(3), comando("""{"tipo":"config_exposicao","ev":3}"""))
+        assertEquals(ComandoWebcam.ConfigExposicao(-6), comando("""{"tipo":"config_exposicao","ev":-6.0}"""))
+        assertEquals(ComandoWebcam.ConfigExposicao(0), comando("""{"tipo":"config_exposicao","ev":0,"extra":true}"""))
+
+        for (linha in listOf(
+            """{"tipo":"config_exposicao"}""",
+            """{"tipo":"config_exposicao","ev":1.5}""",
+            """{"tipo":"config_exposicao","ev":"2"}""",
+            """{"tipo":"config_exposicao","ev":null}""",
+            """{"tipo":"config_exposicao","ev":true}""",
+        )) {
+            val r = CodecControle.interpretar(linha) as LeituraControle.Rejeitado
+            assertEquals(linha, CodigoErro.COMANDO_INVALIDO, r.erro.codigo)
+            assertEquals("config_exposicao", r.erro.comando)
+        }
+        val enorme = CodecControle.interpretar("""{"tipo":"config_exposicao","ev":99999999999}""") as LeituraControle.Rejeitado
+        assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, enorme.erro.codigo)
     }
 
     @Test

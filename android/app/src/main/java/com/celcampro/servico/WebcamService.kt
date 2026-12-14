@@ -295,6 +295,7 @@ class WebcamService : Service() {
         codificador?.ativarPublicacao()
         // Estado inicial de flash/foco já na câmera recém-aberta.
         motor.configurarFlash(estado.flash.ligado, estado.flash.nivel)
+        motor.configurarExposicao(estado.exposicao.ev)
     }
 
     private fun novoCodificador() = CodificadorVideo(
@@ -336,6 +337,7 @@ class WebcamService : Service() {
         if (trocouCamera) trocarCamera(motor, a, n)
         if (n.video != videoAplicado) mutexCaptura.withLock { reconfigurarVideo(motor, n) }
         if (trocouCamera || n.flash != a.flash) motor.configurarFlash(n.flash.ligado, n.flash.nivel)
+        if (trocouCamera || n.exposicao.ev != a.exposicao.ev) motor.configurarExposicao(n.exposicao.ev)
         if (n.foco != a.foco) aplicarFoco(motor, a, n)
     }
 
