@@ -285,6 +285,10 @@ class PrincipalActivity : AppCompatActivity() {
         gradePreview.modo = e.grid
         ringLight.aplicar(e.ringLight)
         telaEscura.definirAtiva(e.dim.ligado)
+        if (e.dim.ligado) {
+            // A janela do sheet ficaria acesa por cima do Dim Screen.
+            (supportFragmentManager.findFragmentByTag(TAG_CONTROLES) as? ControlesBottomSheet)?.dismissAllowingStateLoss()
+        }
         seloFocoTravado.visibility = if (e.foco.modo == ModoFoco.TRAVADO) View.VISIBLE else View.GONE
         if (focoTravadoAnterior && e.foco.modo != ModoFoco.TRAVADO) anelFoco.esconder()
         focoTravadoAnterior = e.foco.modo == ModoFoco.TRAVADO
@@ -348,7 +352,10 @@ class PrincipalActivity : AppCompatActivity() {
         val matriz = Matrix().apply {
             setScale(lc.toFloat() / lv, ac.toFloat() / av)
             postTranslate(-lc / 2f, -ac / 2f)
-            postScale(if (e.espelho.horizontal) -1f else 1f, if (e.espelho.vertical) -1f else 1f)
+            // O Camera2 já entrega a frontal espelhada no SurfaceTexture: cancela esse espelho nativo
+            // para o preview mostrar exatamente o que o PC mostra (espelho só quando `espelho` pede).
+            val espelhoH = e.espelho.horizontal xor (perfil.posicao == PosicaoCamera.FRONTAL)
+            postScale(if (espelhoH) -1f else 1f, if (e.espelho.vertical) -1f else 1f)
             postScale(escala, escala)
             postTranslate(lv / 2f, av / 2f)
         }

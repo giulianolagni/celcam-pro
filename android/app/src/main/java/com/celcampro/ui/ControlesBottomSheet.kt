@@ -293,7 +293,12 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
                 val chip = ItemChipBinding.inflate(layoutInflater, grupo, false).root
                 chip.id = View.generateViewId()
                 chip.text = rotulo
-                chip.setOnClickListener { if (!aplicandoEstado) aoEscolher(valor) }
+                chip.setOnClickListener {
+                    if (aplicandoEstado) return@setOnClickListener
+                    aoEscolher(valor)
+                    // Se a máquina recusou o comando não há novo estado: volta a seleção para a verdade.
+                    viewModel.estado.value?.let(::aplicarEstado)
+                }
                 grupo.addView(chip)
             }
         }
