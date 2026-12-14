@@ -239,7 +239,12 @@ class PrincipalActivity : AppCompatActivity() {
                 launch { viewModel.estado.collect { it?.let(::renderizar) } }
                 launch { viewModel.estadoServico.collect(::aoMudarServico) }
                 launch { viewModel.enderecoIp.collect { atualizarTextoRede() } }
-                launch { viewModel.quadranteFisico.collect(::girarControles) }
+                launch {
+                    viewModel.quadranteFisico.collect {
+                        girarControles(it)
+                        atualizarPreview() // o eixo do espelho do preview segue o quadrante físico
+                    }
+                }
                 launch { viewModel.mensagens.collect { Toast.makeText(this@PrincipalActivity, it, Toast.LENGTH_SHORT).show() } }
                 launch { viewModel.focoDoPc.collect(::mostrarFocoDoPc) }
             }
@@ -359,13 +364,17 @@ class PrincipalActivity : AppCompatActivity() {
         // O TextureView desenha o conteúdo (já em pé) esticado na view: desfaz o esticamento,
         // aplica o espelho e escala/centraliza conforme Fit ou Fill.
         val escala = (area.largura / lc).toFloat()
+        // Cancela o espelho nativo da frontal e espelha nos eixos de quem segura o aparelho
+        // (deitado, o X da tela é a vertical do mundo): o preview mostra o mesmo que o PC.
+        val espelhoMatriz = GeometriaPreview.espelhoMatriz(
+            perfil.posicao == PosicaoCamera.FRONTAL,
+            e.espelho,
+            viewModel.quadranteFisico.value,
+        )
         val matriz = Matrix().apply {
             setScale(lc.toFloat() / lv, ac.toFloat() / av)
             postTranslate(-lc / 2f, -ac / 2f)
-            // O Camera2 já entrega a frontal espelhada no SurfaceTexture: cancela esse espelho nativo
-            // para o preview mostrar exatamente o que o PC mostra (espelho só quando `espelho` pede).
-            val espelhoH = e.espelho.horizontal xor (perfil.posicao == PosicaoCamera.FRONTAL)
-            postScale(if (espelhoH) -1f else 1f, if (e.espelho.vertical) -1f else 1f)
+            postScale(if (espelhoMatriz.horizontal) -1f else 1f, if (espelhoMatriz.vertical) -1f else 1f)
             postScale(escala, escala)
             postTranslate(lv / 2f, av / 2f)
         }
@@ -413,6 +422,8 @@ class PrincipalActivity : AppCompatActivity() {
             perfil.orientacaoSensor,
             e.orientacao.rotacaoGraus,
             e.espelho,
+            perfil.posicao == PosicaoCamera.FRONTAL,
+            viewModel.quadranteFisico.value,
         )
     }
 
@@ -447,6 +458,8 @@ class PrincipalActivity : AppCompatActivity() {
             perfil.orientacaoSensor,
             e.orientacao.rotacaoGraus,
             e.espelho,
+            perfil.posicao == PosicaoCamera.FRONTAL,
+            viewModel.quadranteFisico.value,
         )
         binding.anelFoco.mostrar(vx.toFloat(), vy.toFloat(), travar = false)
     }
