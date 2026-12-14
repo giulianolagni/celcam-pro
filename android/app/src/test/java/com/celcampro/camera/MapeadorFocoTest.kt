@@ -155,16 +155,17 @@ class MapeadorFocoTest {
 
     @Test
     fun `rotacao para exibicao considera SENSOR_ORIENTATION e lado da camera`() {
-        // Traseira com sensor 90: em pé (0) precisa girar 90; deitado à direita (90) não gira.
+        // Fórmula da amostra de CaptureRequest.JPEG_ORIENTATION (rotação do OrientationEventListener).
+        // Traseira com sensor 90: soma a rotação do aparelho.
         assertEquals(90, MapeadorFoco.rotacaoParaExibicao(90, 0, frontal = false))
-        assertEquals(0, MapeadorFoco.rotacaoParaExibicao(90, 90, frontal = false))
-        assertEquals(180, MapeadorFoco.rotacaoParaExibicao(90, 270, frontal = false))
+        assertEquals(180, MapeadorFoco.rotacaoParaExibicao(90, 90, frontal = false))
         assertEquals(270, MapeadorFoco.rotacaoParaExibicao(90, 180, frontal = false))
-        // Frontal com sensor 270 soma a rotação do aparelho.
+        assertEquals(0, MapeadorFoco.rotacaoParaExibicao(90, 270, frontal = false))
+        // Frontal com sensor 270: subtrai a rotação do aparelho.
         assertEquals(270, MapeadorFoco.rotacaoParaExibicao(270, 0, frontal = true))
-        assertEquals(0, MapeadorFoco.rotacaoParaExibicao(270, 90, frontal = true))
+        assertEquals(180, MapeadorFoco.rotacaoParaExibicao(270, 90, frontal = true))
         assertEquals(90, MapeadorFoco.rotacaoParaExibicao(270, 180, frontal = true))
-        assertEquals(180, MapeadorFoco.rotacaoParaExibicao(270, 270, frontal = true))
+        assertEquals(0, MapeadorFoco.rotacaoParaExibicao(270, 270, frontal = true))
     }
 
     @Test

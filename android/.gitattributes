@@ -1,0 +1,4 @@
+# Scripts do wrapper com finais de linha fixos (autocrlf não pode quebrar o ./gradlew).
+gradlew text eol=lf
+*.bat text eol=crlf
+*.jar binary

@@ -134,12 +134,13 @@ object MapeadorFoco {
     /**
      * Rotação horária que deixa o buffer em pé, a partir de `SENSOR_ORIENTATION` e da rotação
      * física do aparelho (0/90/180/270, sentido horário, como no `OrientationEventListener`).
-     * Traseira: `(sensor - aparelho)`; frontal: `(sensor + aparelho)` (fórmula do JPEG_ORIENTATION).
+     * Traseira: `(sensor + aparelho)`; frontal: `(sensor - aparelho)` — mesma fórmula da amostra
+     * de `CaptureRequest.JPEG_ORIENTATION` (que inverte o sinal do aparelho na frontal).
      */
     fun rotacaoParaExibicao(orientacaoSensor: Int, rotacaoAparelho: Int, frontal: Boolean): Int {
         val sensor = normalizarRotacao(orientacaoSensor)
         val aparelho = normalizarRotacao(rotacaoAparelho)
-        return if (frontal) (sensor + aparelho) % 360 else (sensor - aparelho + 360) % 360
+        return if (frontal) (sensor - aparelho + 360) % 360 else (sensor + aparelho) % 360
     }
 
     /** Arredonda qualquer ângulo para o múltiplo de 90 mais próximo em 0..270. */
