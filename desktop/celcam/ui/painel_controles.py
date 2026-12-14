@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QWheelEvent
 
 from ..rede import protocolo as proto
 from ..rede.cliente import CONECTADO, CONECTANDO, DESCONECTADO, RECONECTANDO
@@ -82,6 +83,20 @@ def botao_alternar(texto: str, ao_clicar: Callable[[bool], None], dica: str = ""
     return b
 
 
+class ComboSemRolagem(QComboBox):
+    """``QComboBox`` que ignora a roda do mouse (o scroll rola o painel, não troca a opção)."""
+
+    def wheelEvent(self, evento: QWheelEvent) -> None:  # noqa: N802 (API do Qt)
+        evento.ignore()
+
+
+class SliderSemRolagem(QSlider):
+    """``QSlider`` que ignora a roda do mouse (o scroll rola o painel, não muda o valor)."""
+
+    def wheelEvent(self, evento: QWheelEvent) -> None:  # noqa: N802 (API do Qt)
+        evento.ignore()
+
+
 class SliderRotulado(QWidget):
     """Slider inteiro com valor tabular ao lado e envio (debounce) só por ação do usuário."""
 
@@ -92,7 +107,7 @@ class SliderRotulado(QWidget):
         self._sufixo = sufixo
         self._maximo_texto = False
         self._sincronizando = False
-        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider = SliderSemRolagem(Qt.Orientation.Horizontal)
         self.slider.setRange(minimo, maximo)
         self.valor = rotulo_numero()
         self.valor.setMinimumWidth(56)
@@ -142,7 +157,7 @@ class SliderRotulado(QWidget):
 
 
 def _combo(itens: list[tuple[str, object]] | None = None) -> QComboBox:
-    c = QComboBox()
+    c = ComboSemRolagem()
     for texto, dado in itens or []:
         c.addItem(texto, dado)
     return c
