@@ -370,6 +370,64 @@
                 android:layout_marginTop="@dimen/espaco_4"
                 android:textAppearance="@style/TextAppearance.CelCamPro.MetricaSecundaria"
                 android:text="@string/foco_dica" />
+
+            <!-- Exposição (EV): oculta quando a câmera ativa não suporta compensação. -->
+            <LinearLayout
+                android:id="@+id/blocoExposicao"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/espaco_16"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:textAppearance="@style/TextAppearance.CelCamPro.Corpo"
+                        android:text="@string/exposicao_titulo" />
+
+                    <TextView
+                        android:id="@+id/textoExposicao"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textAppearance="@style/TextAppearance.CelCamPro.ValorNumerico" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderExposicao"
+                        style="@style/Widget.CelCamPro.Slider"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:contentDescription="@string/exposicao_titulo"
+                        android:stepSize="1"
+                        android:valueFrom="-1"
+                        android:valueTo="1" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/botaoExposicaoReset"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="@dimen/espaco_8"
+                        android:contentDescription="@string/exposicao_reset_descricao"
+                        android:fontFeatureSettings="tnum"
+                        android:minHeight="@dimen/altura_alvo_toque"
+                        android:text="@string/exposicao_reset" />
+                </LinearLayout>
+            </LinearLayout>
         </LinearLayout>
 
         <View

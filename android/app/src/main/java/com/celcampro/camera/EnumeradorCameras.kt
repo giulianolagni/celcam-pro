@@ -52,6 +52,10 @@ class EnumeradorCameras(private val gerenciador: CameraManager) {
         val mapa = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val tamanhos = mapa?.getOutputSizes(MediaCodec::class.java).orEmpty()
         val faixasFps = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
+        val faixaEv = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+        val passoEv = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toDouble() ?: 0.0
+        // Sem faixa ou sem passo válido: compensação indisponível (min == max == 0).
+        val evValido = faixaEv != null && faixaEv.upper > faixaEv.lower && passoEv > 0.0
 
         return DadosLente(
             id = id,
@@ -81,6 +85,9 @@ class EnumeradorCameras(private val gerenciador: CameraManager) {
             resolucoes = tamanhos.map { Resolucao(it.width, it.height) },
             faixasFps = faixasFps.map { FaixaFps(it.lower, it.upper) },
             orientacaoSensor = c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90,
+            minEv = if (evValido) faixaEv.lower else 0,
+            maxEv = if (evValido) faixaEv.upper else 0,
+            passoEv = if (evValido) passoEv else 0.0,
         )
     }
 

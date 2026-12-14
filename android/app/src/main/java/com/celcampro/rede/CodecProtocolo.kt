@@ -258,6 +258,7 @@ object CodecControle {
             )
             "foco_auto" -> ComandoWebcam.FocoAuto
             "foco_travar" -> ComandoWebcam.FocoTravar(l.boolOpc("travar") ?: true)
+            "config_exposicao" -> ComandoWebcam.ConfigExposicao(l.intObrigatorio("ev"))
             else -> throw CampoInvalido(CodigoErro.COMANDO_INVALIDO, "tipo de comando desconhecido: $tipo")
         }
         return LeituraControle.Comando(comando, l.aviso)
@@ -291,6 +292,16 @@ object CodecControle {
             if (n < Int.MIN_VALUE || n > Int.MAX_VALUE) {
                 avisar(CodigoErro.VALOR_FORA_DA_FAIXA, "$nome fora da faixa")
                 return null
+            }
+            return n.toInt()
+        }
+
+        /** Inteiro obrigatório: ausente ou não inteiro = `comando_invalido`; fora do Int = `valor_fora_da_faixa`. */
+        fun intObrigatorio(nome: String): Int {
+            val v = campos[nome] ?: throw CampoInvalido(CodigoErro.COMANDO_INVALIDO, "campo obrigatório ausente: $nome")
+            val n = comoLong(v) ?: throw CampoInvalido(CodigoErro.COMANDO_INVALIDO, "$nome deve ser um inteiro")
+            if (n < Int.MIN_VALUE || n > Int.MAX_VALUE) {
+                throw CampoInvalido(CodigoErro.VALOR_FORA_DA_FAIXA, "$nome fora da faixa")
             }
             return n.toInt()
         }
@@ -415,6 +426,12 @@ object CodecControle {
             "timer_s" to e.dim.timerS,
         ),
         "foco" to linkedMapOf("modo" to e.foco.modo.valor),
+        "exposicao" to linkedMapOf(
+            "ev" to e.exposicao.ev,
+            "min_ev" to e.exposicao.minEv,
+            "max_ev" to e.exposicao.maxEv,
+            "passo" to arredondar4Casas(e.exposicao.passo),
+        ),
         "dispositivo" to linkedMapOf(
             "bateria_pct" to e.dispositivo.bateriaPct.coerceIn(0, 100),
             "carregando" to e.dispositivo.carregando,
@@ -435,6 +452,9 @@ object CodecControle {
         "resolucoes" to p.resolucoes.map { linkedMapOf("largura" to it.largura, "altura" to it.altura) },
         "fps" to p.fps,
     )
+
+    private fun arredondar4Casas(v: Double): Double =
+        if (v.isNaN() || v.isInfinite()) 0.0 else Math.round(v * 10000.0) / 10000.0
 
     private fun arredondar1Casa(v: Double): Double =
         if (v.isNaN() || v.isInfinite()) 0.0 else Math.round(v * 10.0) / 10.0

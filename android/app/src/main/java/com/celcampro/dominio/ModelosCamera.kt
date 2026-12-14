@@ -95,6 +95,11 @@ data class PerfilCamera(
     val idCamera: String,
     val idFisico: String? = null,
     val orientacaoSensor: Int = 90,
+    /** `CONTROL_AE_COMPENSATION_RANGE` (em passos); `minEv == maxEv` = sem compensação de exposição. */
+    val minEv: Int = 0,
+    val maxEv: Int = 0,
+    /** `CONTROL_AE_COMPENSATION_STEP`: tamanho de cada passo em EV (ex.: 0.3333, 0.5). */
+    val passoEv: Double = 0.0,
 ) {
     /** Mesma câmera aberta e mesmo roteamento físico: troca fluida só por zoom. */
     fun mesmaSessaoQue(outro: PerfilCamera?): Boolean =
@@ -235,6 +240,34 @@ data class PontoFoco(val x: Double, val y: Double, val origem: OrigemFoco, val s
 
 data class EstadoFoco(val modo: ModoFoco = ModoFoco.CONTINUO, val ponto: PontoFoco? = null)
 
+/**
+ * Compensação de exposição (`estado_sync.exposicao`). [ev] é o índice em passos
+ * (`min_ev..max_ev`); o valor em EV é `ev * passo`. `minEv == maxEv` = não suportada.
+ */
+data class EstadoExposicao(
+    val ev: Int = 0,
+    val minEv: Int = 0,
+    val maxEv: Int = 0,
+    val passo: Double = 0.0,
+) {
+    val suportada: Boolean get() = maxEv > minEv
+
+    /** Valor da compensação em EV (`ev * passo`). */
+    val valorEv: Double get() = ev * passo
+
+    /** Rótulo para a UI: "+0.5 EV", "-1.0 EV" ou "0.0 EV" (ponto decimal, uma casa). */
+    val rotulo: String get() = formatarEv(valorEv)
+
+    companion object {
+        /** Formata EV com sinal explícito e uma casa; valores que arredondam para zero viram "0.0 EV". */
+        fun formatarEv(valorEv: Double): String {
+            val arredondado = Math.round(valorEv * 10.0) / 10.0
+            if (arredondado == 0.0) return "0.0 EV"
+            return String.format(java.util.Locale.ROOT, "%+.1f EV", arredondado)
+        }
+    }
+}
+
 enum class TipoConexao(val valor: String) {
     USB("usb"),
     WIFI("wifi"),
@@ -260,6 +293,7 @@ data class EstadoWebcam(
     val orientacao: EstadoOrientacao = EstadoOrientacao(),
     val dim: EstadoDim = EstadoDim(),
     val foco: EstadoFoco = EstadoFoco(),
+    val exposicao: EstadoExposicao = EstadoExposicao(),
     val dispositivo: EstadoDispositivo = EstadoDispositivo(),
 ) {
     val perfilAtivo: PerfilCamera? get() = cameras.firstOrNull { it.id == cameraAtiva }

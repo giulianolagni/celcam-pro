@@ -74,6 +74,11 @@ sealed interface ComandoWebcam {
     data class FocoTravar(val travar: Boolean = true) : ComandoWebcam {
         override val tipo get() = "foco_travar"
     }
+
+    /** Compensação de exposição em passos (`exposicao.min_ev..max_ev`); `0` = sem compensação. */
+    data class ConfigExposicao(val ev: Int) : ComandoWebcam {
+        override val tipo get() = "config_exposicao"
+    }
 }
 
 /** Códigos de `erro.codigo` do protocolo. */

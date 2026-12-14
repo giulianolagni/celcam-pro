@@ -20,6 +20,7 @@
     { "$ref": "#/$defs/foco_ponto" },
     { "$ref": "#/$defs/foco_auto" },
     { "$ref": "#/$defs/foco_travar" },
+    { "$ref": "#/$defs/config_exposicao" },
     { "$ref": "#/$defs/ping" }
   ],
   "$defs": {
@@ -130,6 +131,17 @@
           "required": ["modo"],
           "properties": {
             "modo": { "enum": ["continuo", "travado", "ponto"] }
+          },
+          "additionalProperties": true
+        },
+        "exposicao": {
+          "type": "object",
+          "required": ["ev", "min_ev", "max_ev", "passo"],
+          "properties": {
+            "ev": { "type": "integer" },
+            "min_ev": { "type": "integer" },
+            "max_ev": { "type": "integer" },
+            "passo": { "type": "number", "minimum": 0 }
           },
           "additionalProperties": true
         },
@@ -298,6 +310,15 @@
       "properties": {
         "tipo": { "const": "foco_travar" },
         "travar": { "type": "boolean", "default": true }
+      },
+      "additionalProperties": true
+    },
+    "config_exposicao": {
+      "type": "object",
+      "required": ["tipo", "ev"],
+      "properties": {
+        "tipo": { "const": "config_exposicao" },
+        "ev": { "type": "integer" }
       },
       "additionalProperties": true
     }
