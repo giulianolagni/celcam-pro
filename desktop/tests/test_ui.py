@@ -1,0 +1,394 @@
+"""Testes da UI PySide6 (QApplication offscreen): painéis, atalhos, preview e integração com um celular falso."""
+
+import socket
+import threading
+import time
+from fractions import Fraction
+
+import av
+import numpy as np
+import pytest
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QImage
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from celcam.rede import protocolo as p
+from celcam.ui import tema
+from celcam.ui.janela_principal import JanelaPrincipal, formatar_telemetria
+from celcam.ui.painel_controles import PainelConexao, PainelControles
+from celcam.ui.preview_widget import PreviewWidget
+from celcam.video.webcam_virtual import EstadoWebcam, StatusWebcam
+
+ESTADO = {
+    "tipo": "estado_sync", "versao_protocolo": 1, "seq": 1,
+    "cameras": [
+        {"id": "tras_ultra_wide", "rotulo": "Traseira Ultra-Wide 0.6x", "posicao": "traseira", "tipo_lente": "ultra_wide",
+         "zoom": 0.6, "tem_flash": True, "nivel_maximo_flash": 5,
+         "resolucoes": [{"largura": 1280, "altura": 720}, {"largura": 1920, "altura": 1080}], "fps": [24, 30, 60]},
+        {"id": "tras_principal", "rotulo": "Traseira Principal 1x", "posicao": "traseira", "tipo_lente": "principal",
+         "zoom": 1.0, "tem_flash": True, "nivel_maximo_flash": 5,
+         "resolucoes": [{"largura": 1280, "altura": 720}, {"largura": 1920, "altura": 1080}], "fps": [24, 30, 60]},
+        {"id": "tras_tele", "rotulo": "Traseira Telefoto 3x", "posicao": "traseira", "tipo_lente": "tele",
+         "zoom": 3.0, "tem_flash": True, "nivel_maximo_flash": 5,
+         "resolucoes": [{"largura": 1280, "altura": 720}], "fps": [24, 30]},
+        {"id": "frontal_aberta", "rotulo": "Frontal Aberta (Wide)", "posicao": "frontal", "tipo_lente": "aberta",
+         "zoom": 1.0, "tem_flash": False, "nivel_maximo_flash": 0,
+         "resolucoes": [{"largura": 1280, "altura": 720}], "fps": [24, 30]},
+        {"id": "frontal_fechada", "rotulo": "Frontal Fechada (Padrão)", "posicao": "frontal", "tipo_lente": "fechada",
+         "zoom": 1.25, "tem_flash": False, "nivel_maximo_flash": 0,
+         "resolucoes": [{"largura": 1280, "altura": 720}], "fps": [24, 30]},
+    ],
+    "camera_ativa": "tras_principal",
+    "flash": {"ligado": False, "nivel": 2, "maximo": 5},
+    "ring_light": {"ligado": False, "brilho": 80, "espessura": 40, "temperatura": "neutra", "kelvin": 5000},
+    "espelho": {"horizontal": False, "vertical": False},
+    "grid": "desligado",
+    "video": {"largura": 1920, "altura": 1080, "fps": 30, "bitrate_kbps": 5000},
+    "orientacao": {"modo": "automatico", "enquadramento": "fit", "rotacao_graus": 0},
+    "dim": {"ligado": False, "timer_s": 0},
+    "foco": {"modo": "continuo"},
+    "dispositivo": {"bateria_pct": 87, "carregando": True, "temperatura_c": 33.5, "conexao": "usb"},
+}
+
+
+@pytest.fixture(scope="module")
+def app():
+    a = QApplication.instance() or QApplication([])
+    a.setStyleSheet(tema.FOLHA_ESTILO)
+    return a
+
+
+def esperar_qt(app, condicao, tempo=8.0):
+    limite = time.monotonic() + tempo
+    while time.monotonic() < limite:
+        app.processEvents()
+        if condicao():
+            return True
+        time.sleep(0.01)
+    app.processEvents()
+    return condicao()
+
+
+def comandos_de(painel):
+    recebidos = []
+    painel.comando.connect(recebidos.append)
+    return recebidos
+
+
+# ----------------------------------------------------------------- painel
+def test_painel_reflete_estado_sync(app):
+    painel = PainelControles()
+    assert not painel.isEnabled()
+    painel.aplicar_estado(ESTADO)
+    assert painel.isEnabled()
+    assert painel.lista_cameras.count() == 5
+    assert painel.lista_cameras.currentItem().data(Qt.ItemDataRole.UserRole) == "tras_principal"
+    assert painel.slider_flash.slider.maximum() == 5 and painel.slider_flash.slider.value() == 2
+    assert painel.combo_resolucao.currentData() == "1920x1080"
+    assert painel.combo_fps.currentData() == 30 and painel.combo_bitrate.currentData() == 5000
+    assert painel.botoes_temperatura["neutra"].isChecked()
+    assert painel.btn_af.isChecked() and not painel.btn_travar.isChecked()
+    # câmera sem flash desabilita o controle
+    painel.aplicar_estado({**ESTADO, "camera_ativa": "frontal_aberta", "flash": {"ligado": False, "nivel": 1, "maximo": 0},
+                           "video": {"largura": 1280, "altura": 720, "fps": 30, "bitrate_kbps": 5000}})
+    assert not painel.btn_flash.isEnabled()
+    assert painel.combo_resolucao.count() == 1
+
+
+def test_painel_envia_comandos_e_nao_assume_estado_otimista(app):
+    painel = PainelControles()
+    painel.aplicar_estado(ESTADO)
+    cmds = comandos_de(painel)
+
+    painel.btn_flash.click()
+    assert cmds[-1] == {"tipo": "config_flash", "ligado": True}
+    assert not painel.btn_flash.isChecked()  # só muda quando o estado_sync confirmar
+
+    painel.btn_ring.click()
+    assert cmds[-1] == {"tipo": "config_ring_light", "ligado": True}
+    painel.botoes_temperatura["quente"].click()
+    assert cmds[-1] == {"tipo": "config_ring_light", "temperatura": "quente"}
+    assert painel.botoes_temperatura["neutra"].isChecked()
+
+    painel.lista_cameras.itemClicked.emit(painel.lista_cameras.item(3))
+    assert cmds[-1] == {"tipo": "trocar_camera", "camera_id": "frontal_aberta"}
+    painel.lista_cameras.itemClicked.emit(painel.lista_cameras.item(1))  # já ativa: nada a enviar
+    assert cmds[-1]["tipo"] == "trocar_camera" and cmds[-1]["camera_id"] == "frontal_aberta"
+
+    painel.combo_resolucao.setCurrentIndex(0)
+    painel.combo_resolucao.activated.emit(0)
+    assert cmds[-1] == {"tipo": "config_video", "largura": 1280, "altura": 720}
+    painel.combo_fps.activated.emit(2)
+    assert cmds[-1] == {"tipo": "config_video", "fps": 60}
+    painel.combo_bitrate.activated.emit(3)
+    assert cmds[-1] == {"tipo": "config_video", "bitrate_kbps": 18000}
+    painel.combo_orientacao.activated.emit(2)
+    assert cmds[-1] == {"tipo": "config_orientacao", "modo": "retrato"}
+    painel.combo_enquadramento.activated.emit(1)
+    assert cmds[-1] == {"tipo": "config_orientacao", "enquadramento": "fill"}
+
+    painel.btn_travar.click()
+    assert cmds[-1] == {"tipo": "foco_travar", "travar": True}
+    painel.btn_af.click()
+    assert cmds[-1] == {"tipo": "foco_auto"}
+
+
+def test_slider_flash_envia_so_por_acao_do_usuario_com_debounce(app):
+    painel = PainelControles()
+    painel.aplicar_estado(ESTADO)
+    cmds = comandos_de(painel)
+    painel.aplicar_estado({**ESTADO, "flash": {"ligado": True, "nivel": 4, "maximo": 5}})
+    esperar_qt(app, lambda: False, 0.2)
+    assert cmds == []  # sincronização não gera comando
+    for v in (3, 4, 5):  # arrastar: rajada vira um único comando
+        painel.slider_flash.slider.setValue(v)
+    assert esperar_qt(app, lambda: len(cmds) >= 1)
+    esperar_qt(app, lambda: False, 0.2)
+    assert cmds == [{"tipo": "config_flash", "nivel": 5}]
+
+
+def test_atalhos_de_acao_do_painel(app):
+    painel = PainelControles()
+    painel.aplicar_estado(ESTADO)
+    cmds = comandos_de(painel)
+    painel.inverter_camera()
+    painel.alternar_espelho("horizontal")
+    painel.alternar_grid()
+    painel.alternar_dim()
+    assert cmds == [
+        {"tipo": "inverter_camera"},
+        {"tipo": "alternar_espelho", "eixo": "horizontal"},
+        {"tipo": "alternar_grid"},
+        {"tipo": "config_dim", "ligado": True},
+    ]
+
+
+def test_painel_conexao_ip_manual_valido_e_invalido(app):
+    painel = PainelConexao()
+    dispositivos = []
+    painel.conectar_wifi.connect(dispositivos.append)
+    painel.campo_ip.setText("192.168.0.10")
+    painel.btn_ip.click()
+    assert dispositivos[0].host == "192.168.0.10" and dispositivos[0].porta_controle == 5545
+    painel.campo_ip.setText("ip inválido!")
+    painel.btn_ip.click()
+    assert len(dispositivos) == 1 and not painel.lbl_ip_erro.isHidden()
+
+
+# ---------------------------------------------------------------- preview
+def _qimage(largura=1920, altura=1080):
+    img = QImage(largura, altura, QImage.Format.Format_RGB888)
+    img.fill(0x303030)
+    return img
+
+
+def test_preview_clique_vira_foco_normalizado_e_direito_volta_ao_af(app):
+    prev = PreviewWidget()
+    prev.resize(1000, 1000)  # letterbox vertical (canvas 16:9)
+    prev.definir_imagem(_qimage(), 1920, 1080)
+    focos, autos = [], []
+    prev.foco_solicitado.connect(lambda x, y: focos.append((x, y)))
+    prev.foco_auto_solicitado.connect(lambda: autos.append(1))
+
+    QTest.mouseClick(prev, Qt.MouseButton.LeftButton, pos=QPoint(500, 500))
+    assert focos[-1] == pytest.approx((0.5, 0.5), abs=0.002)
+    QTest.mouseClick(prev, Qt.MouseButton.LeftButton, pos=QPoint(100, 50))  # barra preta: ignorado
+    assert len(focos) == 1
+    QTest.mouseClick(prev, Qt.MouseButton.RightButton, pos=QPoint(500, 500))
+    assert autos == [1]
+    assert prev.mapear(250, 500 - 562.5 * 0.25) == pytest.approx((0.25, 0.25), abs=1e-6)
+
+
+def test_preview_grid_e_anel_pintam_sem_erro(app):
+    prev = PreviewWidget()
+    prev.resize(640, 360)
+    prev.definir_imagem(_qimage(), 1920, 1080)
+    sem_grid = prev.grab().toImage()
+    prev.definir_grid("mira_tercos")
+    assert prev.grid == "mira_tercos"
+    com_grid = prev.grab().toImage()
+    assert sem_grid != com_grid  # o grid existe no preview
+    prev.mostrar_anel(0.3, 0.6, "iniciado")
+    prev.grab()
+    prev.limpar_imagem("Sem sinal de vídeo")
+    prev.grab()
+    assert not prev.tem_imagem
+
+
+# ---------------------------------------------------------------- telemetria
+def test_formatar_telemetria():
+    t = formatar_telemetria(29.8, 12.4, 4870.0, ESTADO)
+    assert t["fps"].strip() == "FPS  29.8" and "12 ms" in t["latencia"] and "4.9 Mbps" in t["bitrate"]
+    assert t["conexao"] == "USB" and "87%" in t["bateria"] and "carregando" in t["bateria"]
+    assert "33.5 °C" in t["temperatura"] and t["resolucao"] == "1920x1080"
+    vazio = formatar_telemetria(None, None, None, None)
+    assert "—" in vazio["fps"] and vazio["conexao"] == "—"
+
+
+# ------------------------------------------------- janela + celular falso
+def _gerar_stream_h264(largura=320, altura=180, quadros=40):
+    ctx = av.CodecContext.create("libx264", "w")
+    ctx.width, ctx.height = largura, altura
+    ctx.pix_fmt = "yuv420p"
+    ctx.framerate = 30
+    ctx.time_base = Fraction(1, 30)
+    ctx.options = {"profile": "baseline", "preset": "ultrafast", "tune": "zerolatency", "g": "10", "bf": "0"}
+    pacotes = []
+    for i in range(quadros):
+        img = np.full((altura, largura, 3), (40 + i, 100, 180), dtype=np.uint8)
+        q = av.VideoFrame.from_ndarray(img, format="rgb24").reformat(format="yuv420p")
+        q.pts = i
+        pacotes += [bytes(x) for x in ctx.encode(q)]
+    return pacotes
+
+
+class CelularFalso:
+    """Servidor com estado_sync e stream H.264 real; registra os comandos recebidos."""
+
+    def __init__(self):
+        self.srv_c, self.srv_v = self._escutar(), self._escutar()
+        self.porta_controle = self.srv_c.getsockname()[1]
+        self.porta_video = self.srv_v.getsockname()[1]
+        self.recebido = []
+        self._fim = threading.Event()
+        self._pacotes = _gerar_stream_h264()
+        for alvo in (self._controle, self._video):
+            threading.Thread(target=alvo, daemon=True).start()
+
+    @staticmethod
+    def _escutar():
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        s.listen(1)
+        s.settimeout(0.2)
+        return s
+
+    def _controle(self):
+        while not self._fim.is_set():
+            try:
+                c, _ = self.srv_c.accept()
+            except (socket.timeout, OSError):
+                continue
+            c.sendall(p.codificar_mensagem(ESTADO))
+            dec = p.DecodificadorLinhas()
+            c.settimeout(0.2)
+            while not self._fim.is_set():
+                try:
+                    dados = c.recv(4096)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                if not dados:
+                    break
+                for m in dec.alimentar(dados):
+                    self.recebido.append(m)
+                    if m["tipo"] == "ping":
+                        c.sendall(p.codificar_mensagem({"tipo": "pong", "t": m.get("t")}))
+                    if m["tipo"] == "foco_ponto":
+                        c.sendall(p.codificar_mensagem(
+                            {"tipo": "evento_foco", "x": m["x"], "y": m["y"], "origem": "pc", "resultado": "focado"}))
+
+    def _video(self):
+        while not self._fim.is_set():
+            try:
+                v, _ = self.srv_v.accept()
+            except (socket.timeout, OSError):
+                continue
+            try:
+                for i, pacote in enumerate(self._pacotes):
+                    tipo = p.TipoFrame.IDR if i == 0 else p.TipoFrame.P
+                    v.sendall(p.codificar_frame(p.FrameVideo(tipo, i * 33000, 90, pacote)))
+                    time.sleep(0.02)
+                v.settimeout(5)
+                while not self._fim.is_set() and v.recv(1024):
+                    pass
+            except OSError:
+                pass
+
+    def fechar(self):
+        self._fim.set()
+        self.srv_c.close()
+        self.srv_v.close()
+
+
+class WebcamFalsa:
+    def __init__(self):
+        self.quadros = []
+        self.status = StatusWebcam(EstadoWebcam.ATIVA, backend="falso", dispositivo="Webcam Falsa")
+
+    def reconfigurar(self, largura, altura, fps):
+        return self.status
+
+    def parar(self):
+        pass
+
+    def enviar(self, imagem):
+        self.quadros.append(imagem.copy())
+        return True
+
+
+def test_janela_sem_celular_abre_sem_crash_e_mostra_banner(app):
+    janela = JanelaPrincipal(usar_webcam=False, iniciar_servicos=False)
+    janela.show()
+    app.processEvents()
+    assert not janela.painel_controles.isEnabled()
+    assert "continuam funcionando" in janela.lbl_banner.text()
+    assert not janela.preview.tem_imagem
+    assert janela.enviar_comando(p.cmd_ping()) is False
+    janela.grab()
+    janela.close()
+
+
+def test_janela_com_webcam_indisponivel_nao_da_crash(app):
+    janela = JanelaPrincipal(usar_webcam=True, iniciar_servicos=False)
+    janela.webcam._backends = []  # força "nenhum driver", independente da máquina
+    janela._iniciar_webcam(30)
+    assert esperar_qt(app, lambda: "indisponível" in janela.lbl_banner.text())
+    janela.close()
+
+
+def test_janela_integrada_ao_celular_falso(app):
+    celular = CelularFalso()
+    janela = JanelaPrincipal(largura_saida=640, altura_saida=360, usar_webcam=False, iniciar_servicos=False)
+    webcam = WebcamFalsa()
+    janela.webcam = webcam
+    janela.resize(1100, 700)
+    janela.show()
+    try:
+        janela.painel_conexao.campo_ip.setText(f"127.0.0.1:{celular.porta_controle}")
+        janela._conectar("127.0.0.1", celular.porta_controle, celular.porta_video)
+        assert esperar_qt(app, lambda: janela.painel_controles.isEnabled())
+        assert janela.painel_controles.lista_cameras.count() == 5
+        assert esperar_qt(app, lambda: janela.preview.tem_imagem)
+        assert esperar_qt(app, lambda: len(webcam.quadros) >= 3)
+        assert webcam.quadros[0].shape == (360, 640, 3)
+        assert esperar_qt(app, lambda: "Webcam virtual ativa" in janela.lbl_banner.text())
+
+        # grid só no preview: ligar o grid não altera o frame enviado à webcam virtual
+        janela.preview.definir_grid("mira_tercos")
+        n = len(webcam.quadros)
+        assert esperar_qt(app, lambda: len(webcam.quadros) > n + 1)
+        a, b = webcam.quadros[-1].astype(int), webcam.quadros[-2].astype(int)
+        assert np.abs(a - b).max() < 40  # frames consecutivos do fundo liso, sem linhas de grid
+
+        # clique no centro do preview: foco_ponto ~ (0.5, 0.5); frame vem rotacionado 90 (retrato)
+        prev = janela.preview
+        QTest.mouseClick(prev, Qt.MouseButton.LeftButton, pos=QPoint(prev.width() // 2, prev.height() // 2))
+        assert esperar_qt(app, lambda: any(m["tipo"] == "foco_ponto" for m in celular.recebido))
+        foco = next(m for m in celular.recebido if m["tipo"] == "foco_ponto")
+        assert (foco["x"], foco["y"]) == pytest.approx((0.5, 0.5), abs=0.02)
+
+        # atalhos de teclado (C/M/G/D) enviam os comandos do protocolo
+        janela.activateWindow()
+        janela.painel_controles.lista_cameras.clearFocus()
+        for tecla in (Qt.Key.Key_C, Qt.Key.Key_M, Qt.Key.Key_G, Qt.Key.Key_D):
+            QTest.keyClick(janela, tecla)
+        tipos = lambda: [m["tipo"] for m in celular.recebido]  # noqa: E731
+        assert esperar_qt(app, lambda: {"inverter_camera", "alternar_espelho", "alternar_grid", "config_dim"} <= set(tipos()))
+
+        assert "USB" in janela._lbls["conexao"].text()
+    finally:
+        janela.close()
+        celular.fechar()

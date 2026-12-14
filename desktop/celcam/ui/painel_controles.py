@@ -1,0 +1,552 @@
+"""Painéis laterais: conexão (USB/Wi-Fi/IP) e controles da câmera.
+
+Os painéis não conhecem a rede: emitem comandos do protocolo (``dict``) e refletem
+**apenas** o que chega em ``estado_sync`` (o PC não assume estado otimista; botões
+alternáveis voltam ao estado real e só mudam quando o celular confirma).
+"""
+
+from __future__ import annotations
+
+from typing import Callable
+
+from PySide6.QtCore import QTimer, Signal
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
+from PySide6.QtCore import Qt
+
+from ..rede import protocolo as proto
+from ..rede.cliente import CONECTADO, CONECTANDO, DESCONECTADO, RECONECTANDO
+from ..rede.descoberta import DispositivoWifi, EnderecoInvalido, interpretar_endereco_manual
+from ..rede.ponte_adb import EstadoAdb
+from . import tema
+
+_ROTULOS_GRID = {"desligado": "Desligado", "tercos": "3x3", "mira_tercos": "Mira + Terços"}
+_ROTULOS_ORIENTACAO = {"automatico": "Automático", "paisagem": "Paisagem", "retrato": "Retrato"}
+_ROTULOS_ENQUADRAMENTO = {"fit": "Fit", "fill": "Fill"}
+_ROTULOS_TEMPERATURA = {"quente": "Quente", "neutra": "Neutra", "fria": "Fria"}
+_BITRATES_KBPS = (2000, 5000, 10000, 18000)
+_TIMERS_DIM = {0: "Sem timer", 30: "30 s", 60: "60 s"}
+_ATRASO_SLIDER_MS = 70
+
+
+# --------------------------------------------------------------------- helpers
+def criar_card(titulo: str) -> tuple[QFrame, QVBoxLayout]:
+    card = QFrame()
+    card.setProperty("card", True)
+    lay = QVBoxLayout(card)
+    lay.setContentsMargins(tema.ESPACO_G, tema.ESPACO_M + tema.ESPACO_P, tema.ESPACO_G, tema.ESPACO_G)
+    lay.setSpacing(tema.ESPACO_M)
+    rotulo = QLabel(titulo.upper())
+    rotulo.setProperty("titulo", True)
+    lay.addWidget(rotulo)
+    return card, lay
+
+
+def rotulo_numero(texto: str = "—") -> QLabel:
+    r = QLabel(texto)
+    r.setProperty("numero", True)
+    r.setFont(tema.fonte_tabular(10))
+    return r
+
+
+def rotulo_secundario(texto: str = "") -> QLabel:
+    r = QLabel(texto)
+    r.setProperty("secundario", True)
+    r.setWordWrap(True)
+    return r
+
+
+def botao_alternar(texto: str, ao_clicar: Callable[[bool], None], dica: str = "") -> QPushButton:
+    """Botão que só reflete o estado real: ao clicar, envia o pedido e volta ao estado anterior."""
+    b = QPushButton(texto)
+    b.setCheckable(True)
+    if dica:
+        b.setToolTip(dica)
+
+    def _clicou(marcado: bool) -> None:
+        b.setChecked(not marcado)  # o estado real chega por estado_sync
+        ao_clicar(marcado)
+
+    b.clicked.connect(_clicou)
+    return b
+
+
+class SliderRotulado(QWidget):
+    """Slider inteiro com valor tabular ao lado e envio (debounce) só por ação do usuário."""
+
+    valor_confirmado = Signal(int)
+
+    def __init__(self, minimo: int, maximo: int, sufixo: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._sufixo = sufixo
+        self._maximo_texto = False
+        self._sincronizando = False
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setRange(minimo, maximo)
+        self.valor = rotulo_numero()
+        self.valor.setMinimumWidth(56)
+        self.valor.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.slider, 1)
+        lay.addWidget(self.valor)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(_ATRASO_SLIDER_MS)
+        self._timer.timeout.connect(lambda: self.valor_confirmado.emit(self.slider.value()))
+        self.slider.valueChanged.connect(self._mudou)
+        self._atualizar_texto()
+
+    def mostrar_maximo(self, ativo: bool) -> None:
+        """Exibe ``valor/máximo`` (ex.: nível de flash ``3/5``)."""
+        self._maximo_texto = ativo
+        self._atualizar_texto()
+
+    def definir_faixa(self, minimo: int, maximo: int) -> None:
+        self._sincronizando = True
+        self.slider.setRange(minimo, max(minimo, maximo))
+        self._sincronizando = False
+        self._atualizar_texto()
+
+    def definir_valor(self, valor: int) -> None:
+        """Aplica um valor vindo do celular (ignorado enquanto o usuário arrasta)."""
+        if self.slider.isSliderDown() or self._timer.isActive():
+            return
+        self._sincronizando = True
+        self.slider.setValue(valor)
+        self._sincronizando = False
+        self._atualizar_texto()
+
+    def _mudou(self, _valor: int) -> None:
+        self._atualizar_texto()
+        if not self._sincronizando:
+            self._timer.start()
+
+    def _atualizar_texto(self) -> None:
+        v = self.slider.value()
+        if self._maximo_texto:
+            self.valor.setText(f"{v}/{self.slider.maximum()}")
+        else:
+            self.valor.setText(f"{v}{self._sufixo}")
+
+
+def _combo(itens: list[tuple[str, object]] | None = None) -> QComboBox:
+    c = QComboBox()
+    for texto, dado in itens or []:
+        c.addItem(texto, dado)
+    return c
+
+
+def _selecionar(combo: QComboBox, dado: object, texto: str | None = None) -> None:
+    """Seleciona ``dado``; se ausente, acrescenta o item (o estado real do celular manda)."""
+    i = combo.findData(dado)
+    if i < 0:
+        combo.addItem(texto if texto is not None else str(dado), dado)
+        i = combo.count() - 1
+    combo.setCurrentIndex(i)
+
+
+# ---------------------------------------------------------------- conexão
+class PainelConexao(QWidget):
+    conectar_usb = Signal()
+    conectar_wifi = Signal(object)  # DispositivoWifi
+    desconectar = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        raiz = QVBoxLayout(self)
+        raiz.setContentsMargins(0, 0, 0, 0)
+        raiz.setSpacing(tema.ESPACO_M + tema.ESPACO_P)
+
+        card, lay = criar_card("Conexão")
+        self.btn_usb = QPushButton("Conectar via USB")
+        self.btn_usb.setProperty("principal", True)  # único CTA principal da tela
+        self.btn_usb.clicked.connect(self.conectar_usb)
+        self.btn_desconectar = QPushButton("Desconectar")
+        self.btn_desconectar.setEnabled(False)
+        self.btn_desconectar.clicked.connect(self.desconectar)
+        linha = QHBoxLayout()
+        linha.addWidget(self.btn_usb, 1)
+        linha.addWidget(self.btn_desconectar)
+        lay.addLayout(linha)
+        self.lbl_usb = rotulo_secundario("Procurando dispositivos USB…")
+        self.lbl_estado = rotulo_secundario("Desconectado")
+        lay.addWidget(self.lbl_usb)
+        lay.addWidget(self.lbl_estado)
+        raiz.addWidget(card)
+
+        card_w, lay_w = criar_card("Wi-Fi")
+        self.lista_wifi = QListWidget()
+        self.lista_wifi.setMaximumHeight(96)
+        self.lista_wifi.setToolTip("Dê dois cliques em um celular para conectar")
+        self.lista_wifi.itemActivated.connect(self._ativou_item)
+        self.lbl_wifi_vazio = rotulo_secundario("Nenhum celular encontrado na rede (mDNS).")
+        lay_w.addWidget(self.lista_wifi)
+        lay_w.addWidget(self.lbl_wifi_vazio)
+        linha_ip = QHBoxLayout()
+        self.campo_ip = QLineEdit()
+        self.campo_ip.setPlaceholderText("IP manual, ex.: 192.168.0.10")
+        self.campo_ip.returnPressed.connect(self._conectar_ip)
+        self.btn_ip = QPushButton("Conectar")
+        self.btn_ip.clicked.connect(self._conectar_ip)
+        linha_ip.addWidget(self.campo_ip, 1)
+        linha_ip.addWidget(self.btn_ip)
+        lay_w.addLayout(linha_ip)
+        self.lbl_ip_erro = rotulo_secundario("")
+        self.lbl_ip_erro.hide()
+        lay_w.addWidget(self.lbl_ip_erro)
+        raiz.addWidget(card_w)
+
+    # --- estado vindo dos serviços
+    def atualizar_adb(self, estado: EstadoAdb) -> None:
+        self.lbl_usb.setText(estado.mensagem or ("Dispositivo USB pronto" if estado.encaminhado else ""))
+        self.btn_usb.setToolTip(estado.mensagem)
+
+    def adicionar_wifi(self, d: DispositivoWifi) -> None:
+        for i in range(self.lista_wifi.count()):
+            it = self.lista_wifi.item(i)
+            if it.data(Qt.ItemDataRole.UserRole).nome == d.nome:
+                it.setText(d.rotulo)
+                it.setData(Qt.ItemDataRole.UserRole, d)
+                return
+        item = QListWidgetItem(d.rotulo)
+        item.setData(Qt.ItemDataRole.UserRole, d)
+        self.lista_wifi.addItem(item)
+        self.lbl_wifi_vazio.hide()
+
+    def remover_wifi(self, nome_servico: str) -> None:
+        base = nome_servico.split(".")[0]
+        for i in reversed(range(self.lista_wifi.count())):
+            if self.lista_wifi.item(i).data(Qt.ItemDataRole.UserRole).nome == base:
+                self.lista_wifi.takeItem(i)
+        self.lbl_wifi_vazio.setVisible(self.lista_wifi.count() == 0)
+
+    def definir_conexao(self, estado: str, detalhe: str = "") -> None:
+        textos = {
+            DESCONECTADO: "Desconectado",
+            CONECTANDO: "Conectando…",
+            CONECTADO: "Conectado",
+            RECONECTANDO: "Reconectando…",
+        }
+        texto = textos.get(estado, estado)
+        if detalhe and estado != CONECTADO:
+            texto += f" ({detalhe})"
+        self.lbl_estado.setText(texto)
+        self.btn_desconectar.setEnabled(estado != DESCONECTADO)
+
+    # --- ações
+    def _ativou_item(self, item: QListWidgetItem) -> None:
+        self.conectar_wifi.emit(item.data(Qt.ItemDataRole.UserRole))
+
+    def _conectar_ip(self) -> None:
+        try:
+            d = interpretar_endereco_manual(self.campo_ip.text())
+        except EnderecoInvalido as e:
+            self.lbl_ip_erro.setText(str(e))
+            self.lbl_ip_erro.show()
+            return
+        self.lbl_ip_erro.hide()
+        self.conectar_wifi.emit(d)
+
+
+# --------------------------------------------------------------- controles
+class PainelControles(QWidget):
+    """Controles da câmera. Emite comandos em ``comando`` e reflete ``estado_sync``."""
+
+    comando = Signal(dict)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._estado: dict = {}
+        self._ids_cameras: list[str] = []
+        raiz = QVBoxLayout(self)
+        raiz.setContentsMargins(0, 0, 0, 0)
+        raiz.setSpacing(tema.ESPACO_M + tema.ESPACO_P)
+        for card in (
+            self._card_cameras(),
+            self._card_flash(),
+            self._card_ring_light(),
+            self._card_video(),
+            self._card_imagem(),
+            self._card_foco(),
+        ):
+            raiz.addWidget(card)
+        raiz.addStretch(1)
+        self.setEnabled(False)
+
+    # ------------------------------------------------------------- cards
+    def _card_cameras(self) -> QFrame:
+        card, lay = criar_card("Câmeras")
+        self.lista_cameras = QListWidget()
+        self.lista_cameras.setMaximumHeight(140)
+        self.lista_cameras.itemClicked.connect(self._escolheu_camera)
+        lay.addWidget(self.lista_cameras)
+        self.btn_inverter = QPushButton("Inverter câmera (C)")
+        self.btn_inverter.clicked.connect(self.inverter_camera)
+        lay.addWidget(self.btn_inverter)
+        return card
+
+    def _card_flash(self) -> QFrame:
+        card, lay = criar_card("Flash")
+        self.btn_flash = botao_alternar(
+            "Flash", lambda on: self.comando.emit(proto.cmd_config_flash(ligado=on)), "Liga/desliga o flash (torch)"
+        )
+        self.slider_flash = SliderRotulado(1, 5)
+        self.slider_flash.mostrar_maximo(True)
+        self.slider_flash.valor_confirmado.connect(lambda n: self.comando.emit(proto.cmd_config_flash(nivel=n)))
+        self.lbl_flash = rotulo_secundario("")
+        lay.addWidget(self.btn_flash)
+        lay.addWidget(self.slider_flash)
+        lay.addWidget(self.lbl_flash)
+        return card
+
+    def _card_ring_light(self) -> QFrame:
+        card, lay = criar_card("Ring Light (frontal)")
+        self.btn_ring = botao_alternar(
+            "Ring Light",
+            lambda on: self.comando.emit(proto.cmd_config_ring_light(ligado=on)),
+            "Ligar desativa o Dim Screen automaticamente",
+        )
+        lay.addWidget(self.btn_ring)
+        lay.addWidget(rotulo_secundario("Brilho"))
+        self.slider_ring_brilho = SliderRotulado(10, 100, "%")
+        self.slider_ring_brilho.valor_confirmado.connect(
+            lambda n: self.comando.emit(proto.cmd_config_ring_light(brilho=n))
+        )
+        lay.addWidget(self.slider_ring_brilho)
+        lay.addWidget(rotulo_secundario("Espessura"))
+        self.slider_ring_espessura = SliderRotulado(1, 100, "%")
+        self.slider_ring_espessura.valor_confirmado.connect(
+            lambda n: self.comando.emit(proto.cmd_config_ring_light(espessura=n))
+        )
+        lay.addWidget(self.slider_ring_espessura)
+        linha = QHBoxLayout()
+        self.botoes_temperatura: dict[str, QPushButton] = {}
+        for chave, texto in _ROTULOS_TEMPERATURA.items():
+            b = botao_alternar(
+                texto, lambda _on, c=chave: self.comando.emit(proto.cmd_config_ring_light(temperatura=c))
+            )
+            self.botoes_temperatura[chave] = b
+            linha.addWidget(b)
+        lay.addLayout(linha)
+        self.lbl_kelvin = rotulo_numero("—")
+        lay.addWidget(self.lbl_kelvin)
+        return card
+
+    def _card_video(self) -> QFrame:
+        card, lay = criar_card("Vídeo")
+        self.combo_resolucao = _combo()
+        self.combo_fps = _combo()
+        self.combo_bitrate = _combo([(f"{b // 1000} Mbps", b) for b in _BITRATES_KBPS])
+        self.combo_orientacao = _combo([(t, k) for k, t in _ROTULOS_ORIENTACAO.items()])
+        self.combo_enquadramento = _combo([(t, k) for k, t in _ROTULOS_ENQUADRAMENTO.items()])
+        for combo in (self.combo_resolucao, self.combo_fps, self.combo_bitrate):
+            combo.setFont(tema.fonte_tabular(10))
+        linhas = (
+            ("Resolução", self.combo_resolucao),
+            ("FPS", self.combo_fps),
+            ("Bitrate", self.combo_bitrate),
+            ("Orientação", self.combo_orientacao),
+            ("Enquadramento", self.combo_enquadramento),
+        )
+        for texto, combo in linhas:
+            linha = QHBoxLayout()
+            linha.addWidget(rotulo_secundario(texto), 1)
+            linha.addWidget(combo, 2)
+            lay.addLayout(linha)
+        self.combo_resolucao.activated.connect(self._escolheu_resolucao)
+        self.combo_fps.activated.connect(
+            lambda i: self.comando.emit(proto.cmd_config_video(fps=self.combo_fps.itemData(i)))
+        )
+        self.combo_bitrate.activated.connect(
+            lambda i: self.comando.emit(proto.cmd_config_video(bitrate_kbps=self.combo_bitrate.itemData(i)))
+        )
+        self.combo_orientacao.activated.connect(
+            lambda i: self.comando.emit(proto.cmd_config_orientacao(modo=self.combo_orientacao.itemData(i)))
+        )
+        self.combo_enquadramento.activated.connect(
+            lambda i: self.comando.emit(proto.cmd_config_orientacao(enquadramento=self.combo_enquadramento.itemData(i)))
+        )
+        return card
+
+    def _card_imagem(self) -> QFrame:
+        card, lay = criar_card("Imagem e tela")
+        linha = QHBoxLayout()
+        self.btn_espelho_h = botao_alternar(
+            "Espelhar (M)", lambda _on: self.alternar_espelho("horizontal"), "Espelho horizontal"
+        )
+        self.btn_espelho_v = botao_alternar(
+            "Inverter vert.", lambda _on: self.alternar_espelho("vertical"), "Espelho vertical"
+        )
+        linha.addWidget(self.btn_espelho_h)
+        linha.addWidget(self.btn_espelho_v)
+        lay.addLayout(linha)
+        self.btn_grid = QPushButton("Grid (G): Desligado")
+        self.btn_grid.setToolTip("Cicla Desligado, 3x3 e Mira + Terços (apenas visual)")
+        self.btn_grid.clicked.connect(self.alternar_grid)
+        lay.addWidget(self.btn_grid)
+        linha_dim = QHBoxLayout()
+        self.btn_dim = botao_alternar("Dim Screen (D)", lambda on: self.definir_dim(on), "Apaga a tela do celular")
+        self.combo_dim = _combo([(t, k) for k, t in _TIMERS_DIM.items()])
+        self.combo_dim.activated.connect(
+            lambda i: self.comando.emit(proto.cmd_config_dim(timer_s=self.combo_dim.itemData(i)))
+        )
+        linha_dim.addWidget(self.btn_dim, 1)
+        linha_dim.addWidget(self.combo_dim)
+        lay.addLayout(linha_dim)
+        return card
+
+    def _card_foco(self) -> QFrame:
+        card, lay = criar_card("Foco")
+        lay.addWidget(rotulo_secundario("Clique no vídeo para focar; botão direito volta ao AF contínuo."))
+        linha = QHBoxLayout()
+        self.btn_af = QPushButton("AF Contínuo")
+        self.btn_af.setCheckable(True)
+        self.btn_af.clicked.connect(self._pediu_af)
+        self.btn_travar = QPushButton("Travar foco")
+        self.btn_travar.setCheckable(True)
+        self.btn_travar.clicked.connect(self._pediu_travar)
+        linha.addWidget(self.btn_af)
+        linha.addWidget(self.btn_travar)
+        lay.addLayout(linha)
+        self.lbl_foco = rotulo_secundario("")
+        lay.addWidget(self.lbl_foco)
+        return card
+
+    # ------------------------------------------------------------ ações
+    def inverter_camera(self) -> None:
+        self.comando.emit(proto.cmd_inverter_camera())
+
+    def alternar_espelho(self, eixo: str = "horizontal") -> None:
+        self.comando.emit(proto.cmd_alternar_espelho(eixo))
+
+    def alternar_grid(self) -> None:
+        self.comando.emit(proto.cmd_alternar_grid())
+
+    def alternar_dim(self) -> None:
+        self.definir_dim(not (self._estado.get("dim") or {}).get("ligado", False))
+
+    def definir_dim(self, ligado: bool) -> None:
+        self.comando.emit(proto.cmd_config_dim(ligado=ligado))
+
+    def voltar_af_continuo(self) -> None:
+        self.comando.emit(proto.cmd_foco_auto())
+
+    def _pediu_af(self, _marcado: bool) -> None:
+        self._refletir_foco()  # volta ao estado real; o celular confirma
+        self.voltar_af_continuo()
+
+    def _pediu_travar(self, marcado: bool) -> None:
+        self._refletir_foco()
+        self.comando.emit(proto.cmd_foco_travar(marcado))
+
+    def _escolheu_camera(self, item: QListWidgetItem) -> None:
+        cam_id = item.data(Qt.ItemDataRole.UserRole)
+        self._marcar_camera_ativa()  # mantém a seleção real até o celular confirmar
+        if cam_id and cam_id != self._estado.get("camera_ativa"):
+            self.comando.emit(proto.cmd_trocar_camera(cam_id))
+
+    def _escolheu_resolucao(self, indice: int) -> None:
+        dado = self.combo_resolucao.itemData(indice)
+        if dado:
+            largura, altura = (int(v) for v in str(dado).split("x"))
+            self.comando.emit(proto.cmd_config_video(largura=largura, altura=altura))
+
+    # ------------------------------------------------------ estado_sync
+    def aplicar_estado(self, estado: dict) -> None:
+        """Reflete um ``estado_sync`` completo em todos os controles."""
+        self._estado = estado
+        self.setEnabled(True)
+        cameras = estado.get("cameras") or []
+        self._atualizar_cameras(cameras)
+        ativa = next((c for c in cameras if c.get("id") == estado.get("camera_ativa")), {})
+
+        flash = estado.get("flash") or {}
+        maximo = int(flash.get("maximo", 0))
+        tem_flash = maximo > 0 and bool(ativa.get("tem_flash", True))
+        self.btn_flash.setEnabled(tem_flash)
+        self.btn_flash.setChecked(bool(flash.get("ligado", False)))
+        self.slider_flash.setEnabled(tem_flash and maximo > 1)
+        self.slider_flash.definir_faixa(1, max(1, maximo))
+        self.slider_flash.definir_valor(int(flash.get("nivel", 1)))
+        self.lbl_flash.setText(
+            "" if tem_flash else "A câmera ativa não tem flash."
+        )
+
+        ring = estado.get("ring_light") or {}
+        self.btn_ring.setChecked(bool(ring.get("ligado", False)))
+        self.slider_ring_brilho.definir_valor(int(ring.get("brilho", 80)))
+        self.slider_ring_espessura.definir_valor(int(ring.get("espessura", 40)))
+        for chave, b in self.botoes_temperatura.items():
+            b.setChecked(chave == ring.get("temperatura"))
+        kelvin = ring.get("kelvin")
+        self.lbl_kelvin.setText(f"{kelvin} K" if kelvin else "—")
+
+        self._atualizar_video(estado, ativa)
+        orient = estado.get("orientacao") or {}
+        _selecionar(self.combo_orientacao, orient.get("modo", "automatico"), orient.get("modo"))
+        _selecionar(self.combo_enquadramento, orient.get("enquadramento", "fit"), orient.get("enquadramento"))
+
+        espelho = estado.get("espelho") or {}
+        self.btn_espelho_h.setChecked(bool(espelho.get("horizontal", False)))
+        self.btn_espelho_v.setChecked(bool(espelho.get("vertical", False)))
+        grid = estado.get("grid", "desligado")
+        self.btn_grid.setText(f"Grid (G): {_ROTULOS_GRID.get(grid, grid)}")
+        dim = estado.get("dim") or {}
+        self.btn_dim.setChecked(bool(dim.get("ligado", False)))
+        _selecionar(self.combo_dim, int(dim.get("timer_s", 0)), f"{dim.get('timer_s', 0)} s")
+        self._refletir_foco()
+
+    def _atualizar_cameras(self, cameras: list[dict]) -> None:
+        ids = [c.get("id", "") for c in cameras]
+        if ids != self._ids_cameras:
+            self._ids_cameras = ids
+            self.lista_cameras.clear()
+            for c in cameras:
+                item = QListWidgetItem(c.get("rotulo") or c.get("id", ""))
+                item.setData(Qt.ItemDataRole.UserRole, c.get("id"))
+                self.lista_cameras.addItem(item)
+            self.lista_cameras.setMaximumHeight(min(220, 26 * max(1, len(cameras)) + 12))
+        self._marcar_camera_ativa()
+
+    def _marcar_camera_ativa(self) -> None:
+        for i in range(self.lista_cameras.count()):
+            it = self.lista_cameras.item(i)
+            if it.data(Qt.ItemDataRole.UserRole) == self._estado.get("camera_ativa"):
+                self.lista_cameras.setCurrentItem(it)
+                return
+
+    def _atualizar_video(self, estado: dict, ativa: dict) -> None:
+        video = estado.get("video") or {}
+        self.combo_resolucao.clear()
+        for r in ativa.get("resolucoes") or []:
+            chave = f"{r['largura']}x{r['altura']}"
+            self.combo_resolucao.addItem(chave, chave)
+        if video.get("largura") is not None and video.get("altura") is not None:
+            chave = f"{video['largura']}x{video['altura']}"
+            _selecionar(self.combo_resolucao, chave)
+        self.combo_fps.clear()
+        for f in ativa.get("fps") or []:
+            self.combo_fps.addItem(f"{f} fps", f)
+        if video.get("fps") is not None:
+            _selecionar(self.combo_fps, video["fps"], f"{video['fps']} fps")
+        if video.get("bitrate_kbps") is not None:
+            kbps = video["bitrate_kbps"]
+            _selecionar(self.combo_bitrate, kbps, f"{kbps / 1000:g} Mbps")
+
+    def _refletir_foco(self) -> None:
+        modo = (self._estado.get("foco") or {}).get("modo", "continuo")
+        self.btn_af.setChecked(modo == "continuo")
+        self.btn_travar.setChecked(modo == "travado")
+        self.lbl_foco.setText({"continuo": "AF contínuo", "travado": "Foco travado", "ponto": "Foco em ponto"}.get(modo, ""))
