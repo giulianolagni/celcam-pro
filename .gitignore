@@ -1,0 +1,32 @@
+# Documentos de ciclo de tarefa (nunca versionar)
+docs/TAREFA.md
+docs/RESULTADO_CLAUDE.md
+
+# Artefatos
+dist/*.apk
+*.apk
+*.aab
+
+# Android / Gradle
+local.properties
+build/
+.gradle/
+.idea/
+*.iml
+captures/
+.cxx/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.mypy_cache/
+
+# Segredos e sistema
+.env
+*.keystore
+*.jks
+.DS_Store
+Thumbs.db
