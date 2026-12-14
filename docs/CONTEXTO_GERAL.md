@@ -65,3 +65,11 @@ Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o *
 - O simulador aceita porta `0` (efêmera) para os testes E2E não conflitarem com 5544/5545.
 - O `DecodificadorH264` não alimenta mais SPS/PPS avulsos ao libavcodec (que os rejeita como pacote isolado): guarda-os e os prefixa ao próximo IDR.
 - Os payloads do simulador usam sempre start code de 4 bytes (`00 00 00 01`), como exige o protocolo.
+
+## Empacotamento e release (v1.0.0)
+- **Script único:** `scripts/build_release.ps1` (parâmetros `-PularAndroid` / `-PularDesktop`) gera em `dist/v1.0.0/`: `CelCamPro-v1.0.0-android.apk` (release assinado), `CelCamPro-v1.0.0-windows-x64.zip` (PyInstaller) e `SHA256SUMS.txt`.
+- **Desktop:** `desktop/celcam.spec` + `desktop/celcam_entrada.py` (PyInstaller, modo pasta `CelCamPro/` com `CelCamPro.exe`, `instalar_webcam_win.ps1` e `LEIA-ME.txt`).
+- **Assinatura Android:** `signingConfig` release lê `android/keystore.properties` (opcional); o keystore fica em `android/keystore/celcam-release.jks`. Ambos são **locais e fora do Git** (`.gitignore`): fazer backup seguro, pois sem eles não é possível atualizar o APK por cima de versões já instaladas. O APK release tem assinatura diferente do debug (instalar por cima de um debug exige desinstalar).
+- **`dist/` é ignorado pelo Git:** nunca commitar APK, ZIP, keystore ou `keystore.properties`.
+- **Publicação:** os binários vão para o repositório separado `giulianolagni/celcam-pro-releases` (README em português + GitHub Release `v1.0.0` com os 3 assets), criada com `gh release create`.
+- **Atalhos reais do Desktop:** `C` inverter câmera, `M` espelho horizontal, `G` grade, `D` Dim Screen; clique esquerdo foca, clique direito volta ao AF contínuo.

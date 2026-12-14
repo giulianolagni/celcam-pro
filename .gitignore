@@ -28,5 +28,12 @@ __pycache__/
 .env
 *.keystore
 *.jks
+
+# Distribuição e assinatura de release
+dist/
+android/keystore/
+android/keystore.properties
+desktop/build/
+desktop/dist/
 .DS_Store
 Thumbs.db
