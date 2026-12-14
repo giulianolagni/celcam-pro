@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- APKs de atualização baixados em cacheDir/atualizacoes/. -->
+    <cache-path
+        name="atualizacoes"
+        path="atualizacoes/" />
+</paths>

@@ -55,6 +55,8 @@ android {
     buildFeatures {
         // UI em Android Views + View Binding (sem Jetpack Compose).
         viewBinding = true
+        // BuildConfig.VERSION_NAME: versão atual exibida e comparada pela atualização automática.
+        buildConfig = true
     }
 
     testOptions {

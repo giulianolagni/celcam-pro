@@ -4,6 +4,9 @@ import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.celcampro.BuildConfig
+import com.celcampro.atualizacao.EstadoAtualizacao
+import com.celcampro.atualizacao.GerenciadorAtualizacao
 import com.celcampro.dominio.CalculadoraRotacao
 import com.celcampro.dominio.ComandoWebcam
 import com.celcampro.dominio.EstadoWebcam
@@ -33,6 +36,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -84,11 +88,44 @@ class PrincipalViewModel(aplicacao: Application) : AndroidViewModel(aplicacao) {
     /** Enquanto o sheet de controles está aberto o Dim Screen automático fica em espera. */
     val controlesAbertos = MutableStateFlow(false)
 
+    // ---- atualização automática (GitHub Releases) ----
+    private val gerenciadorAtualizacao = GerenciadorAtualizacao(aplicacao)
+
+    /** Versão instalada (`BuildConfig.VERSION_NAME`), exibida nos controles. */
+    val versaoAtual: String = BuildConfig.VERSION_NAME
+    val estadoAtualizacao: StateFlow<EstadoAtualizacao> = gerenciadorAtualizacao.estado
+
+    private val _pedidosInstalacao = MutableSharedFlow<File>(extraBufferCapacity = 1)
+
+    /** APK validado a ser entregue ao instalador do sistema (a Activity abre o instalador). */
+    val pedidosInstalacao: SharedFlow<File> = _pedidosInstalacao.asSharedFlow()
+
     init {
         viewModelScope.launch { acompanharRotacao() }
         viewModelScope.launch { acompanharDimAutomatico() }
         viewModelScope.launch { acompanharFocoDoPc() }
         viewModelScope.launch { atualizarEnderecoPeriodicamente() }
+        viewModelScope.launch {
+            // Depois que a câmera já subiu: rede em IO, sem competir com a abertura da sessão.
+            delay(ESPERA_VERIFICACAO_AUTOMATICA_MS)
+            verificarAtualizacao(manual = false)
+        }
+    }
+
+    // ================================================================ atualização
+
+    /** Ação "Verificar atualizações" dos controles. */
+    fun verificarAtualizacoes() {
+        viewModelScope.launch { verificarAtualizacao(manual = true) }
+    }
+
+    /** Reabre o instalador com o APK já baixado e validado (se houver). */
+    fun instalarAtualizacao() {
+        (estadoAtualizacao.value as? EstadoAtualizacao.Pronta)?.let { _pedidosInstalacao.tryEmit(it.arquivo) }
+    }
+
+    private suspend fun verificarAtualizacao(manual: Boolean) {
+        gerenciadorAtualizacao.verificarEBaixar(manual)?.let { _pedidosInstalacao.tryEmit(it) }
     }
 
     // ================================================================ serviço e comandos
@@ -180,6 +217,7 @@ class PrincipalViewModel(aplicacao: Application) : AndroidViewModel(aplicacao) {
 
     private companion object {
         const val INTERVALO_IP_MS = 10_000L
+        const val ESPERA_VERIFICACAO_AUTOMATICA_MS = 3_000L
 
         /** Primeiro IPv4 de rede local (prefere Wi-Fi/Ethernet/ponto de acesso). */
         fun lerEnderecoIpv4(): String? = try {

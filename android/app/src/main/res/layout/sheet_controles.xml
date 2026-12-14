@@ -414,6 +414,50 @@
 
         </LinearLayout>
 
+        <View
+            style="@style/Widget.CelCamPro.Divisor"
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/borda_fina"
+            android:layout_marginTop="@dimen/espaco_16"
+            android:layout_marginBottom="@dimen/espaco_16" />
+
+        <!-- Atualizações -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textAppearance="@style/TextAppearance.CelCamPro.Secao"
+                android:text="@string/secao_atualizacoes" />
+
+            <TextView
+                android:id="@+id/textoVersaoAtual"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/espaco_8"
+                android:textAppearance="@style/TextAppearance.CelCamPro.ValorNumerico" />
+
+            <TextView
+                android:id="@+id/textoStatusAtualizacao"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/espaco_4"
+                android:textAppearance="@style/TextAppearance.CelCamPro.MetricaSecundaria"
+                android:visibility="gone" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/botaoVerificarAtualizacoes"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/espaco_8"
+                android:minHeight="@dimen/altura_alvo_toque"
+                android:text="@string/atualizacao_verificar" />
+        </LinearLayout>
+
         <com.google.android.material.button.MaterialButton
             android:id="@+id/botaoEncerrar"
             style="@style/Widget.Material3.Button.OutlinedButton"
