@@ -31,12 +31,14 @@ import com.celcampro.dominio.ComandoWebcam
 import com.celcampro.dominio.ErroComando
 import com.celcampro.dominio.EstadoDispositivo
 import com.celcampro.dominio.EstadoWebcam
+import com.celcampro.dominio.LeituraBateria
 import com.celcampro.dominio.MaquinaEstadoWebcam
 import com.celcampro.dominio.ModoFoco
 import com.celcampro.dominio.ParametrosVideo
 import com.celcampro.dominio.PerfilCamera
 import com.celcampro.dominio.PontoFoco
 import com.celcampro.dominio.Resolucao
+import com.celcampro.dominio.TelemetriaBateria
 import com.celcampro.dominio.TipoConexao
 import com.celcampro.rede.AnunciadorMdns
 import com.celcampro.rede.ServidorStream
@@ -44,6 +46,7 @@ import com.celcampro.rede.TipoFrame
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -98,6 +101,7 @@ class WebcamService : Service() {
     private var servidor: ServidorStream? = null
     private var anunciador: AnunciadorMdns? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var telemetria: Job? = null
 
     /** Serializa tudo que mexe nas superfícies/encoder (início, reconfiguração, preview). */
     private val mutexCaptura = Mutex()
@@ -139,7 +143,11 @@ class WebcamService : Service() {
             PackageManager.PERMISSION_GRANTED
         // startForeground precisa vir logo após startForegroundService, mesmo se formos desistir.
         iniciarPrimeiroPlano(textoStatus(), comCamera = permissaoCamera)
-        if (iniciado) return
+        if (iniciado) {
+            // A permissão de rede local pode ter sido concedida depois: tenta o mDNS de novo.
+            anunciador?.let { a -> escopo.launch { a.iniciar() } }
+            return
+        }
         if (!permissaoCamera) {
             _estadoServico.value = EstadoServico.Falha(getString(R.string.notificacao_sem_permissao_camera))
             encerrar()
@@ -177,51 +185,99 @@ class WebcamService : Service() {
 
     // ================================================================ montagem
 
+    /**
+     * Ordem pensada para que nada opcional derrube o essencial:
+     * 1. telemetria (bateria/temperatura reais no `estado_sync` desde o primeiro instante);
+     * 2. servidor TCP (se as portas falharem, o preview local continua e o erro aparece na UI);
+     * 3. encoder + câmera (preview no celular e SPS/PPS + IDR para o PC);
+     * 4. anúncio mDNS por último e opcional (no Android 17 pode ser recusado por falta da
+     *    permissão de rede local; antes isso abortava a montagem e a câmera nunca abria).
+     */
     private suspend fun montar() {
+        iniciarTelemetria()
         try {
             val gerenciador = getSystemService(CameraManager::class.java)
             maquina.definirCameras(EnumeradorCameras(gerenciador).enumerar())
             if (maquina.atual.perfilAtivo == null) {
-                falhar(getString(R.string.notificacao_sem_camera))
+                abortar(getString(R.string.notificacao_sem_camera))
                 return
             }
 
             val novoServidor = ServidorStream(maquina, aoPrecisarQuadroChave = { codificador?.solicitarQuadroChave() })
-            try {
+            val servidorAtivo = try {
                 novoServidor.iniciar()
+                true
             } catch (e: IOException) {
                 Log.e(TAG, "Portas 5544/5545 indisponíveis", e)
-                falhar(getString(R.string.notificacao_porta_ocupada))
-                return
+                false
             }
-            servidor = novoServidor
-            anunciador = AnunciadorMdns(this).also { it.iniciar() }
+            if (servidorAtivo) {
+                servidor = novoServidor
+                escopo.launch { acompanharConexao(novoServidor) }
+            }
 
             val novoMotor = MotorCamera2(this)
             novoMotor.aoResultadoFoco = { resultado ->
-                ultimoPontoFoco?.let { novoServidor.enviarEventoFoco(it.x, it.y, it.origem, resultado) }
+                ultimoPontoFoco?.let { servidor?.enviarEventoFoco(it.x, it.y, it.origem, resultado) }
             }
             motor = novoMotor
 
-            escopo.launch { acompanharConexao(novoServidor) }
-            escopo.launch { monitorarDispositivo() }
-
             mutexCaptura.withLock { iniciarCaptura(novoMotor) }
-            _estadoServico.value = EstadoServico.Ativo
-            atualizarNotificacao()
+            if (servidorAtivo) {
+                _estadoServico.value = EstadoServico.Ativo
+                atualizarNotificacao()
+                anunciador = AnunciadorMdns(this).also { it.iniciar() }
+            } else {
+                // Sem portas não há PC, mas o preview e os controles locais seguem funcionando.
+                falhar(getString(R.string.notificacao_porta_ocupada))
+            }
 
             reagirAoEstado(novoMotor)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Falha ao iniciar a webcam", e)
-            falhar(e.message ?: e.javaClass.simpleName)
+            abortar(e.message ?: e.javaClass.simpleName)
         }
     }
 
     private fun falhar(mensagem: String) {
         _estadoServico.value = EstadoServico.Falha(mensagem)
         notificar(criarNotificacao(mensagem))
+    }
+
+    /**
+     * Falha fatal na montagem: solta câmera/encoder/portas e deixa de ser serviço iniciado. A UI
+     * vinculada mostra a falha; ao voltar ao app (novo `onStart`) uma instância nova tenta de novo,
+     * em vez de ficar presa a um serviço "iniciado" sem câmera.
+     */
+    private suspend fun abortar(mensagem: String) {
+        falhar(mensagem)
+        liberarRecursos()
+        liberarWakeLock()
+        iniciado = false
+        encerrar()
+    }
+
+    /** Solta tudo que a montagem pode ter alocado. Idempotente. */
+    private suspend fun liberarRecursos() {
+        anunciador?.parar()
+        anunciador = null
+        servidor?.parar()
+        servidor = null
+        val m = motor
+        motor = null
+        try {
+            m?.liberar()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Falha ao liberar a câmera", e)
+        }
+        codificador?.parar()
+        codificador = null
+        superficieEncoder = null
+        videoAplicado = null
     }
 
     /** Sobe o encoder e abre a câmera ativa. Chamar com [mutexCaptura] retido. */
@@ -393,10 +449,24 @@ class WebcamService : Service() {
 
     // ================================================================ telemetria
 
+    /** Liga o laço de telemetria uma única vez por instância do serviço. */
+    private fun iniciarTelemetria() {
+        if (telemetria?.isActive == true) return
+        telemetria = escopo.launch { monitorarDispositivo() }
+    }
+
     private suspend fun monitorarDispositivo() {
         while (escopo.isActive) {
-            lerBateria()?.let { (pct, carregando, temperatura) ->
-                atualizarDispositivo { it.copy(bateriaPct = pct, carregando = carregando, temperaturaC = temperatura) }
+            try {
+                lerBateria()?.let { l ->
+                    atualizarDispositivo {
+                        it.copy(bateriaPct = l.pct, carregando = l.carregando, temperaturaC = l.temperaturaC)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Falha ao ler a bateria", e)
             }
             delay(INTERVALO_TELEMETRIA_MS)
         }
@@ -413,18 +483,25 @@ class WebcamService : Service() {
         }
     }
 
-    private fun lerBateria(): Triple<Int, Boolean, Double>? {
-        val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null
-        val nivel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-        val escala = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
-        if (nivel < 0 || escala <= 0) return null
+    /** `ACTION_BATTERY_CHANGED` é sticky: o `registerReceiver(null, ...)` devolve a última leitura. */
+    private fun lerBateria(): LeituraBateria? {
+        val intent = ContextCompat.registerReceiver(
+            this,
+            null,
+            IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        ) ?: return null
         val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
         val naTomada = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
         val carregando = naTomada || status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL
-        val decimos = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
-        val temperatura = if (decimos == Int.MIN_VALUE) maquina.atual.dispositivo.temperaturaC else decimos / 10.0
-        return Triple((nivel * 100 / escala).coerceIn(0, 100), carregando, temperatura)
+        return TelemetriaBateria.interpretar(
+            nivel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1),
+            escala = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1),
+            carregando = carregando,
+            decimosTemperatura = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, TelemetriaBateria.SEM_TEMPERATURA),
+            temperaturaAnterior = maquina.atual.dispositivo.temperaturaC,
+        )
     }
 
     // ================================================================ WakeLock

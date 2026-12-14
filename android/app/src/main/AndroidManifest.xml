@@ -14,6 +14,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Android 17 (API 37): acesso à rede local (NSD/mDNS e sockets na LAN). No Galaxy S24+ o
+         NSD recusa o registro sem ela mesmo com targetSdk 35, então a PrincipalActivity a pede em
+         tempo de execução (opcional: o USB via adb forward funciona sem ela). Ignorada antes da API 37. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <!-- Serviço em primeiro plano (camera|connectedDevice). No Android 14+, o tipo connectedDevice
          exige uma destas permissões de conectividade: CHANGE_NETWORK_STATE e

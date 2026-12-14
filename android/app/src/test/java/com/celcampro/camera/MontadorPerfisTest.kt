@@ -271,6 +271,14 @@ class MontadorPerfisTest {
     }
 
     @Test
+    fun `Galaxy S24 com torch de sessao nivel 1 so liga e desliga mesmo com nivel 5 do CameraManager`() {
+        // dumpsys media.camera no S24+ (Android 17): torchStrengthMaxLevel = 1 e
+        // info.strengthMaximumLevel = 5 (este vale só para CameraManager.turnOnTorchWithStrengthLevel,
+        // não para FLASH_STRENGTH_LEVEL no RepeatingRequest).
+        assertEquals(1, MontadorPerfis.nivelMaximoFlashEfetivo(37, temFlash = true, maximoTorchApi35 = 1, maximoInfoApi33 = 5))
+    }
+
+    @Test
     fun `fator de rotulo arredonda e formata sem zeros sobrando`() {
         assertEquals("0.6x", MontadorPerfis.formatarFator(MontadorPerfis.arredondarFator(0.571)))
         assertEquals("1x", MontadorPerfis.formatarFator(MontadorPerfis.arredondarFator(1.02)))

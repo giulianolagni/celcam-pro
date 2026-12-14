@@ -17,7 +17,11 @@ android {
     defaultConfig {
         applicationId = "com.celcampro"
         minSdk = 26
-        targetSdk = 37
+        // targetSdk 35: evita as restrições de rede local que o Android 17 (API 37) aplica a quem
+        // mira a API 37 ("Missing local network permission" no Galaxy S24+). O NSD do S24+ ainda
+        // exige ACCESS_LOCAL_NETWORK, pedida em tempo de execução pela PrincipalActivity.
+        // compileSdk 37 continua para usar FLASH_STRENGTH_LEVEL (API 35+).
+        targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
     }
