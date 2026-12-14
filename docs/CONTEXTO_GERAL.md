@@ -94,3 +94,4 @@ Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o *
 - **Placeholder sem sinal:** `video/placeholder.py` (NumPy, fonte bitmap 5x7, seguro fora da thread de GUI); `WebcamVirtual` envia a 2 FPS após 1,5 s sem frame real e para assim que chega frame real.
 - **Bandeja do sistema:** minimizar oculta a janela e mantém stream/webcam (só se `isSystemTrayAvailable()`); X e "Sair" encerram o app de vez.
 - **Testes:** Android 143 JVM; desktop 238 pytest.
+- **Release:** https://github.com/giulianolagni/celcam-pro-releases/releases/tag/v1.2.0 (3 assets: APK, ZIP Windows, SHA256SUMS.txt; README do repo de releases atualizado). APK SHA-256 `a5663984e6dcb9bd46246046f3ad293152048711d4cf48b41dcf6f65a270f315`; ZIP `b2fc256a4148f8c1a5ea6694b590c3acd363c460b7b89f11e452f129a586ba0f`.
