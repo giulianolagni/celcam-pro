@@ -97,4 +97,20 @@
     <string name="dim_timer_30">30 s</string>
     <string name="dim_timer_60">60 s</string>
     <string name="encerrar_webcam">Encerrar webcam</string>
+
+    <!-- Atualização automática -->
+    <string name="secao_atualizacoes">Atualizações</string>
+    <string name="atualizacao_versao_atual">Versão atual %1$s</string>
+    <string name="atualizacao_verificar">Verificar atualizações</string>
+    <string name="atualizacao_instalar">Instalar</string>
+    <string name="atualizacao_instalar_agora">Instalar atualização</string>
+    <string name="atualizacao_verificando">Verificando…</string>
+    <string name="atualizacao_em_dia">Você já usa a versão mais recente.</string>
+    <string name="atualizacao_baixando">Baixando versão %1$s · %2$d%%</string>
+    <string name="atualizacao_pronta">Versão %1$s pronta para instalar</string>
+    <string name="atualizacao_falha_rede">Não foi possível consultar as atualizações. Verifique a conexão.</string>
+    <string name="atualizacao_falha_integridade">Download recusado: a verificação SHA-256 falhou.</string>
+    <string name="atualizacao_falha_indisponivel">Nenhuma versão disponível no momento.</string>
+    <string name="atualizacao_permitir_fontes">Permita instalar apps desta fonte para concluir a atualização.</string>
+    <string name="atualizacao_sem_instalador">Não foi possível abrir o instalador do sistema.</string>
 </resources>

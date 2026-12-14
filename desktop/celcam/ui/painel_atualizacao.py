@@ -1,0 +1,70 @@
+"""Card "Atualizações": versão atual, botão "Verificar atualizações", progresso e link da release."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Signal
+from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QWidget, QVBoxLayout
+
+from ..atualizacao import atualizador as upd
+from . import tema
+from .painel_controles import criar_card, rotulo_numero, rotulo_secundario
+
+
+class PainelAtualizacao(QWidget):
+    verificar = Signal()
+
+    def __init__(self, versao_atual: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        raiz = QVBoxLayout(self)
+        raiz.setContentsMargins(0, 0, 0, 0)
+        card, lay = criar_card("Atualizações")
+        linha = QHBoxLayout()
+        self.lbl_versao = rotulo_numero(f"Versão {versao_atual}")
+        self.btn_verificar = QPushButton("Verificar atualizações")
+        self.btn_verificar.clicked.connect(self.verificar)
+        linha.addWidget(self.lbl_versao, 1)
+        linha.addWidget(self.btn_verificar)
+        lay.addLayout(linha)
+        self.barra = QProgressBar()
+        self.barra.setRange(0, 100)
+        self.barra.setTextVisible(False)
+        self.barra.setFixedHeight(tema.ESPACO_M)
+        self.barra.hide()
+        lay.addWidget(self.barra)
+        self.lbl_status = rotulo_secundario("")
+        self.lbl_status.hide()
+        self.lbl_status.setOpenExternalLinks(True)
+        paleta = self.lbl_status.palette()
+        paleta.setColor(QPalette.ColorRole.Link, QColor(tema.ACENTO))
+        self.lbl_status.setPalette(paleta)
+        lay.addWidget(self.lbl_status)
+        raiz.addWidget(card)
+
+    def _mensagem(self, texto: str) -> None:
+        self.lbl_status.setText(texto)
+        self.lbl_status.setVisible(bool(texto))
+
+    def aplicar_evento(self, ev: upd.EventoAtualizacao) -> None:
+        """Reflete um ``EventoAtualizacao`` na UI (thread da UI)."""
+        ocupado = ev.estado in (upd.VERIFICANDO, upd.DISPONIVEL, upd.BAIXANDO, upd.VALIDANDO, upd.REINICIANDO)
+        self.btn_verificar.setEnabled(not ocupado)
+        self.barra.setVisible(ev.estado in (upd.BAIXANDO, upd.VALIDANDO))
+        if ev.estado == upd.VERIFICANDO:
+            self._mensagem("Verificando atualizações…")
+        elif ev.estado == upd.ATUALIZADO:
+            self._mensagem("Você já está na versão mais recente.")
+        elif ev.estado == upd.DISPONIVEL:
+            self._mensagem(f"Versão {ev.versao} disponível. Baixando…")
+        elif ev.estado == upd.BAIXANDO:
+            self.barra.setValue(ev.progresso)
+            self._mensagem(f"Baixando a versão {ev.versao}… {ev.progresso:3d}%")
+        elif ev.estado == upd.VALIDANDO:
+            self.barra.setValue(100)
+            self._mensagem("Validando o pacote (SHA-256)…")
+        elif ev.estado == upd.REINICIANDO:
+            self._mensagem(ev.mensagem or "Reiniciando para concluir a atualização…")
+        elif ev.estado == upd.SOMENTE_AVISO:
+            self._mensagem(f'Versão {ev.versao} disponível. <a href="{ev.url}">Abrir página da release</a>')
+        elif ev.estado == upd.ERRO:
+            self._mensagem(ev.mensagem or "Não foi possível atualizar agora.")

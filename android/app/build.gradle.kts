@@ -22,8 +22,8 @@ android {
         // exige ACCESS_LOCAL_NETWORK, pedida em tempo de execução pela PrincipalActivity.
         // compileSdk 37 continua para usar FLASH_STRENGTH_LEVEL (API 35+).
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.1.0"
     }
 
     signingConfigs {
@@ -55,6 +55,8 @@ android {
     buildFeatures {
         // UI em Android Views + View Binding (sem Jetpack Compose).
         viewBinding = true
+        // BuildConfig.VERSION_NAME: versão atual exibida e comparada pela atualização automática.
+        buildConfig = true
     }
 
     testOptions {

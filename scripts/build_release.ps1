@@ -76,6 +76,56 @@ if (-not $PularDesktop) {
         & $py -m pip show pyinstaller *> $null
         if ($LASTEXITCODE -ne 0) { & $py -m pip install pyinstaller }
     }
+    # UnityCapture (MIT): DLLs 64/32 bits embutidas (cache em desktop/vendor/unitycapture; baixa se ausente)
+    $cacheUc = Join-Path $Desktop 'vendor\unitycapture'
+    $dllsUc = @('UnityCaptureFilter64.dll', 'UnityCaptureFilter32.dll')
+    $faltando = $dllsUc | Where-Object { -not (Test-Path (Join-Path $cacheUc $_)) }
+    if ($faltando -or -not (Test-Path (Join-Path $cacheUc 'LICENSE-UnityCapture.txt'))) {
+        Write-Host "`n>> Baixando UnityCapture (DLLs + licenca MIT) para o cache local" -ForegroundColor Cyan
+        $tmpUc = Join-Path ([IO.Path]::GetTempPath()) ('celcam_uc_' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $tmpUc, $cacheUc | Out-Null
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $zipUc = Join-Path $tmpUc 'unitycapture.zip'
+            Invoke-WebRequest -Uri 'https://github.com/schellingb/UnityCapture/archive/refs/heads/master.zip' -OutFile $zipUc -UseBasicParsing
+            Expand-Archive -Path $zipUc -DestinationPath $tmpUc -Force
+            foreach ($nome in $dllsUc) {
+                $achado = Get-ChildItem -Path $tmpUc -Recurse -Filter $nome | Select-Object -First 1
+                if (-not $achado) { throw "$nome nao encontrado no pacote do UnityCapture." }
+                Copy-Item $achado.FullName (Join-Path $cacheUc $nome) -Force
+            }
+            # O repositorio nao traz arquivo de licenca (so a secao "License" do README): grava o aviso MIT.
+            $licenca = @"
+UnityCaptureFilter (DirectShow) - https://github.com/schellingb/UnityCapture
+Copyright (c) 2018 Bernhard Schelling
+Copyright (c) 2016 MHD Yamen Saraiji
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute,
+sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
+OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+"@
+            Set-Content -Path (Join-Path $cacheUc 'LICENSE-UnityCapture.txt') -Value $licenca -Encoding UTF8
+        } finally {
+            Remove-Item $tmpUc -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    foreach ($nome in $dllsUc) {
+        if (-not (Test-Path (Join-Path $cacheUc $nome))) { throw "$nome ausente em $cacheUc (necessario para a webcam virtual 1-clique)." }
+    }
+
     Invoke-Passo 'PyInstaller (celcam.spec)' {
         Push-Location $Desktop
         try { & $py -m PyInstaller celcam.spec --noconfirm --clean } finally { Pop-Location }
@@ -83,6 +133,7 @@ if (-not $PularDesktop) {
 
     $pacote = Join-Path $Desktop 'dist\CelCamPro'
     if (-not (Test-Path (Join-Path $pacote 'CelCamPro.exe'))) { throw 'CelCamPro.exe nao foi gerado.' }
+    if (-not (Get-ChildItem -Path $pacote -Recurse -Filter 'UnityCaptureFilter64.dll')) { throw 'UnityCaptureFilter64.dll nao foi empacotada.' }
 
     # --- 3. ZIP ---
     $staging = Join-Path $Raiz 'desktop\build\release-staging'
@@ -105,13 +156,18 @@ COMO USAR
 4. Conecte por USB (Depuracao USB ativada e 'adb' instalado) ou pela mesma rede Wi-Fi
    (descoberta automatica mDNS ou IP manual no campo da janela principal).
 
-WEBCAM VIRTUAL (opcional)
-Para usar o video do celular em Zoom, Teams, OBS etc., instale um driver de webcam virtual:
-  - Abra o PowerShell nesta pasta e rode:  .\instalar_webcam_win.ps1
-    (sem argumentos apenas verifica o que esta instalado)
-  - .\instalar_webcam_win.ps1 -Metodo unitycapture   (requer PowerShell como administrador)
+WEBCAM VIRTUAL (1 clique)
+O driver UnityCapture (licenca MIT) ja vem embutido. Para usar o video do celular em Zoom,
+Teams, OBS etc., clique em "Ativar Webcam Virtual" no banner do aplicativo e aceite o aviso
+de administrador do Windows. A camera "Unity Video Capture" fica disponivel na hora.
+Alternativas (opcionais), pelo PowerShell nesta pasta:
+  - .\instalar_webcam_win.ps1                         (verifica o que esta instalado)
   - .\instalar_webcam_win.ps1 -Metodo obs             (instala o OBS Studio via winget)
 Sem driver, o aplicativo funciona normalmente (preview e controles), apenas sem a webcam virtual.
+
+ATUALIZACAO AUTOMATICA
+Ao abrir, o aplicativo verifica novas versoes no GitHub, baixa, confere o SHA-256 e se reinicia
+atualizado. Tambem ha o botao "Verificar atualizacoes" no painel lateral.
 
 PROBLEMAS COMUNS
   - Libere as portas TCP 5544 (video) e 5545 (controle) no Firewall do Windows.

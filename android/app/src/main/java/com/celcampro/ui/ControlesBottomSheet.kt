@@ -9,6 +9,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.celcampro.R
+import com.celcampro.atualizacao.EstadoAtualizacao
+import com.celcampro.atualizacao.MotivoFalha
 import com.celcampro.databinding.ItemCameraBinding
 import com.celcampro.databinding.ItemChipBinding
 import com.celcampro.databinding.SheetControlesBinding
@@ -56,7 +58,8 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
         configurarOuvintes()
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.estado.filterNotNull().collect { aplicarEstado(it) }
+                launch { viewModel.estado.filterNotNull().collect { aplicarEstado(it) } }
+                launch { viewModel.estadoAtualizacao.collect(::aplicarAtualizacao) }
             }
         }
     }
@@ -106,10 +109,44 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
         switchDim.setOnCheckedChangeListener { _, ligado ->
             if (!aplicandoEstado) viewModel.enviar(ComandoWebcam.ConfigDim(ligado = ligado))
         }
+        textoVersaoAtual.text = getString(R.string.atualizacao_versao_atual, viewModel.versaoAtual)
+        botaoVerificarAtualizacoes.setOnClickListener {
+            if (viewModel.estadoAtualizacao.value is EstadoAtualizacao.Pronta) {
+                viewModel.instalarAtualizacao()
+            } else {
+                viewModel.verificarAtualizacoes()
+            }
+        }
         botaoEncerrar.setOnClickListener {
             dismiss()
             viewModel.encerrarWebcam()
         }
+    }
+
+    // ================================================================ atualização
+
+    private fun aplicarAtualizacao(e: EstadoAtualizacao) = with(binding) {
+        val ocupado = e is EstadoAtualizacao.Verificando || e is EstadoAtualizacao.Baixando
+        val status = when (e) {
+            EstadoAtualizacao.Ocioso -> null
+            EstadoAtualizacao.Verificando -> getString(R.string.atualizacao_verificando)
+            EstadoAtualizacao.SemAtualizacao -> getString(R.string.atualizacao_em_dia)
+            is EstadoAtualizacao.Baixando -> getString(R.string.atualizacao_baixando, e.release.versao, e.progresso)
+            is EstadoAtualizacao.Pronta -> getString(R.string.atualizacao_pronta, e.release.versao)
+            is EstadoAtualizacao.Falha -> getString(
+                when (e.motivo) {
+                    MotivoFalha.REDE -> R.string.atualizacao_falha_rede
+                    MotivoFalha.INTEGRIDADE -> R.string.atualizacao_falha_integridade
+                    MotivoFalha.INDISPONIVEL -> R.string.atualizacao_falha_indisponivel
+                },
+            )
+        }
+        textoStatusAtualizacao.visibility = if (status == null) View.GONE else View.VISIBLE
+        textoStatusAtualizacao.text = status.orEmpty()
+        botaoVerificarAtualizacoes.isEnabled = !ocupado
+        botaoVerificarAtualizacoes.setText(
+            if (e is EstadoAtualizacao.Pronta) R.string.atualizacao_instalar_agora else R.string.atualizacao_verificar,
+        )
     }
 
     // ================================================================ estado -> widgets

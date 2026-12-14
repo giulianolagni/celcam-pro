@@ -1,6 +1,6 @@
 # CelCam Pro — Contexto Geral
 
-Versão atual: 1.0.1 (versionCode 2). Branch de trabalho: `fix/v1.0.1-s24-camera-ui-rede` (mergeada na `main`).
+Versão atual: 1.1.0 (versionCode 3). Branch de trabalho: `feat/v1.1.0-autoupdate-webcam-preview` (mergeada na `main`).
 
 ## Visão geral
 Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o **celular** (emite `estado_sync`). O PC envia comandos e reflete o estado recebido. Contrato em `protocolo/PROTOCOLO.md`.
@@ -79,3 +79,11 @@ Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o *
 - **Flash no S24+:** `torchStrengthMaxLevel = 1` em sessão (limite de hardware; o slider fica com um único nível).
 - **Android — UI:** estilo `BotaoAtalho` sem padding vertical que cortava ícones, botão Encerrar como `OutlinedButton` de largura total e alça de arrasto no `ControlesBottomSheet`.
 - **Desktop — `[WinError 10038]`:** `ClienteCelCam` (`desktop/celcam/rede/cliente.py`) só chama `recv()` enquanto o socket é o **vigente** (`_socket_vigente`), engole o erro causado pelo próprio fechamento, registra sockets com `_registrar_socket` (fecha se `desconectar()` correu junto) e não emite evento de erro espúrio ao desconectar. Testes em `desktop/tests/test_rede.py` (fechamento/reconexão concorrente).
+
+## v1.1.0 (auto-update direto, webcam virtual 1 clique, preview)
+- **Preview Android:** correção de orientação com o aparelho na horizontal (commit 21d577f); validada por testes JVM, em retrato validada no S24+.
+- **Auto-update Android (2296e77):** `atualizacao/` consulta a API de releases de `giulianolagni/celcam-pro-releases`, baixa o `.apk`, valida SHA-256 via `SHA256SUMS.txt`, mostra banner e ação manual.
+- **Auto-update Windows + UnityCapture (1de9db8):** `desktop/celcam/atualizador.py` baixa `CelCamPro-v*-windows-x64.zip`, valida SHA-256 e aplica; DLLs do UnityCapture embutidas (`_internal/unitycapture/`) para registro em 1 clique (UAC).
+- **Contrato dos assets da release:** `*.apk`, `CelCamPro-v<versao>-windows-x64.zip`, `SHA256SUMS.txt` (nomes esperados pelos atualizadores).
+- **Release:** https://github.com/giulianolagni/celcam-pro-releases/releases/tag/v1.1.0 (README do repo atualizado). Testes: 210 pytest passando; `./gradlew test` OK.
+- **Pendente manual:** registro UAC do UnityCapture e fluxo real de auto-update ponta a ponta (v1.0.1 -> v1.1.0) não testados em máquina real.

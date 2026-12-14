@@ -345,7 +345,8 @@ def test_janela_com_webcam_indisponivel_nao_da_crash(app):
     janela = JanelaPrincipal(usar_webcam=True, iniciar_servicos=False)
     janela.webcam._backends = []  # força "nenhum driver", independente da máquina
     janela._iniciar_webcam(30)
-    assert esperar_qt(app, lambda: "indisponível" in janela.lbl_banner.text())
+    # banner técnico ("indisponível") ou amigável com botão de ativar (Windows com UnityCapture embutido)
+    assert esperar_qt(app, lambda: "continuam funcionando" in janela.lbl_banner.text())
     janela.close()
 
 

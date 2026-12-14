@@ -6,6 +6,8 @@ Uso (a partir de ``desktop/``):
 Saída: ``desktop/dist/CelCamPro/CelCamPro.exe``.
 """
 
+import os
+
 from PyInstaller.utils.hooks import collect_all, collect_dynamic_libs
 
 datas, binaries, hiddenimports = [], [], []
@@ -18,6 +20,17 @@ for pacote in ("av", "pyvirtualcam", "zeroconf", "numpy"):
     hiddenimports += h
 
 binaries += collect_dynamic_libs("av")
+
+# UnityCapture (DirectShow, licença MIT): DLLs 64/32 bits embutidas para a ativação da webcam virtual
+# em 1 clique (celcam/video/ativacao_webcam.py). O cache em desktop/vendor/unitycapture é preenchido
+# pelo scripts/build_release.ps1 (baixa do GitHub se ausente).
+_UNITYCAPTURE = os.path.join(SPECPATH, "vendor", "unitycapture")
+for _nome in ("UnityCaptureFilter64.dll", "UnityCaptureFilter32.dll", "LICENSE-UnityCapture.txt"):
+    _caminho = os.path.join(_UNITYCAPTURE, _nome)
+    if os.path.isfile(_caminho):
+        datas.append((_caminho, "unitycapture"))
+    else:
+        print(f"AVISO: {_caminho} ausente; a webcam virtual 1-clique não estará embutida.")
 
 # PySide6: os hooks do PyInstaller coletam plugins/DLLs dos módulos efetivamente importados.
 hiddenimports += [

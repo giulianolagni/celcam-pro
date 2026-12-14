@@ -1,0 +1,217 @@
+"""Ativação da webcam virtual em 1 clique no Windows (UnityCapture embutido).
+
+O empacotamento inclui ``UnityCaptureFilter64.dll``/``UnityCaptureFilter32.dll`` (licença MIT) em
+``unitycapture/``. Ao clicar em "Ativar Webcam Virtual":
+
+1. as DLLs são copiadas para uma pasta estável (``%ProgramData%\\CelCamPro\\UnityCapture``): o registro
+   aponta para o caminho da DLL e atualizações do app não podem quebrá-lo (nem esbarrar em DLL em uso);
+2. ``regsvr32 /s`` roda **elevado** (UAC, ``ShellExecuteExW`` com verbo ``runas``) e o app espera concluir;
+3. a câmera virtual é reaberta na mesma sessão (com algumas tentativas), sem reiniciar nada.
+
+Regra de ouro: nada aqui levanta exceção para a UI; qualquer falha vira ``ResultadoAtivacao`` com
+mensagem amigável e o preview/controles continuam funcionando.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+log = logging.getLogger(__name__)
+
+DLL_64 = "UnityCaptureFilter64.dll"
+DLL_32 = "UnityCaptureFilter32.dll"
+PASTA_EMBUTIDA = "unitycapture"
+
+_ERRO_CANCELADO_PELO_USUARIO = 1223  # ERROR_CANCELLED (UAC recusado)
+_TEMPO_MAXIMO_REGSVR32_MS = 60_000
+
+
+@dataclass(frozen=True)
+class ResultadoAtivacao:
+    sucesso: bool
+    mensagem: str = ""
+
+
+@dataclass(frozen=True)
+class DllsUnityCapture:
+    dll64: Path
+    dll32: Path | None
+
+
+def plataforma_windows() -> bool:
+    return sys.platform.startswith("win")
+
+
+def pastas_candidatas() -> list[Path]:
+    """Onde procurar as DLLs: pacote PyInstaller, ao lado do executável e cache de desenvolvimento."""
+    pastas: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        pastas.append(Path(meipass) / PASTA_EMBUTIDA)
+    exe_dir = Path(os.path.dirname(sys.executable))
+    pastas += [exe_dir / "_internal" / PASTA_EMBUTIDA, exe_dir / PASTA_EMBUTIDA]
+    # desktop/vendor/unitycapture (cache do scripts/build_release.ps1; modo dev)
+    pastas.append(Path(__file__).resolve().parents[2] / "vendor" / PASTA_EMBUTIDA)
+    return pastas
+
+
+def localizar_dlls(pastas: list[Path] | None = None) -> DllsUnityCapture | None:
+    for pasta in pastas if pastas is not None else pastas_candidatas():
+        dll64 = pasta / DLL_64
+        if dll64.is_file():
+            dll32 = pasta / DLL_32
+            return DllsUnityCapture(dll64, dll32 if dll32.is_file() else None)
+    return None
+
+
+def ativacao_disponivel(pastas: list[Path] | None = None) -> bool:
+    """Botão "Ativar Webcam Virtual" só faz sentido no Windows com as DLLs embutidas."""
+    return plataforma_windows() and localizar_dlls(pastas) is not None
+
+
+def pasta_estavel() -> Path:
+    base = os.environ.get("ProgramData") or os.environ.get("LOCALAPPDATA") or str(Path.home())
+    return Path(base) / "CelCamPro" / PASTA_EMBUTIDA
+
+
+def copiar_para_pasta_estavel(dlls: DllsUnityCapture, destino: Path | None = None) -> DllsUnityCapture:
+    """Copia as DLLs para uma pasta estável; se não der, usa as originais (nunca levanta)."""
+    destino = destino or pasta_estavel()
+    try:
+        destino.mkdir(parents=True, exist_ok=True)
+        novo64 = destino / DLL_64
+        shutil.copy2(dlls.dll64, novo64)
+        novo32 = None
+        if dlls.dll32 is not None:
+            novo32 = destino / DLL_32
+            shutil.copy2(dlls.dll32, novo32)
+        return DllsUnityCapture(novo64, novo32)
+    except OSError as e:
+        log.warning("Não foi possível copiar o UnityCapture para %s: %s", destino, e)
+        return dlls
+
+
+def montar_parametros_cmd(dlls: DllsUnityCapture, windir: str | None = None) -> str:
+    """Argumentos do ``cmd.exe`` elevado: registra a DLL 32 bits (WOW64) e depois a de 64 bits.
+
+    O código de saída é o do **último** comando (64 bits); falha da DLL 32 bits não é fatal.
+    """
+    windir = windir or os.environ.get("SystemRoot", r"C:\Windows")
+    reg64 = rf"{windir}\System32\regsvr32.exe"
+    reg32 = rf"{windir}\SysWOW64\regsvr32.exe"
+    partes = []
+    if dlls.dll32 is not None:
+        partes.append(f'"{reg32}" /s "{dlls.dll32}"')
+    partes.append(f'"{reg64}" /s "{dlls.dll64}"')
+    return '/c "' + " & ".join(partes) + '"'
+
+
+class ErroElevacao(Exception):
+    """UAC recusado ou falha ao iniciar o processo elevado."""
+
+    def __init__(self, mensagem: str, cancelado: bool = False) -> None:
+        super().__init__(mensagem)
+        self.cancelado = cancelado
+
+
+def executar_elevado(arquivo: str, parametros: str, tempo_maximo_ms: int = _TEMPO_MAXIMO_REGSVR32_MS) -> int:
+    """Executa ``arquivo parametros`` com UAC (``runas``), espera terminar e devolve o código de saída.
+
+    Usa ``ShellExecuteExW`` (em vez de ``ShellExecuteW``) para obter o handle do processo e poder esperar.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class SHELLEXECUTEINFOW(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD), ("fMask", wintypes.ULONG), ("hwnd", wintypes.HWND),
+            ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR), ("lpParameters", wintypes.LPCWSTR),
+            ("lpDirectory", wintypes.LPCWSTR), ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE),
+            ("lpIDList", ctypes.c_void_p), ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY),
+            ("dwHotKey", wintypes.DWORD), ("hIconOrMonitor", wintypes.HANDLE), ("hProcess", wintypes.HANDLE),
+        ]
+
+    seemask_nocloseprocess = 0x00000040
+    sw_hide = 0
+    info = SHELLEXECUTEINFOW()
+    info.cbSize = ctypes.sizeof(SHELLEXECUTEINFOW)
+    info.fMask = seemask_nocloseprocess
+    info.lpVerb = "runas"
+    info.lpFile = arquivo
+    info.lpParameters = parametros
+    info.nShow = sw_hide
+
+    shell32 = ctypes.windll.shell32
+    kernel32 = ctypes.windll.kernel32
+    if not shell32.ShellExecuteExW(ctypes.byref(info)):
+        erro = ctypes.get_last_error() or kernel32.GetLastError()
+        cancelado = erro == _ERRO_CANCELADO_PELO_USUARIO
+        raise ErroElevacao("Permissão de administrador negada." if cancelado else f"Falha ao elevar (erro {erro}).", cancelado)
+    try:
+        if kernel32.WaitForSingleObject(info.hProcess, tempo_maximo_ms) != 0:
+            raise ErroElevacao("O registro do driver demorou demais.")
+        codigo = wintypes.DWORD(1)
+        kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(codigo))
+        return int(codigo.value)
+    finally:
+        kernel32.CloseHandle(info.hProcess)
+
+
+def ativar_webcam_virtual(
+    reabrir: Callable[[], object],
+    *,
+    elevar: Callable[[str, str], int] = executar_elevado,
+    localizar: Callable[[], DllsUnityCapture | None] = localizar_dlls,
+    copiar: Callable[[DllsUnityCapture], DllsUnityCapture] = copiar_para_pasta_estavel,
+    windows: Callable[[], bool] = plataforma_windows,
+    tentativas: int = 6,
+    intervalo_s: float = 0.75,
+    dormir: Callable[[float], None] = time.sleep,
+) -> ResultadoAtivacao:
+    """Registra o UnityCapture (UAC) e reabre a webcam virtual. **Nunca levanta.**
+
+    ``reabrir`` deve (re)abrir a câmera virtual e devolver um ``StatusWebcam`` (ou qualquer objeto com
+    ``.ativa``); é chamado até ``tentativas`` vezes porque o Windows pode levar um instante para
+    publicar o novo dispositivo.
+    """
+    try:
+        if not windows():
+            return ResultadoAtivacao(False, "A ativação em 1 clique está disponível apenas no Windows.")
+        dlls = localizar()
+        if dlls is None:
+            return ResultadoAtivacao(
+                False, "O driver de webcam virtual não está embutido nesta versão. Instale o OBS Virtual Camera."
+            )
+        dlls = copiar(dlls)
+        cmd = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
+        try:
+            codigo = elevar(cmd, montar_parametros_cmd(dlls))
+        except ErroElevacao as e:
+            msg = (
+                "Permissão negada. Clique em \"Ativar Webcam Virtual\" e aceite o aviso do Windows."
+                if e.cancelado
+                else str(e)
+            )
+            return ResultadoAtivacao(False, msg)
+        if codigo != 0:
+            return ResultadoAtivacao(False, f"O Windows não conseguiu registrar o driver (código {codigo}).")
+
+        for i in range(max(1, tentativas)):
+            status = reabrir()
+            if getattr(status, "ativa", False):
+                return ResultadoAtivacao(True, "Webcam virtual ativada.")
+            if i < tentativas - 1:
+                dormir(intervalo_s)
+        return ResultadoAtivacao(
+            False, "Driver registrado, mas a webcam virtual não abriu. Feche e reabra o CelCam Pro."
+        )
+    except Exception as e:  # noqa: BLE001 - regra de ouro 5: nunca derrubar o app
+        log.exception("Falha ao ativar a webcam virtual")
+        return ResultadoAtivacao(False, f"Não foi possível ativar a webcam virtual: {e}")

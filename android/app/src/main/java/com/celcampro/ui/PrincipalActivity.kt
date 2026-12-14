@@ -2,6 +2,7 @@ package com.celcampro.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -34,6 +35,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.celcampro.R
+import com.celcampro.atualizacao.EstadoAtualizacao
+import com.celcampro.atualizacao.GerenciadorAtualizacao
 import com.celcampro.camera.GeometriaPreview
 import com.celcampro.databinding.ActivityPrincipalBinding
 import com.celcampro.dominio.ComandoWebcam
@@ -48,6 +51,7 @@ import com.celcampro.dominio.TipoConexao
 import com.celcampro.servico.EstadoServico
 import com.celcampro.servico.WebcamService
 import kotlinx.coroutines.launch
+import java.io.File
 
 /**
  * Tela principal: preview local com foco por toque, barra de status, atalhos rápidos e acesso
@@ -102,6 +106,12 @@ class PrincipalActivity : AppCompatActivity() {
             iniciarSePossivel()
         }
 
+    /** Volta dos ajustes "Instalar apps desconhecidos": se autorizou, retoma a instalação. */
+    private val pedidoFontesDesconhecidas =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            if (GerenciadorAtualizacao.podeInstalar(this)) viewModel.instalarAtualizacao()
+        }
+
     // ================================================================ ciclo de vida
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -117,6 +127,7 @@ class PrincipalActivity : AppCompatActivity() {
         configurarToquePreview()
         configurarAtalhos()
         configurarPermissao()
+        binding.botaoInstalarAtualizacao.setOnClickListener { viewModel.instalarAtualizacao() }
         binding.telaEscura.aoAcordar = { viewModel.enviar(ComandoWebcam.ConfigDim(ligado = false)) }
         coletarFluxos()
     }
@@ -239,10 +250,55 @@ class PrincipalActivity : AppCompatActivity() {
                 launch { viewModel.estado.collect { it?.let(::renderizar) } }
                 launch { viewModel.estadoServico.collect(::aoMudarServico) }
                 launch { viewModel.enderecoIp.collect { atualizarTextoRede() } }
-                launch { viewModel.quadranteFisico.collect(::girarControles) }
+                launch {
+                    viewModel.quadranteFisico.collect {
+                        girarControles(it)
+                        atualizarPreview() // o eixo do espelho do preview segue o quadrante físico
+                    }
+                }
                 launch { viewModel.mensagens.collect { Toast.makeText(this@PrincipalActivity, it, Toast.LENGTH_SHORT).show() } }
                 launch { viewModel.focoDoPc.collect(::mostrarFocoDoPc) }
+                launch { viewModel.estadoAtualizacao.collect(::mostrarBannerAtualizacao) }
+                launch { viewModel.pedidosInstalacao.collect(::instalarAtualizacao) }
             }
+        }
+    }
+
+    // ================================================================ atualização automática
+
+    /** Banner discreto: progresso do download ou "pronta para instalar"; some nos demais estados. */
+    private fun mostrarBannerAtualizacao(e: EstadoAtualizacao) = with(binding) {
+        val baixando = e as? EstadoAtualizacao.Baixando
+        val pronta = e as? EstadoAtualizacao.Pronta
+        bannerAtualizacao.visibility = if (baixando != null || pronta != null) View.VISIBLE else View.GONE
+        progressoAtualizacao.visibility = if (baixando != null) View.VISIBLE else View.GONE
+        botaoInstalarAtualizacao.visibility = if (pronta != null) View.VISIBLE else View.GONE
+        if (baixando != null) {
+            textoAtualizacao.text = getString(R.string.atualizacao_baixando, baixando.release.versao, baixando.progresso)
+            progressoAtualizacao.setProgressCompat(baixando.progresso, true)
+        } else if (pronta != null) {
+            textoAtualizacao.text = getString(R.string.atualizacao_pronta, pronta.release.versao)
+        }
+    }
+
+    /**
+     * Abre o instalador do sistema com o APK validado. Sem a permissão de fontes desconhecidas,
+     * abre os ajustes do app e retoma a instalação ao voltar.
+     */
+    private fun instalarAtualizacao(apk: File) {
+        if (!GerenciadorAtualizacao.podeInstalar(this)) {
+            Toast.makeText(this, R.string.atualizacao_permitir_fontes, Toast.LENGTH_LONG).show()
+            try {
+                pedidoFontesDesconhecidas.launch(GerenciadorAtualizacao.intentFontesDesconhecidas(this))
+            } catch (e: ActivityNotFoundException) {
+                Toast.makeText(this, R.string.atualizacao_sem_instalador, Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        try {
+            startActivity(GerenciadorAtualizacao.intentInstalacao(this, apk))
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.atualizacao_sem_instalador, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -359,13 +415,17 @@ class PrincipalActivity : AppCompatActivity() {
         // O TextureView desenha o conteúdo (já em pé) esticado na view: desfaz o esticamento,
         // aplica o espelho e escala/centraliza conforme Fit ou Fill.
         val escala = (area.largura / lc).toFloat()
+        // Cancela o espelho nativo da frontal e espelha nos eixos de quem segura o aparelho
+        // (deitado, o X da tela é a vertical do mundo): o preview mostra o mesmo que o PC.
+        val espelhoMatriz = GeometriaPreview.espelhoMatriz(
+            perfil.posicao == PosicaoCamera.FRONTAL,
+            e.espelho,
+            viewModel.quadranteFisico.value,
+        )
         val matriz = Matrix().apply {
             setScale(lc.toFloat() / lv, ac.toFloat() / av)
             postTranslate(-lc / 2f, -ac / 2f)
-            // O Camera2 já entrega a frontal espelhada no SurfaceTexture: cancela esse espelho nativo
-            // para o preview mostrar exatamente o que o PC mostra (espelho só quando `espelho` pede).
-            val espelhoH = e.espelho.horizontal xor (perfil.posicao == PosicaoCamera.FRONTAL)
-            postScale(if (espelhoH) -1f else 1f, if (e.espelho.vertical) -1f else 1f)
+            postScale(if (espelhoMatriz.horizontal) -1f else 1f, if (espelhoMatriz.vertical) -1f else 1f)
             postScale(escala, escala)
             postTranslate(lv / 2f, av / 2f)
         }
@@ -413,6 +473,8 @@ class PrincipalActivity : AppCompatActivity() {
             perfil.orientacaoSensor,
             e.orientacao.rotacaoGraus,
             e.espelho,
+            perfil.posicao == PosicaoCamera.FRONTAL,
+            viewModel.quadranteFisico.value,
         )
     }
 
@@ -447,6 +509,8 @@ class PrincipalActivity : AppCompatActivity() {
             perfil.orientacaoSensor,
             e.orientacao.rotacaoGraus,
             e.espelho,
+            perfil.posicao == PosicaoCamera.FRONTAL,
+            viewModel.quadranteFisico.value,
         )
         binding.anelFoco.mostrar(vx.toFloat(), vy.toFloat(), travar = false)
     }
