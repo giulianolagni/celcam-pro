@@ -95,7 +95,7 @@ Campos:
 | `dim` | objeto | `{ligado: bool, timer_s: 0\|30\|60}` — `0` = sem timer (desligado) |
 | `foco` | objeto | `{modo: "continuo"\|"travado"\|"ponto"}` — `"ponto"` = foco em ponto escolhido (AF/AE regiões); `"travado"` = AF/AE lock |
 | `exposicao` | objeto | `{ev: int, min_ev: int, max_ev: int, passo: number}` — compensação de exposição (`CONTROL_AE_EXPOSURE_COMPENSATION`). `ev` é o índice de compensação em **passos** (inteiro), com `min_ev <= ev <= max_ev`; `passo` é o tamanho de cada passo em EV (`CONTROL_AE_COMPENSATION_STEP`, ex.: `0.3333`, `0.5`, `1.0`), então o valor em EV é `ev * passo` (ex.: `ev=3`, `passo=0.3333` = `+1.0 EV`). `min_ev == max_ev` (tipicamente `0`, `0`, `0.0`) significa que a câmera ativa **não suporta** compensação. Reseta para `ev = 0` ao trocar de câmera e é mantido em `foco_auto`. **Opcional na leitura** (clientes devem tolerar a ausência, versões antigas do servidor); o servidor atual **sempre** emite |
-| `dispositivo` | objeto | `{bateria_pct: int 0..100, carregando: bool, temperatura_c: number, conexao: "usb"\|"wifi"\|"desconhecida"}` |
+| `dispositivo` | objeto | `{bateria_pct: int 0..100, carregando: bool, temperatura_c: number, conexao: "usb"\|"wifi"\|"desconhecida", alerta_termico?: "normal"\|"quente"\|"critico", protecao_termica?: bool}`. `alerta_termico` avisa superaquecimento do celular (histerese no servidor: `quente` >= 42 °C, `critico` >= 45 °C, volta a `normal` só abaixo de 40 °C). Com `protecao_termica` ligada (padrão `true`), o servidor reduz o FPS (15, ou o menor suportado) e a resolução em um degrau enquanto o alerta for `critico` e restaura o vídeo original ao voltar a `normal`. Os dois campos são **opcionais na leitura** (servidor antigo) |
 
 Objeto `Camera`:
 
@@ -175,6 +175,7 @@ Referencial de coordenadas de `foco_ponto` e `evento_foco`: imagem **como o usu�
 | `foco_auto` | — | Volta a AF contínuo (`CONTROL_AF_MODE_CONTINUOUS_VIDEO`), destravando AF/AE |
 | `foco_travar` | `travar` (bool, opcional, padrão `true`) | Trava/destrava AF e AE no estado atual; `foco.modo` vira `"travado"` / `"continuo"` |
 | `config_exposicao` | `ev` (int, obrigatório) | Define a compensação de exposição em **passos** (`CONTROL_AE_EXPOSURE_COMPENSATION`), na faixa `exposicao.min_ev..exposicao.max_ev` do `estado_sync`. `0` = sem compensação (reset). Aplica-se também aos requests de foco por ponto e AF/AE travado (com AE travado o efeito visível só ocorre ao destravar) |
+| `config_protecao_termica` | `ativa` (bool, obrigatório) | Liga/desliga a proteção térmica automática (`dispositivo.protecao_termica`); `dispositivo.alerta_termico` continua sendo informado com a proteção desligada |
 | `ping` | `t` (int, opcional) | Resposta: `pong` |
 
 Exemplos (cada um em uma linha, terminado por `\n`):
@@ -194,6 +195,7 @@ Exemplos (cada um em uma linha, terminado por `\n`):
 {"tipo":"foco_auto"}
 {"tipo":"foco_travar","travar":true}
 {"tipo":"config_exposicao","ev":3}
+{"tipo":"config_protecao_termica","ativa":false}
 {"tipo":"ping","t":1700000000123}
 ```
 

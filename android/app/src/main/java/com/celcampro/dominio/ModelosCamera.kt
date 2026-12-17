@@ -279,6 +279,8 @@ data class EstadoDispositivo(
     val carregando: Boolean = false,
     val temperaturaC: Double = 0.0,
     val conexao: TipoConexao = TipoConexao.DESCONHECIDA,
+    val alertaTermico: AlertaTermico = AlertaTermico.NORMAL,
+    val protecaoTermicaAtiva: Boolean = true,
 )
 
 /** Estado completo (fonte única de verdade), espelhado no `estado_sync`. */

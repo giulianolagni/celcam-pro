@@ -155,6 +155,7 @@ def test_todos_os_comandos_validam_contra_o_schema():
         p.cmd_foco_travar(True),
         p.cmd_config_exposicao(3),
         p.cmd_config_exposicao(0),
+        p.cmd_config_protecao_termica(False),
         p.cmd_ping(1700000000123),
     ]
     for cmd in comandos:
@@ -186,3 +187,11 @@ def test_ler_exposicao_valida_e_com_fallback():
 )
 def test_formatar_ev(ev, passo, texto):
     assert p.formatar_ev(ev, passo) == texto
+
+
+def test_leitura_alerta_e_protecao_termica_toleram_ausencia():
+    assert p.ler_alerta_termico(None) == "normal"
+    assert p.ler_alerta_termico({"dispositivo": {"alerta_termico": "critico"}}) == "critico"
+    assert p.ler_alerta_termico({"dispositivo": {"alerta_termico": "lava"}}) == "normal"
+    assert p.ler_protecao_termica({"dispositivo": {}}) is True  # servidor antigo
+    assert p.ler_protecao_termica({"dispositivo": {"protecao_termica": False}}) is False
