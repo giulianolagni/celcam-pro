@@ -230,6 +230,28 @@ def cmd_config_exposicao(ev: int) -> dict[str, Any]:
     return {"tipo": "config_exposicao", "ev": int(ev)}
 
 
+def cmd_config_protecao_termica(ativa: bool) -> dict[str, Any]:
+    """Liga/desliga a proteção térmica automática do celular."""
+    return {"tipo": "config_protecao_termica", "ativa": bool(ativa)}
+
+
+ALERTAS_TERMICOS = ("normal", "quente", "critico")
+
+
+def ler_alerta_termico(estado: dict[str, Any] | None) -> str:
+    """``dispositivo.alerta_termico`` do ``estado_sync``; ausente/inválido vira ``normal``."""
+    disp = (estado or {}).get("dispositivo")
+    valor = disp.get("alerta_termico") if isinstance(disp, dict) else None
+    return valor if valor in ALERTAS_TERMICOS else "normal"
+
+
+def ler_protecao_termica(estado: dict[str, Any] | None) -> bool:
+    """``dispositivo.protecao_termica``; ausente (servidor antigo) vira ``True``."""
+    disp = (estado or {}).get("dispositivo")
+    valor = disp.get("protecao_termica") if isinstance(disp, dict) else None
+    return valor if isinstance(valor, bool) else True
+
+
 @dataclass(frozen=True)
 class Exposicao:
     ev: int = 0

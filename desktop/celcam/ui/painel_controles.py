@@ -391,6 +391,13 @@ class PainelControles(QWidget):
             linha.addWidget(rotulo_secundario(texto), 1)
             linha.addWidget(combo, 2)
             lay.addLayout(linha)
+        self.btn_protecao_termica = botao_alternar(
+            "Proteção térmica",
+            lambda marcado: self.comando.emit(proto.cmd_config_protecao_termica(marcado)),
+            "Reduz FPS e resolução do celular automaticamente em superaquecimento (>= 45 °C).",
+        )
+        self.btn_protecao_termica.setChecked(True)
+        lay.addWidget(self.btn_protecao_termica)
         self.combo_resolucao.activated.connect(self._escolheu_resolucao)
         self.combo_fps.activated.connect(
             lambda i: self.comando.emit(proto.cmd_config_video(fps=self.combo_fps.itemData(i)))
@@ -576,6 +583,7 @@ class PainelControles(QWidget):
         self._refletir_foco()
         self._refletir_exposicao(estado)
         self._refletir_zoom(estado)
+        self.btn_protecao_termica.setChecked(proto.ler_protecao_termica(estado))
 
     def _refletir_exposicao(self, estado: dict) -> None:
         exp = proto.ler_exposicao(estado)

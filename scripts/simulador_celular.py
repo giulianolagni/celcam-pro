@@ -155,6 +155,9 @@ class EstadoCelular:
         self.foco_xy: tuple[float, float] | None = None
         self.ev = 0
         self.zoom = 1.0
+        self.protecao_termica = True
+        self.temperatura_forcada: float | None = None  # testes: simula aquecimento
+        self.alerta_termico = "normal"
         self.conexao = conexao
         self._inicio = time.monotonic()
 
@@ -179,12 +182,27 @@ class EstadoCelular:
 
     def telemetria(self) -> dict[str, Any]:
         t = time.monotonic() - self._inicio
+        temp = self.temperatura_forcada if self.temperatura_forcada is not None else 33.5 + min(t, 600) / 600 * 4.0
+        self._atualizar_alerta_termico(temp)
         return {
             "bateria_pct": max(1, min(100, 87 - int(t // 600))),
             "carregando": True,
-            "temperatura_c": round(33.5 + min(t, 600) / 600 * 4.0, 1),
+            "temperatura_c": round(temp, 1),
             "conexao": self.conexao,
+            "alerta_termico": self.alerta_termico,
+            "protecao_termica": self.protecao_termica,
         }
+
+    def _atualizar_alerta_termico(self, temp: float) -> None:
+        """Histerese idêntica ao app: quente >= 42, critico >= 45, normal só abaixo de 40."""
+        if temp >= 45.0:
+            self.alerta_termico = "critico"
+        elif self.alerta_termico == "critico":
+            self.alerta_termico = "normal" if temp < 40.0 else ("quente" if temp < 43.0 else "critico")
+        elif temp >= 42.0 or (self.alerta_termico == "quente" and temp >= 40.0):
+            self.alerta_termico = "quente"
+        else:
+            self.alerta_termico = "normal"
 
     def snapshot(self, seq: int) -> dict[str, Any]:
         cam = self.camera()
@@ -441,6 +459,14 @@ class EstadoCelular:
             erro("valor_fora_da_faixa", f"zoom deve estar em {ZOOM_MIN}..{ZOOM_MAX}")
             return
         self.zoom = float(zoom)
+
+
+    def _cmd_config_protecao_termica(self, msg, erro, extras) -> None:
+        ativa = msg.get("ativa")
+        if not isinstance(ativa, bool):
+            erro("comando_invalido", "config_protecao_termica exige ativa booleano")
+            return
+        self.protecao_termica = ativa
 
     def _cmd_foco_auto(self, msg, erro, extras) -> None:
         self.foco_modo = "continuo"

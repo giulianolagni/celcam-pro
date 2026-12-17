@@ -310,3 +310,19 @@ def test_zoom_amplia_a_cena_e_mostra_indicador():
     ampliada = sim.renderizar_cena(s.snapshot_render(), 0.0, 320, 180)
     assert ampliada.shape == normal.shape
     assert float(np.abs(ampliada.astype(int) - normal.astype(int)).mean()) > 5
+
+
+def test_alerta_termico_histerese_e_protecao_no_snapshot():
+    s = sim.EstadoCelular()
+    disp = s.snapshot(1)["dispositivo"]
+    assert disp["alerta_termico"] == "normal" and disp["protecao_termica"] is True
+    for temp, esperado in ((41.9, "normal"), (42.0, "quente"), (40.5, "quente"), (39.9, "normal"),
+                           (45.0, "critico"), (43.5, "critico"), (42.5, "quente"), (39.0, "normal")):
+        s.temperatura_forcada = temp
+        assert s.snapshot(2)["dispositivo"]["alerta_termico"] == esperado, temp
+    extras, _ = s.aplicar({"tipo": "config_protecao_termica", "ativa": False})
+    assert not extras and s.snapshot(3)["dispositivo"]["protecao_termica"] is False
+    for ruim in ("sim", 1, None):
+        extras, _ = s.aplicar({"tipo": "config_protecao_termica", "ativa": ruim})
+        assert _erros(extras) == ["comando_invalido"]
+    assert s.protecao_termica is False

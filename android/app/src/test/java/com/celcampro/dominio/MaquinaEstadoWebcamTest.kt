@@ -444,6 +444,15 @@ class MaquinaEstadoWebcamTest {
     // ---------------------------------------------------------------- telemetria e fluxo
 
     @Test
+    fun `protecao termica so muda por comando e a telemetria a preserva`() {
+        assertEquals(true, estado.dispositivo.protecaoTermicaAtiva)
+        assertNull(maquina.aplicar(ComandoWebcam.ConfigProtecaoTermica(false)))
+        maquina.atualizarDispositivo(EstadoDispositivo(temperaturaC = 44.0, alertaTermico = AlertaTermico.QUENTE))
+        assertEquals(false, estado.dispositivo.protecaoTermicaAtiva)
+        assertEquals(AlertaTermico.QUENTE, estado.dispositivo.alertaTermico)
+    }
+
+    @Test
     fun `telemetria limita a bateria a 0 a 100`() {
         maquina.atualizarDispositivo(EstadoDispositivo(bateriaPct = 130, carregando = true, temperaturaC = 33.5, conexao = TipoConexao.USB))
         assertEquals(EstadoDispositivo(100, true, 33.5, TipoConexao.USB), estado.dispositivo)

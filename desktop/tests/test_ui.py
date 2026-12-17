@@ -393,3 +393,27 @@ def test_janela_integrada_ao_celular_falso(app):
     finally:
         janela.close()
         celular.fechar()
+
+
+def test_banner_termico_e_toggle_da_protecao(app):
+    from celcam.ui.janela_principal import formatar_alerta_termico
+
+    def estado(alerta, protecao=True):
+        return {"dispositivo": {"temperatura_c": 46.0, "alerta_termico": alerta, "protecao_termica": protecao}}
+
+    assert formatar_alerta_termico(None) == ("", "ok")
+    assert formatar_alerta_termico(estado("normal"))[0] == ""
+    texto, nivel = formatar_alerta_termico(estado("quente"))
+    assert nivel == "aviso" and "46.0 °C" in texto
+    texto, nivel = formatar_alerta_termico(estado("critico"))
+    assert nivel == "critico" and "proteção térmica ativa" in texto
+    assert "desligada" in formatar_alerta_termico(estado("critico", False))[0]
+
+    painel = PainelControles()
+    comandos = []
+    painel.comando.connect(comandos.append)
+    painel.aplicar_estado({**ESTADO, "dispositivo": {"alerta_termico": "normal", "protecao_termica": False}})
+    assert not painel.btn_protecao_termica.isChecked()
+    painel.btn_protecao_termica.click()
+    assert comandos[-1] == {"tipo": "config_protecao_termica", "ativa": True}
+    assert not painel.btn_protecao_termica.isChecked()  # só reflete o estado real

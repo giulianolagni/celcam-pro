@@ -22,6 +22,7 @@
     { "$ref": "#/$defs/foco_travar" },
     { "$ref": "#/$defs/config_exposicao" },
     { "$ref": "#/$defs/config_zoom" },
+    { "$ref": "#/$defs/config_protecao_termica" },
     { "$ref": "#/$defs/ping" }
   ],
   "$defs": {
@@ -163,7 +164,9 @@
             "bateria_pct": { "type": "integer", "minimum": 0, "maximum": 100 },
             "carregando": { "type": "boolean" },
             "temperatura_c": { "type": "number" },
-            "conexao": { "enum": ["usb", "wifi", "desconhecida"] }
+            "conexao": { "enum": ["usb", "wifi", "desconhecida"] },
+            "alerta_termico": { "enum": ["normal", "quente", "critico"] },
+            "protecao_termica": { "type": "boolean" }
           },
           "additionalProperties": true
         }
@@ -339,6 +342,15 @@
       "properties": {
         "tipo": { "const": "config_zoom" },
         "zoom": { "type": "number", "exclusiveMinimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "config_protecao_termica": {
+      "type": "object",
+      "required": ["tipo", "ativa"],
+      "properties": {
+        "tipo": { "const": "config_protecao_termica" },
+        "ativa": { "type": "boolean" }
       },
       "additionalProperties": true
     }

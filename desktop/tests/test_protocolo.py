@@ -157,6 +157,7 @@ def test_todos_os_comandos_validam_contra_o_schema():
         p.cmd_config_exposicao(0),
         p.cmd_config_zoom(2.5),
         p.cmd_config_zoom(1.0),
+        p.cmd_config_protecao_termica(False),
         p.cmd_ping(1700000000123),
     ]
     for cmd in comandos:
@@ -216,3 +217,11 @@ def test_formatar_zoom_uma_casa_com_ponto():
     assert p.formatar_zoom(1.0) == "1.0x"
     assert p.formatar_zoom(2.55) in ("2.5x", "2.6x")
     assert p.formatar_zoom(3.3) == "3.3x"
+
+
+def test_leitura_alerta_e_protecao_termica_toleram_ausencia():
+    assert p.ler_alerta_termico(None) == "normal"
+    assert p.ler_alerta_termico({"dispositivo": {"alerta_termico": "critico"}}) == "critico"
+    assert p.ler_alerta_termico({"dispositivo": {"alerta_termico": "lava"}}) == "normal"
+    assert p.ler_protecao_termica({"dispositivo": {}}) is True  # servidor antigo
+    assert p.ler_protecao_termica({"dispositivo": {"protecao_termica": False}}) is False

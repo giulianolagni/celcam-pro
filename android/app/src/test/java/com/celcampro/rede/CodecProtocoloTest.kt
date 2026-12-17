@@ -334,7 +334,10 @@ class CodecProtocoloTest {
         assertEquals(mapOf("modo" to "automatico", "enquadramento" to "fit", "rotacao_graus" to 0L), m.obj("orientacao"))
         assertEquals(mapOf("ligado" to false, "timer_s" to 0L), m.obj("dim"))
         assertEquals(
-            mapOf("bateria_pct" to 87L, "carregando" to true, "temperatura_c" to 33.5, "conexao" to "usb"),
+            mapOf(
+                "bateria_pct" to 87L, "carregando" to true, "temperatura_c" to 33.5, "conexao" to "usb",
+                "alerta_termico" to "normal", "protecao_termica" to true,
+            ),
             m.obj("dispositivo"),
         )
     }
@@ -376,6 +379,15 @@ class CodecProtocoloTest {
             mapOf("ev" to 0L, "min_ev" to 0L, "max_ev" to 0L, "passo" to 0.0),
             analisar(CodecControle.linhaEstadoSync(2, estado)).obj("exposicao"),
         )
+    }
+
+    @Test
+    fun configProtecaoTermicaExigeBooleano() {
+        assertEquals(ComandoWebcam.ConfigProtecaoTermica(false), comando("""{"tipo":"config_protecao_termica","ativa":false}"""))
+        for (linha in listOf("""{"tipo":"config_protecao_termica"}""", """{"tipo":"config_protecao_termica","ativa":"sim"}""")) {
+            val r = CodecControle.interpretar(linha) as LeituraControle.Rejeitado
+            assertEquals(CodigoErro.COMANDO_INVALIDO, r.erro.codigo)
+        }
     }
 
     @Test

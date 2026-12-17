@@ -84,6 +84,11 @@ sealed interface ComandoWebcam {
     data class ConfigZoom(val zoom: Double) : ComandoWebcam {
         override val tipo get() = "config_zoom"
     }
+
+    /** Liga/desliga a proteção térmica automática (reduz FPS/resolução em alerta crítico). */
+    data class ConfigProtecaoTermica(val ativa: Boolean) : ComandoWebcam {
+        override val tipo get() = "config_protecao_termica"
+    }
 }
 
 /** Códigos de `erro.codigo` do protocolo. */

@@ -89,6 +89,9 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
             ) to null
             is ComandoWebcam.ConfigExposicao -> configExposicao(e, comando)
             is ComandoWebcam.ConfigZoom -> configZoom(e, comando)
+            is ComandoWebcam.ConfigProtecaoTermica -> e.copy(
+                dispositivo = e.dispositivo.copy(protecaoTermicaAtiva = comando.ativa),
+            ) to null
         }
         _estado.value = novo
         erro?.copy(comando = comando.tipo)
@@ -107,7 +110,11 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
     /** Atualiza a telemetria do aparelho (bateria, temperatura, tipo de conexão). */
     fun atualizarDispositivo(dispositivo: EstadoDispositivo) = synchronized(trava) {
         _estado.value = _estado.value.copy(
-            dispositivo = dispositivo.copy(bateriaPct = dispositivo.bateriaPct.coerceIn(0, 100)),
+            dispositivo = dispositivo.copy(
+                bateriaPct = dispositivo.bateriaPct.coerceIn(0, 100),
+                // A proteção só muda por comando; a telemetria não a sobrescreve.
+                protecaoTermicaAtiva = _estado.value.dispositivo.protecaoTermicaAtiva,
+            ),
         )
     }
 
