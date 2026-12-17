@@ -80,3 +80,42 @@ def test_painel_exposicao_envia_comandos_sem_loop_de_feedback(app):
     comandos.clear()
     painel.btn_ev_reset.click()
     assert comandos == [{"tipo": "config_exposicao", "ev": 0}]
+
+
+# ----------------------------------------------------------------- zoom contínuo
+
+def _estado_zoom(atual=1.0, minimo=1.0, maximo=4.0):
+    return {"zoom": {"atual": atual, "min": minimo, "max": maximo}}
+
+
+def test_painel_zoom_reflete_estado_e_rotulo(app):
+    painel = PainelControles()
+    painel.aplicar_estado(_estado_zoom(atual=2.5))
+    assert painel.slider_zoom.isEnabled() and painel.btn_zoom_reset.isEnabled()
+    assert (painel.slider_zoom.slider.minimum(), painel.slider_zoom.slider.maximum()) == (10, 40)
+    assert painel.slider_zoom.slider.value() == 25
+    assert painel.slider_zoom.valor.text() == "2.5x"
+    assert painel.btn_zoom_reset.text() == "1.0x"
+    painel.aplicar_estado(_estado_zoom(atual=1.0))
+    assert not painel.btn_zoom_reset.isEnabled()
+
+
+def test_painel_zoom_desabilitado_sem_suporte_ou_ausente(app):
+    painel = PainelControles()
+    for estado in (_estado_zoom(1.0, 1.0, 1.0), {}):
+        painel.aplicar_estado(estado)
+        assert not painel.slider_zoom.isEnabled() and not painel.btn_zoom_reset.isEnabled()
+
+
+def test_painel_zoom_envia_comandos_sem_loop_de_feedback(app):
+    painel = PainelControles()
+    comandos = []
+    painel.comando.connect(comandos.append)
+    painel.aplicar_estado(_estado_zoom(atual=2.0))
+    assert comandos == []  # atualizar a partir do estado_sync não emite comando
+    painel.slider_zoom._timer.stop()
+    painel.slider_zoom.valor_confirmado.emit(33)
+    assert comandos == [{"tipo": "config_zoom", "zoom": 3.3}]
+    comandos.clear()
+    painel.btn_zoom_reset.click()
+    assert comandos == [{"tipo": "config_zoom", "zoom": 1.0}]

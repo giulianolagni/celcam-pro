@@ -83,6 +83,10 @@ EV_MIN = -12
 EV_MAX = 12
 EV_PASSO = round(1 / 3, 4)  # 0.3333, como o Android arredonda
 
+# Zoom contínuo (razão sobre a lente; mesma faixa em todas as lentes do simulador)
+ZOOM_MIN = 1.0
+ZOOM_MAX = 4.0
+
 
 def catalogo_s24() -> list[dict[str, Any]]:
     """Câmeras do Galaxy S24 exatamente como no exemplo do protocolo."""
@@ -150,6 +154,7 @@ class EstadoCelular:
         self.foco_modo = "continuo"
         self.foco_xy: tuple[float, float] | None = None
         self.ev = 0
+        self.zoom = 1.0
         self.conexao = conexao
         self._inicio = time.monotonic()
 
@@ -216,6 +221,7 @@ class EstadoCelular:
                 "max_ev": EV_MAX,
                 "passo": EV_PASSO,
             },
+            "zoom": {"atual": self.zoom, "min": ZOOM_MIN, "max": ZOOM_MAX},
             "dispositivo": self.telemetria(),
         }
 
@@ -239,6 +245,7 @@ class EstadoCelular:
             "foco_xy": self.foco_xy,
             "ev": self.ev,
             "ev_passo": EV_PASSO,
+            "zoom": self.zoom,
         }
 
     # ----------------------------------------------------------------- comandos
@@ -279,6 +286,7 @@ class EstadoCelular:
         cam = self.camera(id_)
         self.camera_ativa = id_
         self.ev = 0  # a exposição volta a 0 ao trocar de câmera
+        self.zoom = 1.0  # o zoom volta a 1.0 ao trocar de câmera
         self._ultima[cam["posicao"]] = id_
         if not cam["tem_flash"]:
             self.flash_ligado = False
@@ -419,6 +427,20 @@ class EstadoCelular:
             erro("valor_fora_da_faixa", f"ev deve estar em {EV_MIN}..{EV_MAX}")
             return
         self.ev = ev
+
+    def _cmd_config_zoom(self, msg, erro, extras) -> None:
+        cam = self.camera()
+        if ZOOM_MIN == ZOOM_MAX:
+            erro("nao_suportado", f"A câmera {cam['id']} não suporta zoom contínuo")
+            return
+        zoom = msg.get("zoom")
+        if not isinstance(zoom, (int, float)) or isinstance(zoom, bool):
+            erro("comando_invalido", "config_zoom exige zoom numérico")
+            return
+        if not (ZOOM_MIN <= zoom <= ZOOM_MAX):  # também recusa NaN
+            erro("valor_fora_da_faixa", f"zoom deve estar em {ZOOM_MIN}..{ZOOM_MAX}")
+            return
+        self.zoom = float(zoom)
 
     def _cmd_foco_auto(self, msg, erro, extras) -> None:
         self.foco_modo = "continuo"
@@ -642,7 +664,28 @@ def renderizar_cena(estado: dict[str, Any], agora_s: float, largura: int, altura
     ev_stops = estado.get("ev", 0) * estado.get("ev_passo", 0.0)
     if ev_stops:
         img = np.clip(img.astype(np.float32) * (2.0 ** ev_stops), 0, 255).astype(np.uint8)
+
+    # zoom contínuo: recorte central 1/zoom reescalado para o tamanho cheio (vizinho mais próximo)
+    zoom = estado.get("zoom", 1.0)
+    if zoom > 1.0:
+        img = aplicar_zoom(img, zoom)
+        rotulo_zoom = f"ZOOM {zoom:.1f}X"
+        largura_texto = mascara_texto(rotulo_zoom, esc * 2).shape[1]
+        desenhar_texto(img, rotulo_zoom, max(margem, largura - margem - largura_texto), margem, esc * 2, COR_FOCO)
     return img
+
+
+def aplicar_zoom(img: np.ndarray, zoom: float) -> np.ndarray:
+    """Recorta o centro (``1/zoom`` do quadro) e reescala para o tamanho original."""
+    altura, largura = img.shape[:2]
+    if zoom <= 1.0:
+        return img
+    c_larg = max(1, min(largura, round(largura / zoom)))
+    c_alt = max(1, min(altura, round(altura / zoom)))
+    x0, y0 = (largura - c_larg) // 2, (altura - c_alt) // 2
+    colunas = x0 + (np.arange(largura) * c_larg // largura)
+    linhas = y0 + (np.arange(altura) * c_alt // altura)
+    return np.ascontiguousarray(img[linhas[:, None], colunas[None, :]])
 
 
 def cena_para_sensor(cena: np.ndarray, rotacao_graus: int) -> np.ndarray:

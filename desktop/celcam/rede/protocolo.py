@@ -9,6 +9,7 @@ Tudo em big-endian. Veja ``protocolo/PROTOCOLO.md``.
 from __future__ import annotations
 
 import json
+import math
 import struct
 from dataclasses import dataclass
 from enum import IntEnum
@@ -268,6 +269,48 @@ def formatar_ev(ev: int, passo: float) -> str:
     if valor == 0:
         return "0.0 EV"
     return f"{valor:+.1f} EV"
+
+
+def cmd_config_zoom(zoom: float) -> dict[str, Any]:
+    """Zoom contínuo em razão sobre a lente (1.0 = reset)."""
+    return {"tipo": "config_zoom", "zoom": round(float(zoom), 4)}
+
+
+@dataclass(frozen=True)
+class ZoomEstado:
+    atual: float = 1.0
+    min: float = 1.0
+    max: float = 1.0
+
+    @property
+    def suportado(self) -> bool:
+        return self.max > self.min
+
+
+def _real_positivo(valor: Any) -> float | None:
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+        return None
+    f = float(valor)
+    return f if math.isfinite(f) and f > 0 else None
+
+
+def ler_zoom(estado: dict[str, Any] | None) -> ZoomEstado:
+    """Extrai ``zoom`` do ``estado_sync``; ausente/malformado vira 1.0..1.0 (sem suporte)."""
+    bruto = (estado or {}).get("zoom")
+    if not isinstance(bruto, dict):
+        return ZoomEstado()
+    minimo = _real_positivo(bruto.get("min"))
+    maximo = _real_positivo(bruto.get("max"))
+    if minimo is None or maximo is None or maximo < minimo:
+        return ZoomEstado()
+    atual = _real_positivo(bruto.get("atual"))
+    atual = minimo if atual is None else min(maximo, max(minimo, atual))
+    return ZoomEstado(atual=atual, min=minimo, max=maximo)
+
+
+def formatar_zoom(zoom: float) -> str:
+    """Rótulo ``2.5x`` (uma casa, ponto decimal)."""
+    return f"{zoom:.1f}x"
 
 
 def cmd_ping(t: int | None = None) -> dict[str, Any]:

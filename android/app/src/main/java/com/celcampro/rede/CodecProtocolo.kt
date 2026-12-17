@@ -259,6 +259,7 @@ object CodecControle {
             "foco_auto" -> ComandoWebcam.FocoAuto
             "foco_travar" -> ComandoWebcam.FocoTravar(l.boolOpc("travar") ?: true)
             "config_exposicao" -> ComandoWebcam.ConfigExposicao(l.intObrigatorio("ev"))
+            "config_zoom" -> ComandoWebcam.ConfigZoom(l.numeroObrigatorio("zoom"))
             else -> throw CampoInvalido(CodigoErro.COMANDO_INVALIDO, "tipo de comando desconhecido: $tipo")
         }
         return LeituraControle.Comando(comando, l.aviso)
@@ -431,6 +432,11 @@ object CodecControle {
             "min_ev" to e.exposicao.minEv,
             "max_ev" to e.exposicao.maxEv,
             "passo" to arredondar4Casas(e.exposicao.passo),
+        ),
+        "zoom" to linkedMapOf(
+            "atual" to arredondar4Casas(e.zoom.atual),
+            "min" to arredondar4Casas(e.zoom.min),
+            "max" to arredondar4Casas(e.zoom.max),
         ),
         "dispositivo" to linkedMapOf(
             "bateria_pct" to e.dispositivo.bateriaPct.coerceIn(0, 100),

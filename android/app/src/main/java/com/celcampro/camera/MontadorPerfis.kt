@@ -3,6 +3,7 @@ package com.celcampro.camera
 import com.celcampro.dominio.FaixaFps
 import com.celcampro.dominio.IdsCamera
 import com.celcampro.dominio.PerfilCamera
+import com.celcampro.dominio.ZoomCamera
 import com.celcampro.dominio.PosicaoCamera
 import com.celcampro.dominio.Resolucao
 import com.celcampro.dominio.TipoLente
@@ -313,6 +314,10 @@ object MontadorPerfis {
             minEv = camera.minEv,
             maxEv = camera.maxEv,
             passoEv = camera.passoEv,
+            zoomMaximoUsuario = ZoomCamera.maximoUsuario(
+                camera.zoomMaximoAlcancavel,
+                if (camera.temFaixaZoom) zoom else zoom.coerceAtLeast(1f),
+            ),
         )
     }
 

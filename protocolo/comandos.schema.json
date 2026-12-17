@@ -21,6 +21,7 @@
     { "$ref": "#/$defs/foco_auto" },
     { "$ref": "#/$defs/foco_travar" },
     { "$ref": "#/$defs/config_exposicao" },
+    { "$ref": "#/$defs/config_zoom" },
     { "$ref": "#/$defs/ping" }
   ],
   "$defs": {
@@ -142,6 +143,16 @@
             "min_ev": { "type": "integer" },
             "max_ev": { "type": "integer" },
             "passo": { "type": "number", "minimum": 0 }
+          },
+          "additionalProperties": true
+        },
+        "zoom": {
+          "type": "object",
+          "required": ["atual", "min", "max"],
+          "properties": {
+            "atual": { "type": "number", "exclusiveMinimum": 0 },
+            "min": { "type": "number", "exclusiveMinimum": 0 },
+            "max": { "type": "number", "exclusiveMinimum": 0 }
           },
           "additionalProperties": true
         },
@@ -319,6 +330,15 @@
       "properties": {
         "tipo": { "const": "config_exposicao" },
         "ev": { "type": "integer" }
+      },
+      "additionalProperties": true
+    },
+    "config_zoom": {
+      "type": "object",
+      "required": ["tipo", "zoom"],
+      "properties": {
+        "tipo": { "const": "config_zoom" },
+        "zoom": { "type": "number", "exclusiveMinimum": 0 }
       },
       "additionalProperties": true
     }

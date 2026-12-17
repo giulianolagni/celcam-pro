@@ -17,6 +17,7 @@ import com.celcampro.databinding.SheetControlesBinding
 import com.celcampro.dominio.ComandoWebcam
 import com.celcampro.dominio.Enquadramento
 import com.celcampro.dominio.EstadoExposicao
+import com.celcampro.dominio.ZoomCamera
 import com.celcampro.dominio.EstadoWebcam
 import com.celcampro.dominio.ModoFoco
 import com.celcampro.dominio.ModoOrientacao
@@ -117,6 +118,13 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
         sliderExposicao.setLabelFormatter { valor -> EstadoExposicao.formatarEv(valor * passoExposicao) }
         botaoExposicaoReset.setOnClickListener { viewModel.enviar(ComandoWebcam.ConfigExposicao(0)) }
 
+        sliderZoom.addOnChangeListener { _, valor, doUsuario ->
+            textoZoom.text = ZoomCamera.formatar(valor.toDouble())
+            if (doUsuario) viewModel.enviar(ComandoWebcam.ConfigZoom(valor.toDouble()))
+        }
+        sliderZoom.setLabelFormatter { valor -> ZoomCamera.formatar(valor.toDouble()) }
+        botaoZoomReset.setOnClickListener { viewModel.enviar(ComandoWebcam.ConfigZoom(1.0)) }
+
         switchDim.setOnCheckedChangeListener { _, ligado ->
             if (!aplicandoEstado) viewModel.enviar(ComandoWebcam.ConfigDim(ligado = ligado))
         }
@@ -172,6 +180,7 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
             aplicarOrientacao(e)
             aplicarFoco(e)
             aplicarExposicao(e)
+            aplicarZoom(e)
             aplicarDim(e)
         } finally {
             aplicandoEstado = false
@@ -312,6 +321,20 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
         botaoExposicaoReset.isEnabled = x.ev != 0
     }
 
+    private fun aplicarZoom(e: EstadoWebcam) = with(binding) {
+        val z = e.zoom
+        // Mesmo motivo do EV: o Slider exige valueFrom < valueTo.
+        blocoZoom.visibility = if (z.suportado) View.VISIBLE else View.GONE
+        if (!z.suportado) return@with
+        sliderZoom.valueFrom = z.min.toFloat()
+        sliderZoom.valueTo = z.max.toFloat()
+        sliderZoom.stepSize = PASSO_SLIDER_ZOOM
+        val passos = Math.round((z.atual - z.min) / PASSO_SLIDER_ZOOM)
+        sliderZoom.value = (z.min.toFloat() + passos * PASSO_SLIDER_ZOOM).coerceIn(sliderZoom.valueFrom, sliderZoom.valueTo)
+        textoZoom.text = z.rotulo
+        botaoZoomReset.isEnabled = z.atual != 1.0
+    }
+
     private fun aplicarDim(e: EstadoWebcam) = with(binding) {
         switchDim.isChecked = e.dim.ligado
         preencherChips(
@@ -367,3 +390,6 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
         }
     }
 }
+
+/** Passo do slider de zoom (a faixa do estado é múltipla de 0.1x). */
+private const val PASSO_SLIDER_ZOOM = 0.1f

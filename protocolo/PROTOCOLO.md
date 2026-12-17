@@ -95,6 +95,7 @@ Campos:
 | `dim` | objeto | `{ligado: bool, timer_s: 0\|30\|60}` — `0` = sem timer (desligado) |
 | `foco` | objeto | `{modo: "continuo"\|"travado"\|"ponto"}` — `"ponto"` = foco em ponto escolhido (AF/AE regiões); `"travado"` = AF/AE lock |
 | `exposicao` | objeto | `{ev: int, min_ev: int, max_ev: int, passo: number}` — compensação de exposição (`CONTROL_AE_EXPOSURE_COMPENSATION`). `ev` é o índice de compensação em **passos** (inteiro), com `min_ev <= ev <= max_ev`; `passo` é o tamanho de cada passo em EV (`CONTROL_AE_COMPENSATION_STEP`, ex.: `0.3333`, `0.5`, `1.0`), então o valor em EV é `ev * passo` (ex.: `ev=3`, `passo=0.3333` = `+1.0 EV`). `min_ev == max_ev` (tipicamente `0`, `0`, `0.0`) significa que a câmera ativa **não suporta** compensação. Reseta para `ev = 0` ao trocar de câmera e é mantido em `foco_auto`. **Opcional na leitura** (clientes devem tolerar a ausência, versões antigas do servidor); o servidor atual **sempre** emite |
+| `zoom` | objeto | `{atual: number, min: number, max: number}` — zoom contínuo da câmera ativa (`CONTROL_ZOOM_RATIO` na API 30+, `SCALER_CROP_REGION` na API 26–29), em razão (`1.0` = sem zoom digital adicional sobre a lente). **Opcional na leitura**: ausente/malformado = `1.0..1.0` (sem suporte); `min == max` significa que a câmera ativa **não suporta** zoom contínuo. Reseta para `1.0` ao trocar/inverter câmera (o zoom nativo da lente fica em `Camera.zoom`) |
 | `dispositivo` | objeto | `{bateria_pct: int 0..100, carregando: bool, temperatura_c: number, conexao: "usb"\|"wifi"\|"desconhecida"}` |
 
 Objeto `Camera`:
@@ -132,6 +133,7 @@ Exemplo (Galaxy S24, câmera principal ativa; quebrado em linhas aqui só para l
  "dim":{"ligado":false,"timer_s":0},
  "foco":{"modo":"continuo"},
  "exposicao":{"ev":0,"min_ev":-12,"max_ev":12,"passo":0.3333},
+ "zoom":{"atual":1.0,"min":1.0,"max":8.0},
  "dispositivo":{"bateria_pct":87,"carregando":true,"temperatura_c":33.5,"conexao":"usb"}}
 ```
 
@@ -175,6 +177,7 @@ Referencial de coordenadas de `foco_ponto` e `evento_foco`: imagem **como o usu�
 | `foco_auto` | — | Volta a AF contínuo (`CONTROL_AF_MODE_CONTINUOUS_VIDEO`), destravando AF/AE |
 | `foco_travar` | `travar` (bool, opcional, padrão `true`) | Trava/destrava AF e AE no estado atual; `foco.modo` vira `"travado"` / `"continuo"` |
 | `config_exposicao` | `ev` (int, obrigatório) | Define a compensação de exposição em **passos** (`CONTROL_AE_EXPOSURE_COMPENSATION`), na faixa `exposicao.min_ev..exposicao.max_ev` do `estado_sync`. `0` = sem compensação (reset). Aplica-se também aos requests de foco por ponto e AF/AE travado (com AE travado o efeito visível só ocorre ao destravar) |
+| `config_zoom` | `zoom` (number, obrigatório) | Define o zoom contínuo (razão), na faixa `zoom.min..zoom.max` do `estado_sync`. `1.0` = reset. Aplicado como `CONTROL_ZOOM_RATIO` (API 30+) ou `SCALER_CROP_REGION` centralizado (API 26–29); o foco por ponto continua coerente com o recorte |
 | `ping` | `t` (int, opcional) | Resposta: `pong` |
 
 Exemplos (cada um em uma linha, terminado por `\n`):
@@ -194,6 +197,7 @@ Exemplos (cada um em uma linha, terminado por `\n`):
 {"tipo":"foco_auto"}
 {"tipo":"foco_travar","travar":true}
 {"tipo":"config_exposicao","ev":3}
+{"tipo":"config_zoom","zoom":2.5}
 {"tipo":"ping","t":1700000000123}
 ```
 
@@ -202,6 +206,7 @@ Exemplos (cada um em uma linha, terminado por `\n`):
 - `trocar_camera` com `camera_id` inexistente: `erro` `camera_indisponivel`.
 - `config_flash` em câmera sem flash: `erro` `nao_suportado`.
 - `config_exposicao` em câmera sem compensação de exposição (`min_ev == max_ev`): `erro` `nao_suportado` (checado antes da faixa). `ev` fora de `min_ev..max_ev`: `erro` `valor_fora_da_faixa` (o `ev` atual é mantido). `ev` ausente ou não inteiro (ex.: `1.5`, texto): `erro` `comando_invalido`. Em todos os casos o servidor também emite `estado_sync`.
+- `config_zoom` em câmera sem zoom contínuo (`zoom.min == zoom.max`): `erro` `nao_suportado` (checado antes da faixa). `zoom` fora de `min..max`: `erro` `valor_fora_da_faixa` (o zoom atual é mantido). `zoom` ausente, não numérico ou não finito: `erro` `comando_invalido`. Em todos os casos o servidor também emite `estado_sync`.
 - `config_ring_light` só tem efeito visual no celular; `ligado:true` pode ser aceito com qualquer câmera, mas a UI do app o oferece com a frontal.
 
 ### 2.4 Resumo de prioridades (regras de domínio)

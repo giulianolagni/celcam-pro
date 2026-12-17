@@ -100,6 +100,8 @@ data class PerfilCamera(
     val maxEv: Int = 0,
     /** `CONTROL_AE_COMPENSATION_STEP`: tamanho de cada passo em EV (ex.: 0.3333, 0.5). */
     val passoEv: Double = 0.0,
+    /** Zoom máximo extra do usuário sobre a lente (`1.0` = sem zoom contínuo); ver [ZoomCamera]. */
+    val zoomMaximoUsuario: Float = 1f,
 ) {
     /** Mesma câmera aberta e mesmo roteamento físico: troca fluida só por zoom. */
     fun mesmaSessaoQue(outro: PerfilCamera?): Boolean =
@@ -268,6 +270,19 @@ data class EstadoExposicao(
     }
 }
 
+/**
+ * Zoom contínuo (`estado_sync.zoom`), relativo à lente ativa. `min == max` = não suportado.
+ */
+data class EstadoZoom(
+    val atual: Double = 1.0,
+    val min: Double = 1.0,
+    val max: Double = 1.0,
+) {
+    val suportado: Boolean get() = max > min
+
+    val rotulo: String get() = ZoomCamera.formatar(atual)
+}
+
 enum class TipoConexao(val valor: String) {
     USB("usb"),
     WIFI("wifi"),
@@ -294,6 +309,7 @@ data class EstadoWebcam(
     val dim: EstadoDim = EstadoDim(),
     val foco: EstadoFoco = EstadoFoco(),
     val exposicao: EstadoExposicao = EstadoExposicao(),
+    val zoom: EstadoZoom = EstadoZoom(),
     val dispositivo: EstadoDispositivo = EstadoDispositivo(),
 ) {
     val perfilAtivo: PerfilCamera? get() = cameras.firstOrNull { it.id == cameraAtiva }

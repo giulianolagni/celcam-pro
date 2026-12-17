@@ -266,3 +266,47 @@ def test_exposicao_escurece_e_clareia_a_cena():
         return float(sim.renderizar_cena(s.snapshot_render(), 0.0, 320, 180).mean())
 
     assert media(-6) < media(0) < media(6)
+
+
+# --------------------------------------------------------------------- zoom
+
+def test_zoom_snapshot_validacoes_e_reset_na_troca():
+    s = sim.EstadoCelular()
+    assert s.snapshot(1)["zoom"] == {"atual": 1.0, "min": 1.0, "max": 4.0}
+    for bom in (2.5, 4, 1.0):
+        extras, _ = s.aplicar({"tipo": "config_zoom", "zoom": bom})
+        assert not extras and s.snapshot(2)["zoom"]["atual"] == float(bom)
+    s.aplicar({"tipo": "config_zoom", "zoom": 3.0})
+    for ruim, codigo in ((4.01, "valor_fora_da_faixa"), (0.9, "valor_fora_da_faixa"),
+                         (float("nan"), "valor_fora_da_faixa"), ("2", "comando_invalido"),
+                         (True, "comando_invalido"), (None, "comando_invalido")):
+        extras, _ = s.aplicar({"tipo": "config_zoom", "zoom": ruim})
+        assert _erros(extras) == [codigo] and extras[0]["comando"] == "config_zoom"
+        assert s.zoom == 3.0
+    extras, _ = s.aplicar({"tipo": "config_zoom"})
+    assert _erros(extras) == ["comando_invalido"]
+    s.aplicar({"tipo": "config_exposicao", "ev": 2})
+    assert s.zoom == 3.0  # outros controles não mexem no zoom
+    s.aplicar({"tipo": "inverter_camera"})
+    assert s.zoom == 1.0
+
+
+def test_aplicar_zoom_recorta_o_centro_e_reescala():
+    img = np.zeros((90, 160, 3), dtype=np.uint8)
+    img[:, 80:] = 200  # metade direita clara
+    assert sim.aplicar_zoom(img, 1.0) is img
+    z2 = sim.aplicar_zoom(img, 2.0)
+    assert z2.shape == img.shape
+    # recorte central x=40..120: 40 colunas escuras e 40 claras, esticadas para 160
+    assert z2[:, :79].max() == 0 and z2[:, 81:].min() == 200
+    z4 = sim.aplicar_zoom(img, 4.0)  # x=60..100
+    assert z4[:, :78].max() == 0 and z4[:, 82:].min() == 200
+
+
+def test_zoom_amplia_a_cena_e_mostra_indicador():
+    s = sim.EstadoCelular()
+    normal = sim.renderizar_cena(s.snapshot_render(), 0.0, 320, 180)
+    s.zoom = 3.0
+    ampliada = sim.renderizar_cena(s.snapshot_render(), 0.0, 320, 180)
+    assert ampliada.shape == normal.shape
+    assert float(np.abs(ampliada.astype(int) - normal.astype(int)).mean()) > 5

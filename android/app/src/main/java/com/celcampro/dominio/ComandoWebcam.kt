@@ -79,6 +79,11 @@ sealed interface ComandoWebcam {
     data class ConfigExposicao(val ev: Int) : ComandoWebcam {
         override val tipo get() = "config_exposicao"
     }
+
+    /** Zoom contínuo em razão sobre a lente ativa (`zoom.min..zoom.max`); `1.0` = reset. */
+    data class ConfigZoom(val zoom: Double) : ComandoWebcam {
+        override val tipo get() = "config_zoom"
+    }
 }
 
 /** Códigos de `erro.codigo` do protocolo. */

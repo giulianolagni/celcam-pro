@@ -26,6 +26,7 @@ import com.celcampro.dominio.PerfilCamera
 import com.celcampro.dominio.Resolucao
 import com.celcampro.dominio.ResultadoFoco
 import com.celcampro.dominio.Retangulo
+import com.celcampro.dominio.ZoomCamera
 import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -92,6 +93,7 @@ class MotorCamera2(contexto: Context) {
     private var flashLigado = false
     private var nivelFlash = 1
     private var ev = 0
+    private var zoomUsuario = 1f
     private var modoFoco = ModoFocoMotor.CONTINUO
     private var regiao: MeteringRectangle? = null
     private var aeTravado = false
@@ -123,6 +125,7 @@ class MotorCamera2(contexto: Context) {
         val sessaoAtual = sessao
         // A máquina de estado volta a compensação para 0 ao trocar de lente.
         ev = 0
+        zoomUsuario = 1f
         if (sessaoAtual != null && novo.mesmaSessaoQue(atual)) {
             perfil = novo
             resetarFoco()
@@ -188,6 +191,18 @@ class MotorCamera2(contexto: Context) {
      */
     suspend fun configurarExposicao(novoEv: Int) = executar {
         ev = novoEv
+        atualizarRepeticao()
+    }
+
+    // ---------------------------------------------------------------- zoom
+
+    /**
+     * Aplica o zoom contínuo ([novoZoom], razão sobre a lente do perfil) no `RepeatingRequest`:
+     * `CONTROL_ZOOM_RATIO` na API 30+ ou `SCALER_CROP_REGION` centralizado na API 26–29. O foco
+     * por ponto seguinte já usa o recorte atual (ver [regiaoCorteAtual]).
+     */
+    suspend fun configurarZoom(novoZoom: Float) = executar {
+        zoomUsuario = novoZoom.coerceAtLeast(1f)
         atualizarRepeticao()
     }
 
@@ -412,7 +427,10 @@ class MotorCamera2(contexto: Context) {
             c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) != null
         ) {
             val faixa = c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)!!
-            b.set(CaptureRequest.CONTROL_ZOOM_RATIO, p.zoom.coerceIn(faixa.lower, faixa.upper))
+            b.set(
+                CaptureRequest.CONTROL_ZOOM_RATIO,
+                ZoomCamera.razaoEfetiva(p.zoom, zoomUsuario).coerceIn(faixa.lower, faixa.upper),
+            )
         } else {
             b.set(CaptureRequest.SCALER_CROP_REGION, regiaoCorteAtual(c).paraRect())
         }
@@ -451,16 +469,21 @@ class MotorCamera2(contexto: Context) {
         return b.build()
     }
 
-    /** Região de corte efetiva no sistema do array ativo (array inteiro quando há CONTROL_ZOOM_RATIO). */
+    /** Região de corte efetiva (recorte central `array / razão do zoom`) no sistema do array ativo. */
     private fun regiaoCorteAtual(c: CameraCharacteristics): Retangulo {
         val array = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
             ?: return Retangulo.deTamanho(resolucaoStream.largura, resolucaoStream.altura)
         val usaZoomRatio = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
             c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) != null
-        if (usaZoomRatio) return Retangulo.deTamanho(array.width(), array.height())
-        val maxDigital = c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
-        val zoom = (perfil?.zoom ?: 1f).coerceIn(1f, maxDigital.coerceAtLeast(1f))
-        return MapeadorFoco.regiaoCorteParaZoom(array.width(), array.height(), zoom)
+        val razao = ZoomCamera.razaoEfetiva(perfil?.zoom ?: 1f, zoomUsuario)
+        // Com CONTROL_ZOOM_RATIO o SCALER_CROP_REGION fica livre (array inteiro), mas o campo visto
+        // é o recorte central array/razão: o foco por toque/clique usa esse mesmo recorte.
+        val limite = if (usaZoomRatio) {
+            c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper ?: razao
+        } else {
+            c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+        }
+        return MapeadorFoco.regiaoCorteParaZoom(array.width(), array.height(), razao.coerceIn(1f, limite.coerceAtLeast(1f)))
     }
 
     /** `SCALER_CROP_REGION` usa o sistema do array ativo; o Rect fica nesse mesmo sistema. */
