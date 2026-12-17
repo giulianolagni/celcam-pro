@@ -289,6 +289,7 @@ class PainelControles(QWidget):
     """Controles da câmera. Emite comandos em ``comando`` e reflete ``estado_sync``."""
 
     comando = Signal(dict)
+    restaurar_padrao = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -306,6 +307,7 @@ class PainelControles(QWidget):
             self._card_foco(),
             self._card_exposicao(),
             self._card_zoom(),
+            self._card_perfil(),
         ):
             raiz.addWidget(card)
         raiz.addStretch(1)
@@ -490,6 +492,15 @@ class PainelControles(QWidget):
         lay.addWidget(self.btn_zoom_reset)
         self.lbl_zoom = rotulo_secundario("")
         lay.addWidget(self.lbl_zoom)
+        return card
+
+    def _card_perfil(self) -> QFrame:
+        card, lay = criar_card("Perfil")
+        lay.addWidget(rotulo_secundario("As preferências são salvas e reaplicadas ao reconectar este celular."))
+        self.btn_restaurar_padrao = QPushButton("Restaurar padrão")
+        self.btn_restaurar_padrao.setToolTip("Apaga o perfil salvo deste celular e volta aos valores padrão")
+        self.btn_restaurar_padrao.clicked.connect(self.restaurar_padrao)
+        lay.addWidget(self.btn_restaurar_padrao)
         return card
 
     # ------------------------------------------------------------ ações
