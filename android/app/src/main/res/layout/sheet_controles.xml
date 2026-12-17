@@ -428,6 +428,63 @@
                         android:text="@string/exposicao_reset" />
                 </LinearLayout>
             </LinearLayout>
+
+            <!-- Zoom contínuo: oculto quando a câmera ativa não suporta (min == max). -->
+            <LinearLayout
+                android:id="@+id/blocoZoom"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/espaco_16"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:textAppearance="@style/TextAppearance.CelCamPro.Corpo"
+                        android:text="@string/zoom_titulo" />
+
+                    <TextView
+                        android:id="@+id/textoZoom"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textAppearance="@style/TextAppearance.CelCamPro.ValorNumerico" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderZoom"
+                        style="@style/Widget.CelCamPro.Slider"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:contentDescription="@string/zoom_titulo"
+                        android:valueFrom="1"
+                        android:valueTo="2" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/botaoZoomReset"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="@dimen/espaco_8"
+                        android:contentDescription="@string/zoom_reset_descricao"
+                        android:fontFeatureSettings="tnum"
+                        android:minHeight="@dimen/altura_alvo_toque"
+                        android:text="@string/zoom_reset" />
+                </LinearLayout>
+            </LinearLayout>
         </LinearLayout>
 
         <View

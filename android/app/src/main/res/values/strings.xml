@@ -94,6 +94,9 @@
     <string name="exposicao_titulo">Exposição</string>
     <string name="exposicao_reset">0 EV</string>
     <string name="exposicao_reset_descricao">Zerar a compensação de exposição</string>
+    <string name="zoom_titulo">Zoom</string>
+    <string name="zoom_reset">1.0x</string>
+    <string name="zoom_reset_descricao">Voltar o zoom para 1.0x</string>
     <string name="dim_ligado">Dim Screen ligado</string>
     <string name="dim_timer">Escurecer sozinho após inatividade</string>
     <string name="dim_timer_desligado">Desligado</string>

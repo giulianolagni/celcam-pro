@@ -48,6 +48,7 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
                 cameraAtiva = "",
                 flash = base.flash.copy(ligado = false, maximo = 0),
                 exposicao = EstadoExposicao(),
+                zoom = EstadoZoom(),
             )
         } else {
             ativar(base, ativa, mesmoPerfil = ativa.id == e.cameraAtiva)
@@ -87,6 +88,10 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
                 },
             ) to null
             is ComandoWebcam.ConfigExposicao -> configExposicao(e, comando)
+            is ComandoWebcam.ConfigZoom -> configZoom(e, comando)
+            is ComandoWebcam.ConfigProtecaoTermica -> e.copy(
+                dispositivo = e.dispositivo.copy(protecaoTermicaAtiva = comando.ativa),
+            ) to null
         }
         _estado.value = novo
         erro?.copy(comando = comando.tipo)
@@ -105,7 +110,11 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
     /** Atualiza a telemetria do aparelho (bateria, temperatura, tipo de conexão). */
     fun atualizarDispositivo(dispositivo: EstadoDispositivo) = synchronized(trava) {
         _estado.value = _estado.value.copy(
-            dispositivo = dispositivo.copy(bateriaPct = dispositivo.bateriaPct.coerceIn(0, 100)),
+            dispositivo = dispositivo.copy(
+                bateriaPct = dispositivo.bateriaPct.coerceIn(0, 100),
+                // A proteção só muda por comando; a telemetria não a sobrescreve.
+                protecaoTermicaAtiva = _estado.value.dispositivo.protecaoTermicaAtiva,
+            ),
         )
     }
 
@@ -166,7 +175,15 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
             video = ajustarVideo(e.video, perfil),
             foco = if (mesmoPerfil) e.foco else EstadoFoco(ModoFoco.CONTINUO),
             exposicao = exposicaoDo(perfil, if (mesmoPerfil) e.exposicao.ev else 0),
+            zoom = zoomDo(perfil, if (mesmoPerfil) e.zoom.atual else 1.0),
         )
+    }
+
+    /** Faixa `1.0..zoomMaximoUsuario` do [perfil]; [atual] limitado à faixa (sem suporte: `1.0..1.0`). */
+    private fun zoomDo(perfil: PerfilCamera, atual: Double): EstadoZoom {
+        val maximo = perfil.zoomMaximoUsuario.toDouble()
+        if (!(maximo > 1.0)) return EstadoZoom()
+        return EstadoZoom(atual = atual.coerceIn(1.0, maximo), min = 1.0, max = maximo)
     }
 
     /** Faixa e passo do [perfil]; [ev] limitado à faixa (sem suporte: faixa vazia e `ev = 0`). */
@@ -300,6 +317,19 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
             return e to erroFaixa("ev deve estar em ${x.minEv}..${x.maxEv} (recebido ${c.ev})")
         }
         return e.copy(exposicao = x.copy(ev = c.ev)) to null
+    }
+
+    // ---------------------------------------------------------------- zoom
+
+    private fun configZoom(e: EstadoWebcam, c: ComandoWebcam.ConfigZoom): Pair<EstadoWebcam, ErroComando?> {
+        val z = e.zoom
+        if (!z.suportado) {
+            return e to ErroComando(CodigoErro.NAO_SUPORTADO, "A câmera ativa não suporta zoom contínuo")
+        }
+        if (c.zoom.isNaN() || c.zoom !in z.min..z.max) {
+            return e to erroFaixa("zoom deve estar em ${z.min}..${z.max} (recebido ${c.zoom})")
+        }
+        return e.copy(zoom = z.copy(atual = c.zoom)) to null
     }
 
     // ---------------------------------------------------------------- foco

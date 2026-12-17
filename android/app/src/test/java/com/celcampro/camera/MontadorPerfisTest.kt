@@ -116,6 +116,20 @@ class MontadorPerfisTest {
     }
 
     @Test
+    fun `faixa de zoom do usuario depende do alcance da camera e da razao da lente`() {
+        val perfis = MontadorPerfis.montar(listOf(s24Traseira, s24Frontal), s24Fisicas)
+        // Alcance 10x: tele 3x sobra 3.3x; ultra-wide e principal batem no teto de 8x.
+        assertEquals(3.3f, perfis.porId(IdsCamera.TRAS_TELE).zoomMaximoUsuario, 1e-4f)
+        assertEquals(8f, perfis.porId(IdsCamera.TRAS_PRINCIPAL).zoomMaximoUsuario, 1e-4f)
+        assertEquals(8f, perfis.porId(IdsCamera.TRAS_ULTRA_WIDE).zoomMaximoUsuario, 1e-4f)
+        // Frontal fechada (1.25x) em câmera que alcança 8x: 6.4x.
+        assertEquals(6.4f, perfis.porId(IdsCamera.FRONTAL_FECHADA).zoomMaximoUsuario, 1e-4f)
+        // Sem faixa de zoom nem recorte digital (API < 30 sem zoom): sem suporte.
+        val semZoom = MontadorPerfis.montar(listOf(lente("0", PosicaoCamera.TRASEIRA, 24f, zoomDigital = 1f), s24Frontal))
+        assertEquals(1f, semZoom.porId(IdsCamera.TRAS_PRINCIPAL).zoomMaximoUsuario, 0f)
+    }
+
+    @Test
     fun `sem caracteristicas fisicas a ultra-wide vem do zoom minimo da camera logica`() {
         val semFisicos = s24Traseira.copy(idsFisicos = emptyList())
         val perfis = MontadorPerfis.montar(listOf(semFisicos, s24Frontal))

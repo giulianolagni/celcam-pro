@@ -257,8 +257,10 @@ object CodecControle {
                 origem = OrigemFoco.PC,
             )
             "foco_auto" -> ComandoWebcam.FocoAuto
+            "config_protecao_termica" -> ComandoWebcam.ConfigProtecaoTermica(l.boolObrigatorio("ativa"))
             "foco_travar" -> ComandoWebcam.FocoTravar(l.boolOpc("travar") ?: true)
             "config_exposicao" -> ComandoWebcam.ConfigExposicao(l.intObrigatorio("ev"))
+            "config_zoom" -> ComandoWebcam.ConfigZoom(l.numeroObrigatorio("zoom"))
             else -> throw CampoInvalido(CodigoErro.COMANDO_INVALIDO, "tipo de comando desconhecido: $tipo")
         }
         return LeituraControle.Comando(comando, l.aviso)
@@ -273,6 +275,11 @@ object CodecControle {
 
         private fun avisar(codigo: CodigoErro, mensagem: String) {
             if (aviso == null) aviso = ErroComando(codigo, mensagem, tipo)
+        }
+
+        fun boolObrigatorio(nome: String): Boolean {
+            val v = campos[nome] ?: throw CampoInvalido(CodigoErro.COMANDO_INVALIDO, "campo obrigatório ausente: $nome")
+            return v as? Boolean ?: throw CampoInvalido(CodigoErro.COMANDO_INVALIDO, "$nome deve ser booleano")
         }
 
         fun boolOpc(nome: String): Boolean? {
@@ -432,11 +439,18 @@ object CodecControle {
             "max_ev" to e.exposicao.maxEv,
             "passo" to arredondar4Casas(e.exposicao.passo),
         ),
+        "zoom" to linkedMapOf(
+            "atual" to arredondar4Casas(e.zoom.atual),
+            "min" to arredondar4Casas(e.zoom.min),
+            "max" to arredondar4Casas(e.zoom.max),
+        ),
         "dispositivo" to linkedMapOf(
             "bateria_pct" to e.dispositivo.bateriaPct.coerceIn(0, 100),
             "carregando" to e.dispositivo.carregando,
             "temperatura_c" to arredondar1Casa(e.dispositivo.temperaturaC),
             "conexao" to e.dispositivo.conexao.valor,
+            "alerta_termico" to e.dispositivo.alertaTermico.valor,
+            "protecao_termica" to e.dispositivo.protecaoTermicaAtiva,
         ),
     )
 

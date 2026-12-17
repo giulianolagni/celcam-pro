@@ -39,6 +39,7 @@ _ROTULOS_TEMPERATURA = {"quente": "Quente", "neutra": "Neutra", "fria": "Fria"}
 _BITRATES_KBPS = (2000, 5000, 10000, 18000)
 _TIMERS_DIM = {0: "Sem timer", 30: "30 s", 60: "60 s"}
 _ATRASO_SLIDER_MS = 70
+_PASSOS_ZOOM = 10  # o slider de zoom é inteiro, em décimos de x
 
 
 # --------------------------------------------------------------------- helpers
@@ -288,6 +289,7 @@ class PainelControles(QWidget):
     """Controles da câmera. Emite comandos em ``comando`` e reflete ``estado_sync``."""
 
     comando = Signal(dict)
+    restaurar_padrao = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -304,6 +306,8 @@ class PainelControles(QWidget):
             self._card_imagem(),
             self._card_foco(),
             self._card_exposicao(),
+            self._card_zoom(),
+            self._card_perfil(),
         ):
             raiz.addWidget(card)
         raiz.addStretch(1)
@@ -389,6 +393,13 @@ class PainelControles(QWidget):
             linha.addWidget(rotulo_secundario(texto), 1)
             linha.addWidget(combo, 2)
             lay.addLayout(linha)
+        self.btn_protecao_termica = botao_alternar(
+            "Proteção térmica",
+            lambda marcado: self.comando.emit(proto.cmd_config_protecao_termica(marcado)),
+            "Reduz FPS e resolução do celular automaticamente em superaquecimento (>= 45 °C).",
+        )
+        self.btn_protecao_termica.setChecked(True)
+        lay.addWidget(self.btn_protecao_termica)
         self.combo_resolucao.activated.connect(self._escolheu_resolucao)
         self.combo_fps.activated.connect(
             lambda i: self.comando.emit(proto.cmd_config_video(fps=self.combo_fps.itemData(i)))
@@ -464,7 +475,38 @@ class PainelControles(QWidget):
         lay.addWidget(self.lbl_ev)
         return card
 
+    def _card_zoom(self) -> QFrame:
+        card, lay = criar_card("Zoom")
+        self._zoom = proto.ZoomEstado()
+        # O SliderRotulado é inteiro: o zoom trabalha em décimos (10 = 1.0x).
+        self.slider_zoom = SliderRotulado(10, 10)
+        self.slider_zoom.valor.setMinimumWidth(64)
+        self.slider_zoom.definir_formatador(lambda v: proto.formatar_zoom(v / _PASSOS_ZOOM))
+        self.slider_zoom.valor_confirmado.connect(
+            lambda n: self.comando.emit(proto.cmd_config_zoom(n / _PASSOS_ZOOM))
+        )
+        self.btn_zoom_reset = QPushButton("1.0x")
+        self.btn_zoom_reset.setToolTip("Volta o zoom para 1.0x")
+        self.btn_zoom_reset.clicked.connect(self.resetar_zoom)
+        lay.addWidget(self.slider_zoom)
+        lay.addWidget(self.btn_zoom_reset)
+        self.lbl_zoom = rotulo_secundario("")
+        lay.addWidget(self.lbl_zoom)
+        return card
+
+    def _card_perfil(self) -> QFrame:
+        card, lay = criar_card("Perfil")
+        lay.addWidget(rotulo_secundario("As preferências são salvas e reaplicadas ao reconectar este celular."))
+        self.btn_restaurar_padrao = QPushButton("Restaurar padrão")
+        self.btn_restaurar_padrao.setToolTip("Apaga o perfil salvo deste celular e volta aos valores padrão")
+        self.btn_restaurar_padrao.clicked.connect(self.restaurar_padrao)
+        lay.addWidget(self.btn_restaurar_padrao)
+        return card
+
     # ------------------------------------------------------------ ações
+    def resetar_zoom(self) -> None:
+        self.comando.emit(proto.cmd_config_zoom(1.0))
+
     def resetar_exposicao(self) -> None:
         self.comando.emit(proto.cmd_config_exposicao(0))
 
@@ -551,6 +593,8 @@ class PainelControles(QWidget):
         _selecionar(self.combo_dim, int(dim.get("timer_s", 0)), f"{dim.get('timer_s', 0)} s")
         self._refletir_foco()
         self._refletir_exposicao(estado)
+        self._refletir_zoom(estado)
+        self.btn_protecao_termica.setChecked(proto.ler_protecao_termica(estado))
 
     def _refletir_exposicao(self, estado: dict) -> None:
         exp = proto.ler_exposicao(estado)
@@ -560,6 +604,15 @@ class PainelControles(QWidget):
         self.slider_ev.setEnabled(exp.suportada)
         self.btn_ev_reset.setEnabled(exp.suportada and exp.ev != 0)
         self.lbl_ev.setText("" if exp.suportada else "A câmera ativa não suporta compensação de exposição.")
+
+    def _refletir_zoom(self, estado: dict) -> None:
+        z = proto.ler_zoom(estado)
+        self._zoom = z
+        self.slider_zoom.definir_faixa(round(z.min * _PASSOS_ZOOM), round(z.max * _PASSOS_ZOOM))
+        self.slider_zoom.definir_valor(round(z.atual * _PASSOS_ZOOM))
+        self.slider_zoom.setEnabled(z.suportado)
+        self.btn_zoom_reset.setEnabled(z.suportado and abs(z.atual - 1.0) > 1e-6)
+        self.lbl_zoom.setText("" if z.suportado else "A câmera ativa não suporta zoom contínuo.")
 
     def _atualizar_cameras(self, cameras: list[dict]) -> None:
         ids = [c.get("id", "") for c in cameras]

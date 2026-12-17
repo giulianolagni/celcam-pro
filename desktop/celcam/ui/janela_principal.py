@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..atualizacao import atualizador as upd
+from ..perfil import RepositorioPerfis
 from ..rede import protocolo as proto
 from ..rede.cliente import CONECTADO, DESCONECTADO, ClienteCelCam
 from ..rede.descoberta import DispositivoWifi
@@ -75,6 +76,21 @@ def formatar_telemetria(
     }
 
 
+def formatar_alerta_termico(estado: dict | None) -> tuple[str, str]:
+    """Texto e nível do banner térmico; ``("", "ok")`` quando o alerta é ``normal`` (função pura)."""
+    alerta = proto.ler_alerta_termico(estado)
+    if alerta == "normal":
+        return "", "ok"
+    disp = (estado or {}).get("dispositivo") or {}
+    temp = disp.get("temperatura_c")
+    graus = f" ({temp:.1f} °C)" if isinstance(temp, (int, float)) else ""
+    if alerta == "quente":
+        return f"Celular aquecido{graus}. Se possível, reduza a carga ou melhore a ventilação.", "aviso"
+    if proto.ler_protecao_termica(estado):
+        return f"Superaquecimento{graus}: proteção térmica ativa, FPS e resolução reduzidos até esfriar.", "critico"
+    return f"Superaquecimento{graus} com a proteção térmica desligada. Ative-a no card Vídeo.", "critico"
+
+
 def criar_icone_app() -> QIcon:
     """Ícone do app desenhado em código (lente em fundo escuro), sem depender de arquivos externos."""
     lado = 64
@@ -108,6 +124,7 @@ class JanelaPrincipal(QMainWindow):
         iniciar_servicos: bool = True,
         verificar_atualizacao: bool = False,
         atualizador: upd.Atualizador | None = None,
+        perfis: RepositorioPerfis | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -121,6 +138,8 @@ class JanelaPrincipal(QMainWindow):
         self._usb_pendente = False
         self._conexao_texto = DESCONECTADO
         self._fps_webcam = _FPS_WEBCAM_PADRAO
+        self.perfis = perfis or RepositorioPerfis()
+        self._perfil_reaplicado = False  # só captura/salva depois de reaplicar o perfil da sessão
 
         self.processador = ProcessadorFrame(largura_saida, altura_saida)
         self.webcam: WebcamVirtual | None = WebcamVirtual() if usar_webcam else None
@@ -180,6 +199,15 @@ class JanelaPrincipal(QMainWindow):
         self.btn_ativar_webcam.hide()
         lay_banner.addWidget(self.btn_ativar_webcam)
         esquerda.addWidget(self.banner)
+        self.banner_termico = QFrame()
+        self.banner_termico.setObjectName("banner")
+        lay_termico = QHBoxLayout(self.banner_termico)
+        lay_termico.setContentsMargins(tema.ESPACO_G, tema.ESPACO_M, tema.ESPACO_G, tema.ESPACO_M)
+        self.lbl_banner_termico = QLabel("")
+        self.lbl_banner_termico.setWordWrap(True)
+        lay_termico.addWidget(self.lbl_banner_termico, 1)
+        self.banner_termico.hide()
+        esquerda.addWidget(self.banner_termico)
         self.preview = PreviewWidget()
         esquerda.addWidget(self.preview, 1)
         raiz.addLayout(esquerda, 1)
@@ -217,6 +245,7 @@ class JanelaPrincipal(QMainWindow):
         self.painel_conexao.conectar_wifi.connect(self._conectar_wifi)
         self.painel_conexao.desconectar.connect(self.desconectar)
         self.painel_controles.comando.connect(self.enviar_comando)
+        self.painel_controles.restaurar_padrao.connect(self.restaurar_padrao)
         self.preview.foco_solicitado.connect(lambda x, y: self.enviar_comando(proto.cmd_foco_ponto(x, y)))
         self.preview.foco_auto_solicitado.connect(self.painel_controles.voltar_af_continuo)
         self._definir_banner(StatusWebcam())
@@ -321,6 +350,7 @@ class JanelaPrincipal(QMainWindow):
         adaptador.video.connect(self._ao_video)
         adaptador.frame_disponivel.connect(self._mostrar_frame)
         self._adaptador = adaptador
+        self._perfil_reaplicado = False
         self.preview.limpar_imagem("Conectando…", f"{host}:{porta_controle}")
         adaptador.conectar()
 
@@ -356,6 +386,8 @@ class JanelaPrincipal(QMainWindow):
 
     def _ao_estado_sync(self, estado: dict) -> None:
         self._estado = estado
+        self._tratar_perfil(estado)
+        self._definir_banner_termico(estado)
         self.painel_controles.aplicar_estado(estado)
         self.preview.definir_grid(estado.get("grid", "desligado"))
         self.preview.definir_enquadramento((estado.get("orientacao") or {}).get("enquadramento", "fit"))
@@ -364,6 +396,23 @@ class JanelaPrincipal(QMainWindow):
             self._fps_webcam = fps
             self._iniciar_webcam(fps)
         self._atualizar_telemetria()
+
+    def _tratar_perfil(self, estado: dict) -> None:
+        """1º sync da conexão: reaplica o perfil salvo; depois, salva as mudanças automaticamente."""
+        try:
+            if not self._perfil_reaplicado:
+                self._perfil_reaplicado = True
+                for cmd in self.perfis.comandos_reaplicacao(estado):
+                    self.enviar_comando(cmd)
+            else:
+                self.perfis.salvar_estado(estado)
+        except Exception:  # noqa: BLE001 - perfil nunca derruba a UI
+            log.exception("Falha ao tratar o perfil salvo")
+
+    def restaurar_padrao(self) -> None:
+        """Apaga o perfil do aparelho e envia os comandos do padrão."""
+        for cmd in self.perfis.comandos_restaurar_padrao(self._estado):
+            self.enviar_comando(cmd)
 
     def _ao_evento_foco(self, d: dict) -> None:
         if d.get("origem") == "celular":
@@ -434,6 +483,17 @@ class JanelaPrincipal(QMainWindow):
         if self.webcam is not None:
             self._status_webcam = self.webcam.status
         self._definir_banner(self._status_webcam)
+
+    def _definir_banner_termico(self, estado: dict | None) -> None:
+        """Mostra o aviso de temperatura quando ``alerta_termico`` não é ``normal``."""
+        texto, nivel = formatar_alerta_termico(estado)
+        self.banner_termico.setVisible(bool(texto))
+        if not texto:
+            return
+        self.lbl_banner_termico.setText(texto)
+        self.banner_termico.setProperty("nivel", nivel)
+        self.banner_termico.style().unpolish(self.banner_termico)
+        self.banner_termico.style().polish(self.banner_termico)
 
     def _definir_banner(self, status: StatusWebcam) -> None:
         mostrar_botao = False

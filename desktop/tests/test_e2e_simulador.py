@@ -486,3 +486,23 @@ def test_exposicao_e2e_altera_brilho_erros_e_reset_na_troca_de_camera(sessao):
     sessao.esperar(lambda: any(e["codigo"] == "comando_invalido" for e in sessao.erros), "erro comando_invalido")
     sessao.comandar(p.cmd_trocar_camera("tras_tele"), lambda e: e["camera_ativa"] == "tras_tele", "troca")
     assert sessao.estado["exposicao"]["ev"] == 0
+
+
+# ----------------------------------------------------------------- zoom
+
+def test_zoom_e2e_amplia_cena_erros_e_reset_na_troca_de_camera(sessao):
+    assert sessao.estado["zoom"] == {"atual": 1.0, "min": 1.0, "max": 4.0}
+    base = sessao.ultimo[0].astype(int)
+    sessao.comandar(p.cmd_config_zoom(3.0), lambda e: e["zoom"]["atual"] == 3.0, "zoom 3x")
+    sessao.esperar(
+        lambda: sessao.ultimo[0].shape == base.shape
+        and float(abs(sessao.ultimo[0].astype(int) - base).mean()) > 5,
+        "cena ampliada",
+    )
+    sessao.enviar(p.cmd_config_zoom(9.0))
+    sessao.esperar(lambda: any(e["codigo"] == "valor_fora_da_faixa" for e in sessao.erros), "erro de faixa")
+    assert sessao.estado["zoom"]["atual"] == 3.0
+    sessao.enviar({"tipo": "config_zoom", "zoom": "x"})
+    sessao.esperar(lambda: any(e["codigo"] == "comando_invalido" for e in sessao.erros), "erro comando_invalido")
+    sessao.comandar(p.cmd_trocar_camera("tras_tele"), lambda e: e["camera_ativa"] == "tras_tele", "troca")
+    assert sessao.estado["zoom"]["atual"] == 1.0

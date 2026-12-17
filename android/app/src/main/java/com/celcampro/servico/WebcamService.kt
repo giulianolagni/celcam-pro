@@ -33,6 +33,7 @@ import com.celcampro.dominio.EstadoDispositivo
 import com.celcampro.dominio.EstadoWebcam
 import com.celcampro.dominio.LeituraBateria
 import com.celcampro.dominio.MaquinaEstadoWebcam
+import com.celcampro.dominio.MonitorTermico
 import com.celcampro.dominio.ModoFoco
 import com.celcampro.dominio.ParametrosVideo
 import com.celcampro.dominio.PerfilCamera
@@ -102,6 +103,7 @@ class WebcamService : Service() {
     private var anunciador: AnunciadorMdns? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var telemetria: Job? = null
+    private val monitorTermico = MonitorTermico()
 
     /** Serializa tudo que mexe nas superfícies/encoder (início, reconfiguração, preview). */
     private val mutexCaptura = Mutex()
@@ -296,6 +298,7 @@ class WebcamService : Service() {
         // Estado inicial de flash/foco já na câmera recém-aberta.
         motor.configurarFlash(estado.flash.ligado, estado.flash.nivel)
         motor.configurarExposicao(estado.exposicao.ev)
+        motor.configurarZoom(estado.zoom.atual.toFloat())
     }
 
     private fun novoCodificador() = CodificadorVideo(
@@ -335,9 +338,11 @@ class WebcamService : Service() {
     private suspend fun aplicarDiferencas(motor: MotorCamera2, a: EstadoWebcam, n: EstadoWebcam) {
         val trocouCamera = n.cameraAtiva != a.cameraAtiva
         if (trocouCamera) trocarCamera(motor, a, n)
+        if (n.dispositivo.protecaoTermicaAtiva != a.dispositivo.protecaoTermicaAtiva) avaliarTermico()
         if (n.video != videoAplicado) mutexCaptura.withLock { reconfigurarVideo(motor, n) }
         if (trocouCamera || n.flash != a.flash) motor.configurarFlash(n.flash.ligado, n.flash.nivel)
         if (trocouCamera || n.exposicao.ev != a.exposicao.ev) motor.configurarExposicao(n.exposicao.ev)
+        if (trocouCamera || n.zoom.atual != a.zoom.atual) motor.configurarZoom(n.zoom.atual.toFloat())
         if (n.foco != a.foco) aplicarFoco(motor, a, n)
     }
 
@@ -464,6 +469,7 @@ class WebcamService : Service() {
                     atualizarDispositivo {
                         it.copy(bateriaPct = l.pct, carregando = l.carregando, temperaturaC = l.temperaturaC)
                     }
+                    avaliarTermico()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -474,8 +480,24 @@ class WebcamService : Service() {
         }
     }
 
+    /** Reavalia o alerta térmico (histerese) e, com a proteção ativa, reduz/restaura FPS e resolução. */
+    private fun avaliarTermico() {
+        val e = maquina.atual
+        val perfil = e.perfilAtivo
+        val r = monitorTermico.avaliar(
+            temperaturaC = e.dispositivo.temperaturaC,
+            protecaoAtiva = e.dispositivo.protecaoTermicaAtiva,
+            videoAtual = e.video,
+            resolucoes = perfil?.let(::resolucoesDe) ?: Resolucao.PADRAO,
+            fpsSuportados = perfil?.let(::fpsDe) ?: ParametrosVideo.FPS_PERMITIDOS,
+        )
+        atualizarDispositivo { it.copy(alertaTermico = r.alerta) }
+        r.novoVideo?.let { maquina.atualizarVideoEfetivo(it) }
+    }
+
     private suspend fun acompanharConexao(servidor: ServidorStream) {
         servidor.conexao.collect { tipo -> atualizarDispositivo { it.copy(conexao = tipo) } }
+
     }
 
     /** Leitura-modificação-escrita atômica do bloco `dispositivo` (telemetria e rede escrevem nele). */

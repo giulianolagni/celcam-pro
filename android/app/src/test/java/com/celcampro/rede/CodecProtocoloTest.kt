@@ -9,6 +9,7 @@ import com.celcampro.dominio.EstadoDispositivo
 import com.celcampro.dominio.EstadoExposicao
 import com.celcampro.dominio.EstadoFlash
 import com.celcampro.dominio.EstadoWebcam
+import com.celcampro.dominio.EstadoZoom
 import com.celcampro.dominio.IdsCamera
 import com.celcampro.dominio.ModoGrid
 import com.celcampro.dominio.ModoOrientacao
@@ -308,7 +309,7 @@ class CodecProtocoloTest {
         assertEquals(1L, m["versao_protocolo"])
         assertEquals(7L, m["seq"])
         assertEquals(IdsCamera.TRAS_ULTRA_WIDE, m["camera_ativa"])
-        for (k in listOf("cameras", "flash", "ring_light", "espelho", "grid", "video", "orientacao", "dim", "foco", "exposicao", "dispositivo")) {
+        for (k in listOf("cameras", "flash", "ring_light", "espelho", "grid", "video", "orientacao", "dim", "foco", "exposicao", "zoom", "dispositivo")) {
             assertTrue("falta $k", m.containsKey(k))
         }
 
@@ -333,7 +334,10 @@ class CodecProtocoloTest {
         assertEquals(mapOf("modo" to "automatico", "enquadramento" to "fit", "rotacao_graus" to 0L), m.obj("orientacao"))
         assertEquals(mapOf("ligado" to false, "timer_s" to 0L), m.obj("dim"))
         assertEquals(
-            mapOf("bateria_pct" to 87L, "carregando" to true, "temperatura_c" to 33.5, "conexao" to "usb"),
+            mapOf(
+                "bateria_pct" to 87L, "carregando" to true, "temperatura_c" to 33.5, "conexao" to "usb",
+                "alerta_termico" to "normal", "protecao_termica" to true,
+            ),
             m.obj("dispositivo"),
         )
     }
@@ -378,6 +382,15 @@ class CodecProtocoloTest {
     }
 
     @Test
+    fun configProtecaoTermicaExigeBooleano() {
+        assertEquals(ComandoWebcam.ConfigProtecaoTermica(false), comando("""{"tipo":"config_protecao_termica","ativa":false}"""))
+        for (linha in listOf("""{"tipo":"config_protecao_termica"}""", """{"tipo":"config_protecao_termica","ativa":"sim"}""")) {
+            val r = CodecControle.interpretar(linha) as LeituraControle.Rejeitado
+            assertEquals(CodigoErro.COMANDO_INVALIDO, r.erro.codigo)
+        }
+    }
+
+    @Test
     fun configExposicaoEInterpretadoEExigeEvInteiro() {
         assertEquals(ComandoWebcam.ConfigExposicao(3), comando("""{"tipo":"config_exposicao","ev":3}"""))
         assertEquals(ComandoWebcam.ConfigExposicao(-6), comando("""{"tipo":"config_exposicao","ev":-6.0}"""))
@@ -396,6 +409,35 @@ class CodecProtocoloTest {
         }
         val enorme = CodecControle.interpretar("""{"tipo":"config_exposicao","ev":99999999999}""") as LeituraControle.Rejeitado
         assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, enorme.erro.codigo)
+    }
+
+    @Test
+    fun estadoSyncEmiteZoomComFaixaPadraoSemSuporte() {
+        val comZoom = estado.copy(zoom = EstadoZoom(atual = 2.5, min = 1.0, max = 3.2999999523))
+        val texto = String(CodecControle.linhaEstadoSync(1, comZoom), Charsets.UTF_8)
+        assertTrue(texto, texto.contains("\"zoom\":{\"atual\":2.5,\"min\":1.0,\"max\":3.3}"))
+        assertEquals(
+            mapOf("atual" to 1.0, "min" to 1.0, "max" to 1.0),
+            analisar(CodecControle.linhaEstadoSync(2, estado)).obj("zoom"),
+        )
+    }
+
+    @Test
+    fun configZoomEInterpretadoEExigeNumero() {
+        assertEquals(ComandoWebcam.ConfigZoom(2.5), comando("""{"tipo":"config_zoom","zoom":2.5}"""))
+        assertEquals(ComandoWebcam.ConfigZoom(3.0), comando("""{"tipo":"config_zoom","zoom":3}"""))
+        assertEquals(ComandoWebcam.ConfigZoom(1.0), comando("""{"tipo":"config_zoom","zoom":1.0,"extra":true}"""))
+
+        for (linha in listOf(
+            """{"tipo":"config_zoom"}""",
+            """{"tipo":"config_zoom","zoom":"2"}""",
+            """{"tipo":"config_zoom","zoom":null}""",
+            """{"tipo":"config_zoom","zoom":true}""",
+        )) {
+            val r = CodecControle.interpretar(linha) as LeituraControle.Rejeitado
+            assertEquals(linha, CodigoErro.COMANDO_INVALIDO, r.erro.codigo)
+            assertEquals("config_zoom", r.erro.comando)
+        }
     }
 
     @Test

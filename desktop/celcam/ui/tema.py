@@ -53,6 +53,7 @@ QLabel[titulo="true"] {{ color: {TEXTO_SECUNDARIO}; font-size: 8pt; font-weight:
 QLabel[numero="true"] {{ font-family: Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace; }}
 QFrame#banner {{ background: {SUPERFICIE}; border: 1px solid {CONTORNO}; border-radius: {RAIO_INTERNO}px; }}
 QFrame#banner[nivel="aviso"] {{ border-color: {AVISO}; }}
+QFrame#banner[nivel="critico"] {{ border-color: {ERRO}; }}
 QFrame#banner[nivel="ok"] {{ border-color: {CONTORNO}; }}
 QProgressBar {{ background: {SUPERFICIE_ALTA}; border: 1px solid {CONTORNO}; border-radius: {RAIO_SELO}px; }}
 QProgressBar::chunk {{ background: {ACENTO}; border-radius: {RAIO_SELO}px; }}

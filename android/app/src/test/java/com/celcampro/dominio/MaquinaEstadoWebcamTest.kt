@@ -362,6 +362,61 @@ class MaquinaEstadoWebcamTest {
         assertEquals(0, estado.exposicao.ev)
     }
 
+    private fun comZoom(maximo: Float, vararg semZoom: String) = camerasS24.map {
+        it.copy(zoomMaximoUsuario = if (it.id in semZoom) 1f else maximo)
+    }
+
+    @Test
+    fun `zoom inicial reflete a faixa da camera ativa e config_zoom aplica incluindo os limites`() {
+        assertEquals("sem zoomMaximoUsuario a câmera não suporta", EstadoZoom(), estado.zoom)
+        maquina.definirCameras(comZoom(4f))
+        assertEquals(EstadoZoom(atual = 1.0, min = 1.0, max = 4.0), estado.zoom)
+        for (v in listOf(2.5, 4.0, 1.0)) {
+            assertNull(maquina.aplicar(ComandoWebcam.ConfigZoom(v)))
+            assertEquals(v, estado.zoom.atual, 0.0)
+        }
+    }
+
+    @Test
+    fun `config_zoom fora da faixa ou nao finito gera valor_fora_da_faixa e mantem o zoom`() {
+        maquina.definirCameras(comZoom(4f))
+        maquina.aplicar(ComandoWebcam.ConfigZoom(2.0))
+        for (invalido in listOf(0.99, 4.01, -1.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+            val erro = maquina.aplicar(ComandoWebcam.ConfigZoom(invalido))
+            assertEquals("$invalido", CodigoErro.VALOR_FORA_DA_FAIXA, erro?.codigo)
+            assertEquals("config_zoom", erro?.comando)
+            assertEquals(2.0, estado.zoom.atual, 0.0)
+        }
+    }
+
+    @Test
+    fun `config_zoom em camera sem zoom gera nao_suportado antes de checar a faixa`() {
+        maquina.definirCameras(comZoom(4f, IdsCamera.FRONTAL_ABERTA))
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.FRONTAL_ABERTA))
+        assertFalse(estado.zoom.suportado)
+        assertEquals(CodigoErro.NAO_SUPORTADO, maquina.aplicar(ComandoWebcam.ConfigZoom(1.0))?.codigo)
+        assertEquals(CodigoErro.NAO_SUPORTADO, maquina.aplicar(ComandoWebcam.ConfigZoom(99.0))?.codigo)
+        assertEquals(EstadoZoom(), estado.zoom)
+    }
+
+    @Test
+    fun `trocar ou inverter camera reseta o zoom para 1 e adota a faixa da nova lente`() {
+        val cameras = camerasS24.map {
+            it.copy(zoomMaximoUsuario = if (it.id == IdsCamera.TRAS_TELE) 3.3f else 8f)
+        }
+        maquina.definirCameras(cameras)
+        maquina.aplicar(ComandoWebcam.ConfigZoom(5.0))
+        maquina.definirCameras(cameras)
+        assertEquals("redefinir a mesma câmera ativa mantém o zoom", 5.0, estado.zoom.atual, 0.0)
+
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.TRAS_TELE))
+        assertEquals(EstadoZoom(atual = 1.0, min = 1.0, max = 3.299999952316284), estado.zoom)
+
+        maquina.aplicar(ComandoWebcam.ConfigZoom(3.0))
+        maquina.aplicar(ComandoWebcam.InverterCamera)
+        assertEquals(1.0, estado.zoom.atual, 0.0)
+    }
+
     @Test
     fun `ev e mantido em foco_auto foco por ponto e travar foco`() {
         maquina.aplicar(ComandoWebcam.ConfigExposicao(-5))
@@ -387,6 +442,15 @@ class MaquinaEstadoWebcamTest {
     }
 
     // ---------------------------------------------------------------- telemetria e fluxo
+
+    @Test
+    fun `protecao termica so muda por comando e a telemetria a preserva`() {
+        assertEquals(true, estado.dispositivo.protecaoTermicaAtiva)
+        assertNull(maquina.aplicar(ComandoWebcam.ConfigProtecaoTermica(false)))
+        maquina.atualizarDispositivo(EstadoDispositivo(temperaturaC = 44.0, alertaTermico = AlertaTermico.QUENTE))
+        assertEquals(false, estado.dispositivo.protecaoTermicaAtiva)
+        assertEquals(AlertaTermico.QUENTE, estado.dispositivo.alertaTermico)
+    }
 
     @Test
     fun `telemetria limita a bateria a 0 a 100`() {

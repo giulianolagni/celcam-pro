@@ -155,6 +155,9 @@ def test_todos_os_comandos_validam_contra_o_schema():
         p.cmd_foco_travar(True),
         p.cmd_config_exposicao(3),
         p.cmd_config_exposicao(0),
+        p.cmd_config_zoom(2.5),
+        p.cmd_config_zoom(1.0),
+        p.cmd_config_protecao_termica(False),
         p.cmd_ping(1700000000123),
     ]
     for cmd in comandos:
@@ -186,3 +189,39 @@ def test_ler_exposicao_valida_e_com_fallback():
 )
 def test_formatar_ev(ev, passo, texto):
     assert p.formatar_ev(ev, passo) == texto
+
+
+# ----------------------------------------------------------------- zoom
+
+def test_cmd_config_zoom_serializa_numero_arredondado():
+    assert p.cmd_config_zoom(2.5) == {"tipo": "config_zoom", "zoom": 2.5}
+    assert p.cmd_config_zoom(1)["zoom"] == 1.0
+    assert p.cmd_config_zoom(3.30000004)["zoom"] == 3.3
+    assert b'"zoom":1.0' in p.codificar_mensagem(p.cmd_config_zoom(1.0))
+
+
+def test_ler_zoom_valida_limita_e_cai_para_sem_suporte():
+    z = p.ler_zoom({"zoom": {"atual": 2.5, "min": 1.0, "max": 4.0}})
+    assert (z.atual, z.min, z.max, z.suportado) == (2.5, 1.0, 4.0, True)
+    for estado in ({}, None, {"zoom": None}, {"zoom": "x"}, {"zoom": {"min": 4, "max": 1}},
+                   {"zoom": {"atual": 1, "min": "a", "max": 4}}, {"zoom": {"atual": 1, "min": 0, "max": 4}},
+                   {"zoom": {"atual": 1, "min": 1, "max": float("inf")}}):
+        z = p.ler_zoom(estado)
+        assert (z.atual, z.min, z.max) == (1.0, 1.0, 1.0) and not z.suportado
+    assert not p.ler_zoom({"zoom": {"atual": 1.0, "min": 1.0, "max": 1.0}}).suportado
+    assert p.ler_zoom({"zoom": {"atual": 9, "min": 1, "max": 4}}).atual == 4
+    assert p.ler_zoom({"zoom": {"atual": True, "min": 1, "max": 4}}).atual == 1.0
+
+
+def test_formatar_zoom_uma_casa_com_ponto():
+    assert p.formatar_zoom(1.0) == "1.0x"
+    assert p.formatar_zoom(2.55) in ("2.5x", "2.6x")
+    assert p.formatar_zoom(3.3) == "3.3x"
+
+
+def test_leitura_alerta_e_protecao_termica_toleram_ausencia():
+    assert p.ler_alerta_termico(None) == "normal"
+    assert p.ler_alerta_termico({"dispositivo": {"alerta_termico": "critico"}}) == "critico"
+    assert p.ler_alerta_termico({"dispositivo": {"alerta_termico": "lava"}}) == "normal"
+    assert p.ler_protecao_termica({"dispositivo": {}}) is True  # servidor antigo
+    assert p.ler_protecao_termica({"dispositivo": {"protecao_termica": False}}) is False

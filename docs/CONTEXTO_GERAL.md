@@ -1,6 +1,6 @@
 # CelCam Pro — Contexto Geral
 
-Versão atual: 1.2.0 (versionCode 4). Branch de trabalho: `feat/v1.2.0-exposicao-bandeja` (mergeada na `main`).
+Versão atual: 1.3.0 (versionCode 5). Branch de trabalho: `feat/v1.3.0-nativa-controles` (mergeada na `main`).
 
 ## Visão geral
 Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o **celular** (emite `estado_sync`). O PC envia comandos e reflete o estado recebido. Contrato em `protocolo/PROTOCOLO.md`.
@@ -95,3 +95,10 @@ Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o *
 - **Bandeja do sistema:** minimizar oculta a janela e mantém stream/webcam (só se `isSystemTrayAvailable()`); X e "Sair" encerram o app de vez.
 - **Testes:** Android 143 JVM; desktop 238 pytest.
 - **Release:** https://github.com/giulianolagni/celcam-pro-releases/releases/tag/v1.2.0 (3 assets: APK, ZIP Windows, SHA256SUMS.txt; README do repo de releases atualizado). APK SHA-256 `a5663984e6dcb9bd46246046f3ad293152048711d4cf48b41dcf6f65a270f315`; ZIP `b2fc256a4148f8c1a5ea6694b590c3acd363c460b7b89f11e452f129a586ba0f`.
+
+## v1.3.0 (zoom contínuo, proteção térmica, perfis salvos)
+- **Zoom contínuo:** comando de zoom no protocolo (schema/PROTOCOLO.md), `ZoomCamera` (puro/JVM) no Android, slider no painel do PC e suporte no simulador. `regiaoCorteAtual` passou a usar recorte central, afetando o `MapeadorFoco` com zoom e na tele 3x.
+- **Proteção térmica:** `MonitorTermico` (puro) emite aviso/proteção por temperatura; banner no PC e tratamento na `MaquinaEstadoWebcam`.
+- **Perfis salvos:** `desktop/celcam/perfil.py` persiste ajustes entre sessões e reaplica ao reconectar.
+- **Testes:** desktop 258 passando; Android `test assembleDebug` OK.
+- **Lote 2 (webcam virtual nativa MF, só diagnóstico):** VS Build Tools 2022 17.14, cl.exe MSVC 14.44 e cmake fora do PATH (usar vcvars64); Windows SDK 10.0.26100.0 com `mfvirtualcamera.h` → sem bloqueio de toolchain. Pendências: canal Python→DLL, formato de pixel (NV12/RGB32), prioridade de backends, registro COM (admin), MF exige Win11 22000+. Nova DLL iria em `desktop/vendor/mfvcam/` (`celcam.spec` onedir).
