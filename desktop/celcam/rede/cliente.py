@@ -74,7 +74,12 @@ class ClienteCelCam:
         porta_controle: int = PORTA_CONTROLE,
         porta_video: int = PORTA_VIDEO,
         reconectar: bool = True,
+        pin: str = "",
     ) -> None:
+        self.pin = pin or ""
+        self._autenticado = threading.Event()
+        self._falha_auth = False
+        self._motivo_auth = ""
         self.host = host
         self.porta_controle = porta_controle
         self.porta_video = porta_video
@@ -155,6 +160,8 @@ class ClienteCelCam:
             return
         self._parar.clear()
         self._controle_ok.clear()
+        self._autenticado.clear()
+        self._falha_auth = False
         self._threads = [
             threading.Thread(target=self._laco_controle, name="celcam-controle", daemon=True),
             threading.Thread(target=self._laco_video, name="celcam-video", daemon=True),
@@ -166,6 +173,7 @@ class ClienteCelCam:
         """Para as threads e fecha os sockets."""
         self._parar.set()
         self._controle_ok.clear()
+        self._autenticado.clear()
         self._fechar_socket("controle")
         self._fechar_socket("video")
         limite = time.monotonic() + aguardar_s
@@ -285,14 +293,21 @@ class ClienteCelCam:
             self._definir_estado(CONECTADO)
             motivo = ""
             try:
+                if self.pin:  # handshake: primeira mensagem do canal de controle
+                    self.enviar({"tipo": "autenticar", "pin": self.pin})
                 self._ler_controle(sock)
                 motivo = "conexão encerrada pelo celular"
             except OSError as e:
                 motivo = str(e)
             finally:
                 self._controle_ok.clear()
+                self._autenticado.clear()
                 self._fechar_socket("controle")
                 self._fechar_socket("video")  # vídeo é refeito após o controle
+            if self._falha_auth:  # PIN recusado/ausente: reconectar não adianta
+                self._parar.set()
+                self._definir_estado(DESCONECTADO, detalhe=self._motivo_auth)
+                break
             if self._parar.is_set():
                 break
             if not self.reconectar:
@@ -327,10 +342,20 @@ class ClienteCelCam:
             ultimo_recebido = time.monotonic()
             for msg in decod.alimentar(dados):
                 self._tratar_mensagem(msg)
+                if self._falha_auth:
+                    return
 
     def _tratar_mensagem(self, msg: dict[str, Any]) -> None:
         tipo = msg["tipo"]
-        if tipo == "estado_sync":
+        if tipo == "autenticacao_ok":
+            self._autenticado.set()
+            self._emitir("autenticacao", estado="ok")
+        elif tipo in ("pin_invalido", "autenticacao_obrigatoria"):
+            self._falha_auth = True
+            self._motivo_auth = "PIN incorreto" if tipo == "pin_invalido" else "PIN obrigatório"
+            self._emitir("autenticacao", estado="pin_invalido" if tipo == "pin_invalido" else "obrigatoria")
+        elif tipo == "estado_sync":
+            self._autenticado.set()  # servidor antigo (sem PIN) ou loopback isento
             self._ultimo_estado_sync = msg
             self._emitir("estado_sync", estado=msg)
         elif tipo == "evento_foco":
@@ -350,6 +375,8 @@ class ClienteCelCam:
         backoff = _BACKOFF_INICIAL_S
         while not self._parar.is_set():
             if not self._controle_ok.wait(0.2):
+                continue
+            if not self._autenticado.wait(0.1):  # vídeo só após autenticacao_ok/estado_sync
                 continue
             try:
                 sock = self._abrir(self.porta_video)

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMainWindow,
     QMenu,
@@ -356,17 +357,21 @@ class JanelaPrincipal(QMainWindow):
 
     def _conectar_wifi(self, dispositivo: DispositivoWifi) -> None:
         self._usb_pendente = False
-        self._conectar(dispositivo.host, dispositivo.porta_controle, dispositivo.porta_video)
+        pin = self.painel_conexao.pin() or self.perfis.pin_host(dispositivo.host)
+        self._conectar(dispositivo.host, dispositivo.porta_controle, dispositivo.porta_video, pin=pin)
 
-    def _conectar(self, host: str, porta_controle: int, porta_video: int, porta_audio: int = proto.PORTA_AUDIO) -> None:
+    def _conectar(
+        self, host: str, porta_controle: int, porta_video: int, porta_audio: int = proto.PORTA_AUDIO, pin: str = ""
+    ) -> None:
         self._encerrar_adaptador()
-        cliente = ClienteCelCam(host, porta_controle, porta_video)
+        cliente = ClienteCelCam(host, porta_controle, porta_video, pin=pin or self.perfis.pin_host(host))
         pipeline = PipelineVideo(self.processador, self.webcam)
         adaptador = AdaptadorCliente(cliente, pipeline, self)
         adaptador.conexao.connect(self._ao_conexao)
         adaptador.estado_sync.connect(self._ao_estado_sync)
         adaptador.evento_foco.connect(self._ao_evento_foco)
         adaptador.erro.connect(self._ao_erro)
+        adaptador.autenticacao.connect(self._ao_autenticacao)
         adaptador.video.connect(self._ao_video)
         adaptador.frame_disponivel.connect(self._mostrar_frame)
         self._adaptador = adaptador
@@ -407,6 +412,33 @@ class JanelaPrincipal(QMainWindow):
             self.preview.limpar_imagem(
                 "Conectando…" if estado != DESCONECTADO else "Sem sinal de vídeo", d.get("detalhe", "")
             )
+
+    def _ao_autenticacao(self, d: dict) -> None:
+        """``ok``: salva o PIN usado; PIN errado/ausente: pede o PIN e reconecta."""
+        adaptador = self._adaptador
+        if adaptador is None:
+            return
+        host, pin = adaptador.cliente.host, adaptador.cliente.pin
+        if d.get("estado") == "ok":
+            if pin:
+                self.perfis.definir_pin_host(host, pin)
+            return
+        if d.get("estado") == "pin_invalido":
+            self.perfis.definir_pin_host(host, "")  # PIN salvo deixou de valer
+        QTimer.singleShot(0, lambda: self._pedir_pin(adaptador, d.get("estado") == "pin_invalido"))
+
+    def _pedir_pin(self, adaptador: AdaptadorCliente, incorreto: bool) -> None:
+        if adaptador is not self._adaptador:
+            return
+        cliente = adaptador.cliente
+        host, pc, pv = cliente.host, cliente.porta_controle, cliente.porta_video
+        texto = ("PIN incorreto. " if incorreto else "O celular exige PIN. ") + "Digite o PIN exibido no app:"
+        pin, ok = QInputDialog.getText(self, "PIN de pareamento", texto)
+        pin = pin.strip()
+        if ok and pin:
+            self._conectar(host, pc, pv, pin=pin)
+        else:
+            self.desconectar()
 
     def _ao_estado_sync(self, estado: dict) -> None:
         self._estado = estado

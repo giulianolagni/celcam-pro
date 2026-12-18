@@ -31,6 +31,7 @@ from ..rede import protocolo as proto
 from ..rede.cliente import CONECTADO, CONECTANDO, DESCONECTADO, RECONECTANDO
 from ..rede.descoberta import DispositivoWifi, EnderecoInvalido, interpretar_endereco_manual
 from ..rede.ponte_adb import EstadoAdb
+from ..rede.pareamento import PareamentoInvalido, interpretar_uri_pareamento
 from . import tema
 
 _ROTULOS_GRID = {"desligado": "Desligado", "tercos": "3x3", "mira_tercos": "Mira + Terços"}
@@ -240,6 +241,20 @@ class PainelConexao(QWidget):
         linha_ip.addWidget(self.campo_ip, 1)
         linha_ip.addWidget(self.btn_ip)
         lay_w.addLayout(linha_ip)
+        self.campo_pin = QLineEdit()
+        self.campo_pin.setPlaceholderText("PIN do celular (se exigido)")
+        self.campo_pin.setMaxLength(8)
+        self.campo_pin.setFont(tema.fonte_tabular(10))
+        lay_w.addWidget(self.campo_pin)
+        linha_uri = QHBoxLayout()
+        self.campo_uri = QLineEdit()
+        self.campo_uri.setPlaceholderText("Colar URI celcam://conectar?…")
+        self.campo_uri.returnPressed.connect(self._aplicar_uri)
+        self.btn_uri = QPushButton("Usar URI")
+        self.btn_uri.clicked.connect(self._aplicar_uri)
+        linha_uri.addWidget(self.campo_uri, 1)
+        linha_uri.addWidget(self.btn_uri)
+        lay_w.addLayout(linha_uri)
         self.lbl_ip_erro = rotulo_secundario("")
         self.lbl_ip_erro.hide()
         lay_w.addWidget(self.lbl_ip_erro)
@@ -285,6 +300,22 @@ class PainelConexao(QWidget):
     # --- ações
     def _ativou_item(self, item: QListWidgetItem) -> None:
         self.conectar_wifi.emit(item.data(Qt.ItemDataRole.UserRole))
+
+    def pin(self) -> str:
+        return self.campo_pin.text().strip()
+
+    def _aplicar_uri(self) -> None:
+        """Preenche IP, porta e PIN a partir de ``celcam://conectar?...`` e conecta."""
+        try:
+            par = interpretar_uri_pareamento(self.campo_uri.text())
+        except PareamentoInvalido as e:
+            self.lbl_ip_erro.setText(str(e))
+            self.lbl_ip_erro.show()
+            return
+        self.campo_ip.setText(f"{par.host}:{par.porta}")
+        self.campo_pin.setText(par.pin)
+        self.campo_uri.clear()
+        self._conectar_ip()
 
     def _conectar_ip(self) -> None:
         try:
