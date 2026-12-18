@@ -99,6 +99,66 @@ def test_reaplicacao_sem_diferenca_ou_camera_inexistente(tmp_path):
     assert repo.comandos_reaplicacao(_estado()) == []
 
 
+def test_arquivo_antigo_sem_cenas_carrega_igual(tmp_path):
+    antigo = '{"versao": 1, "perfis": {"SM-S921B": {"fps": 60, "grid": "tercos"}}}'
+    (tmp_path / "perfil.json").write_text(antigo, encoding="utf-8")
+    repo = RepositorioPerfis(tmp_path)
+    assert repo.listar_cenas() == []
+    assert repo.salvar_cena("Estúdio", _estado())
+    assert repo.carregar("SM-S921B") == {"fps": 60, "grid": "tercos"}
+
+
+def test_autosave_e_restaurar_padrao_preservam_cenas(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    assert repo.salvar_cena("  Aula  ", _estado(grid="tercos"))
+    repo.salvar_estado(_estado())
+    repo.salvar_estado(_estado(grid="mira_tercos"))
+    repo.definir_abr(_estado(), True)
+    repo.comandos_restaurar_padrao(_estado())
+    assert RepositorioPerfis(tmp_path).listar_cenas() == ["Aula"]
+    assert {"tipo": "alternar_grid", "modo": "tercos"} in repo.comandos_aplicar_cena("Aula", _estado())
+
+
+def test_salvar_e_aplicar_cena_nao_alteram_o_perfil_automatico(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    repo.salvar_estado(_estado())
+    antes = repo.carregar("SM-S921B")
+    repo.salvar_cena("Zoom", _estado(zoom={"atual": 2.0, "min": 1.0, "max": 8.0}))
+    assert repo.comandos_aplicar_cena("Zoom", _estado()) == [{"tipo": "config_zoom", "zoom": 2.0}]
+    assert repo.comandos_aplicar_cena("inexistente", _estado()) == []
+    assert repo.carregar("SM-S921B") == antes
+    assert repo.comandos_reaplicacao(_estado()) == []
+
+
+def test_cena_sobrescreve_e_exclui(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    repo.salvar_cena("A", _estado(grid="tercos"))
+    repo.salvar_cena("A", _estado(grid="mira_tercos"))
+    assert repo.listar_cenas() == ["A"]
+    assert repo.comandos_aplicar_cena("A", _estado()) == [{"tipo": "alternar_grid", "modo": "mira_tercos"}]
+    assert repo.excluir_cena("A")
+    assert repo.listar_cenas() == []
+    assert not repo.excluir_cena("A")
+
+
+def test_cena_com_nome_invalido_ou_sem_estado_e_rejeitada(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    for nome in ("", "   "):
+        assert not repo.salvar_cena(nome, _estado())
+    assert not repo.salvar_cena("Vazia", {})
+    assert repo.listar_cenas() == []
+
+
+def test_cenas_em_arquivo_corrompido_nao_quebram(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    for lixo in ("{nao e json", "[]", '{"cenas": 3}', '{"cenas": {"x": 7}}'):
+        (tmp_path / "perfil.json").write_text(lixo, encoding="utf-8")
+        assert repo.listar_cenas() == []
+        assert repo.comandos_aplicar_cena("x", _estado()) == []
+        assert repo.salvar_cena("Nova", _estado())
+        assert repo.listar_cenas() == ["Nova"]
+
+
 def test_restaurar_padrao_remove_perfil_e_envia_padroes(tmp_path):
     repo = RepositorioPerfis(tmp_path)
     atual = _estado(

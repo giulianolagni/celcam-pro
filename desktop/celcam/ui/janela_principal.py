@@ -288,6 +288,10 @@ class JanelaPrincipal(QMainWindow):
         self.painel_controles.audio_dispositivo_alterado.connect(self._ao_audio_dispositivo)
         self._atualizar_saidas_audio()
         self.painel_controles.restaurar_padrao.connect(self.restaurar_padrao)
+        self.painel_controles.aplicar_cena.connect(self.aplicar_cena)
+        self.painel_controles.salvar_cena.connect(self._pedir_nome_cena)
+        self.painel_controles.excluir_cena.connect(self.excluir_cena)
+        self._atualizar_cenas()
         self.preview.foco_solicitado.connect(lambda x, y: self.enviar_comando(proto.cmd_foco_ponto(x, y)))
         self.preview.foco_auto_solicitado.connect(self.painel_controles.voltar_af_continuo)
         self._definir_banner(StatusWebcam())
@@ -695,6 +699,47 @@ class JanelaPrincipal(QMainWindow):
             self._ao_abr_alterado(False)
         for cmd in self.perfis.comandos_restaurar_padrao(self._estado):
             self.enviar_comando(cmd)
+
+    # ------------------------------------------------------------------ cenas
+    def _atualizar_cenas(self, selecionada: str = "") -> None:
+        try:
+            self.painel_controles.definir_cenas(self.perfis.listar_cenas(), selecionada)
+        except Exception:  # noqa: BLE001 - cenas nunca derrubam a UI
+            log.exception("Falha ao listar as cenas")
+
+    def _pedir_nome_cena(self, sugestao: str = "") -> None:
+        nome, ok = QInputDialog.getText(self, "Salvar cena", "Nome da cena:", text=sugestao)
+        if ok:
+            self.salvar_cena(nome)
+
+    def salvar_cena(self, nome: str) -> None:
+        """Salva os ajustes atuais do celular como cena nomeada."""
+        nome = nome.strip()
+        if not nome:
+            self.statusBar().showMessage("Informe um nome para a cena.", 5000)
+            return
+        if self._abr_ativo and self.abr.degradado:  # como no perfil automático: não grava a qualidade degradada
+            self.statusBar().showMessage("Qualidade reduzida pelo ABR: salve a cena quando a rede estabilizar.", 5000)
+            return
+        if not self.perfis.salvar_cena(nome, self._estado):
+            self.statusBar().showMessage("Não foi possível salvar a cena.", 5000)
+            return
+        self._atualizar_cenas(nome)
+        self.statusBar().showMessage(f"Cena \"{nome}\" salva.", 5000)
+
+    def aplicar_cena(self, nome: str) -> None:
+        """Envia ao celular os comandos da cena (mesmo caminho do perfil automático)."""
+        if not self._estado:
+            return
+        try:
+            for cmd in self.perfis.comandos_aplicar_cena(nome, self._estado):
+                self._ao_comando_usuario(cmd)  # ajuste manual de vídeo vira o novo alvo do ABR
+        except Exception:  # noqa: BLE001 - cena nunca derruba a UI
+            log.exception("Falha ao aplicar a cena")
+
+    def excluir_cena(self, nome: str) -> None:
+        self.perfis.excluir_cena(nome)
+        self._atualizar_cenas()
 
     def _ao_evento_foco(self, d: dict) -> None:
         if d.get("origem") == "celular":

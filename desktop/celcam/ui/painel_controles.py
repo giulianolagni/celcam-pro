@@ -18,9 +18,11 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QProgressBar,
     QPushButton,
     QSlider,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -388,6 +390,9 @@ class PainelControles(QWidget):
 
     comando = Signal(dict)
     restaurar_padrao = Signal()
+    aplicar_cena = Signal(str)  # nome da cena selecionada
+    salvar_cena = Signal(str)  # cena selecionada ("" = nenhuma): sugestão para o nome
+    excluir_cena = Signal(str)
     abr_alterado = Signal(bool)  # toggle "Qualidade automática (ABR)" (estado local do PC, salvo no perfil)
     audio_dispositivo_alterado = Signal(str)  # nome da saída de áudio escolhida ("" = automático)
 
@@ -410,6 +415,7 @@ class PainelControles(QWidget):
             self._card_zoom(),
             self._card_balanco_branco(),
             self._card_exposicao_manual(),
+            self._card_cenas(),
             self._card_perfil(),
         ):
             raiz.addWidget(card)
@@ -695,6 +701,46 @@ class PainelControles(QWidget):
         self.lbl_exposicao_manual = rotulo_secundario("")
         lay.addWidget(self.lbl_exposicao_manual)
         return card
+
+    def _card_cenas(self) -> QFrame:
+        card, lay = criar_card("Cenas")
+        self.combo_cenas = _combo()
+        self.btn_menu_cenas = QToolButton()
+        self.btn_menu_cenas.setText("⋮")
+        self.btn_menu_cenas.setToolTip("Mais ações da cena")
+        self.btn_menu_cenas.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self.btn_menu_cenas)
+        self.acao_excluir_cena = menu.addAction("Excluir cena")
+        self.acao_excluir_cena.triggered.connect(lambda _=False: self.excluir_cena.emit(self.cena_selecionada()))
+        self.btn_menu_cenas.setMenu(menu)
+        linha = QHBoxLayout()
+        linha.addWidget(self.combo_cenas, 1)
+        linha.addWidget(self.btn_menu_cenas)
+        lay.addLayout(linha)
+        self.btn_aplicar_cena = QPushButton("Aplicar")
+        self.btn_aplicar_cena.clicked.connect(lambda _=False: self.aplicar_cena.emit(self.cena_selecionada()))
+        self.btn_salvar_cena = QPushButton("Salvar")
+        self.btn_salvar_cena.setToolTip("Salva os ajustes atuais como cena (o mesmo nome sobrescreve)")
+        self.btn_salvar_cena.clicked.connect(lambda _=False: self.salvar_cena.emit(self.cena_selecionada()))
+        linha_acoes = QHBoxLayout()
+        linha_acoes.addWidget(self.btn_aplicar_cena)
+        linha_acoes.addWidget(self.btn_salvar_cena)
+        lay.addLayout(linha_acoes)
+        self.definir_cenas([])
+        return card
+
+    def cena_selecionada(self) -> str:
+        return self.combo_cenas.currentData() or ""
+
+    def definir_cenas(self, nomes: list[str], selecionada: str = "") -> None:
+        """Repovoa o seletor de cenas; mantém a seleção se ``selecionada`` não for informada."""
+        alvo = selecionada or self.cena_selecionada()
+        _definir_opcoes(self.combo_cenas, [(n, n) for n in nomes])
+        bloqueado = self.combo_cenas.blockSignals(True)
+        self.combo_cenas.setCurrentIndex(max(self.combo_cenas.findData(alvo), 0 if nomes else -1))
+        self.combo_cenas.blockSignals(bloqueado)
+        self.btn_aplicar_cena.setEnabled(bool(nomes))
+        self.btn_menu_cenas.setEnabled(bool(nomes))
 
     def _card_perfil(self) -> QFrame:
         card, lay = criar_card("Perfil")
