@@ -15,6 +15,7 @@ import com.celcampro.dominio.OrigemFoco
 import com.celcampro.dominio.PerfilCamera
 import com.celcampro.dominio.PontoFoco
 import com.celcampro.servico.EstadoServico
+import com.celcampro.servico.PinDoAparelho
 import com.celcampro.servico.WebcamService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -75,6 +76,13 @@ class PrincipalViewModel(aplicacao: Application) : AndroidViewModel(aplicacao) {
 
     private val _enderecoIp = MutableStateFlow<String?>(null)
     val enderecoIp: StateFlow<String?> = _enderecoIp.asStateFlow()
+
+    private val gerenciadorPin = PinDoAparelho.obter(aplicacao)
+
+    /** PIN de pareamento exigido dos clientes Wi-Fi. */
+    val pin: StateFlow<String> = gerenciadorPin.pin
+
+    fun novoPin() = gerenciadorPin.novoPin()
 
     private val angulo = MutableStateFlow(CalculadoraRotacao.ANGULO_DESCONHECIDO)
     private val _quadranteFisico = MutableStateFlow(0)

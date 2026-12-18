@@ -20,6 +20,7 @@
     <dimen name="tamanho_icone_pequeno">16dp</dimen>
     <dimen name="tamanho_indicador">8dp</dimen>
     <dimen name="texto_metrica">12sp</dimen>
+    <dimen name="tamanho_qr">200dp</dimen>
 
     <!-- Overlays em Canvas. -->
     <dimen name="anel_foco_raio">36dp</dimen>

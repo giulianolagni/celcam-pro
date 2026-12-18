@@ -25,6 +25,7 @@ Uso::
     python scripts/simulador_celular.py --host 127.0.0.1 --porta-video 6544 --porta-controle 6545
     python scripts/simulador_celular.py --porta-audio 0      # áudio em porta efêmera (testes)
     python scripts/simulador_celular.py --sem-audio          # sem canal de áudio (servidor antigo)
+    python scripts/simulador_celular.py --pin 042917         # exige PIN nas 3 portas (até em loopback)
 
 Depois abra o app desktop (``python -m celcam``) e conecte por IP manual ``127.0.0.1``.
 """
@@ -1094,7 +1095,16 @@ class SimuladorCelular:
         intervalo_telemetria_s: float = 5.0,
         conexao: str = "usb",
         porta_audio: int | None = None,
+        pin: str | None = None,
+        timeout_autenticacao_s: float = 5.0,
     ) -> None:
+        if pin is not None and not (len(pin) == 6 and pin.isascii() and pin.isdigit()):
+            raise ValueError("pin deve ter exatamente 6 dígitos")
+        # Com PIN o simulador exige autenticação MESMO em loopback (exceção só do simulador: o app real
+        # isenta 127.0.0.1/adb forward; aqui isso permite exercitar o fluxo nos testes).
+        self.pin = pin
+        self.timeout_autenticacao_s = timeout_autenticacao_s
+        self._ip_liberado: str | None = None
         self.host = host
         self.porta_video = porta_video
         self.porta_controle = porta_controle
@@ -1201,16 +1211,77 @@ class SimuladorCelular:
             sock = self._aceitar(self._srv_controle)  # type: ignore[arg-type]
             if sock is None:
                 continue
-            with self._trava:
-                self._fechar(self._sock_controle)  # nova conexão substitui a anterior
-                self._sock_controle = sock
-                self._seq = 0
-            log.info("Controle: cliente conectado")
+            # O handshake (se houver PIN) roda na thread da sessão: um intruso lento não trava o accept
+            # e só substitui a sessão ativa depois de autenticar.
             threading.Thread(target=self._ler_controle, args=(sock,), name="sim-leitor", daemon=True).start()
-            self._enviar_sync(sock)
+
+    @staticmethod
+    def _erro_auth(codigo: str, texto: str, comando: str | None = None) -> dict[str, Any]:
+        e = {"tipo": "erro", "codigo": codigo, "mensagem": texto}
+        if comando:
+            e["comando"] = comando
+        return e
+
+    def _handshake(self, sock: socket.socket, decod: DecodificadorLinhas) -> tuple[bool, list[dict[str, Any]]]:
+        """Handshake de PIN: a 1ª mensagem decide. Devolve ``(autenticado, mensagens_restantes)``.
+
+        Em qualquer falha envia o ``erro`` adequado e devolve ``False`` (o chamador fecha a conexão).
+        """
+        fim = time.monotonic() + self.timeout_autenticacao_s
+        sock.settimeout(0.05)
+        while not self._parar.is_set() and time.monotonic() < fim:
+            try:
+                dados = sock.recv(65536)
+            except socket.timeout:
+                continue
+            except OSError:
+                return False, []
+            if not dados:
+                return False, []
+            msgs = decod.alimentar(dados)
+            if not msgs:
+                continue
+            primeira, resto = msgs[0], msgs[1:]
+            if primeira.get("tipo") != "autenticar":
+                self._enviar(sock, self._erro_auth(
+                    "autenticacao_obrigatoria", "envie autenticar antes de qualquer comando",
+                    primeira.get("tipo") if isinstance(primeira.get("tipo"), str) else None))
+                return False, []
+            pin = primeira.get("pin")
+            if not (isinstance(pin, str) and len(pin) == 6 and pin.isascii() and pin.isdigit() and pin == self.pin):
+                self._enviar(sock, self._erro_auth("pin_invalido", "PIN inválido", "autenticar"))
+                return False, []
+            return True, resto
+        if not self._parar.is_set():
+            self._enviar(sock, self._erro_auth("autenticacao_obrigatoria", "tempo de autenticação esgotado"))
+        return False, []
 
     def _ler_controle(self, sock: socket.socket) -> None:
         decod = DecodificadorLinhas()
+        try:
+            ip = sock.getpeername()[0]
+        except OSError:
+            self._fechar(sock)
+            return
+        restantes: list[dict[str, Any]] = []
+        if self.pin is not None:
+            ok, restantes = self._handshake(sock, decod)
+            if not ok:
+                self._fechar(sock)
+                log.info("Controle: conexão de %s recusada (sem autenticação válida)", ip)
+                return
+        with self._trava:
+            self._fechar(self._sock_controle)  # nova conexão (autenticada) substitui a anterior
+            self._sock_controle = sock
+            self._seq = 0
+            if self.pin is not None:
+                self._ip_liberado = ip
+        log.info("Controle: cliente conectado")
+        if self.pin is not None:
+            self._enviar(sock, {"tipo": "autenticacao_ok"})
+        self._enviar_sync(sock)
+        for msg in restantes:
+            self._tratar(sock, msg)
         sock.settimeout(0.5)
         while not self._parar.is_set():
             try:
@@ -1226,10 +1297,25 @@ class SimuladorCelular:
         with self._trava:
             if self._sock_controle is sock:
                 self._sock_controle = None
+                self._ip_liberado = None  # fim da sessão = fim da liberação de vídeo/áudio
         self._fechar(sock)
         log.info("Controle: cliente desconectado")
 
+    def _liberado(self, sock: socket.socket) -> bool:
+        """Vídeo/áudio: sem PIN tudo passa; com PIN só o IP da sessão de controle autenticada."""
+        if self.pin is None:
+            return True
+        try:
+            ip = sock.getpeername()[0]
+        except OSError:
+            return False
+        with self._trava:
+            return self._ip_liberado == ip
+
     def _tratar(self, sock: socket.socket, msg: dict[str, Any]) -> None:
+        if msg.get("tipo") == "autenticar":  # já autenticado (ou sem PIN): idempotente
+            self._enviar(sock, {"tipo": "autenticacao_ok"})
+            return
         with self._trava:
             self.comandos_recebidos.append(msg)
             extras, emitir = self.estado.aplicar(msg)
@@ -1271,6 +1357,9 @@ class SimuladorCelular:
         while not self._parar.is_set():
             sock = self._aceitar(self._srv_video)  # type: ignore[arg-type]
             if sock is None:
+                continue
+            if not self._liberado(sock):
+                self._fechar(sock)  # sem sessão de controle autenticada: fecha sem enviar nada
                 continue
             sock.settimeout(2.0)
             with self._trava:
@@ -1330,6 +1419,9 @@ class SimuladorCelular:
         while not self._parar.is_set():
             sock = self._aceitar(self._srv_audio)  # type: ignore[arg-type]
             if sock is None:
+                continue
+            if not self._liberado(sock):
+                self._fechar(sock)
                 continue
             sock.settimeout(2.0)
             with self._trava:
@@ -1391,6 +1483,12 @@ def _resolucao(texto: str) -> tuple[int, int]:
         raise argparse.ArgumentTypeError("use LARGURAxALTURA, ex.: 1280x720") from e
 
 
+def _pin(texto: str) -> str:
+    if not (len(texto) == 6 and texto.isascii() and texto.isdigit()):
+        raise argparse.ArgumentTypeError("o PIN deve ter exatamente 6 dígitos (ex.: 042917)")
+    return texto
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Simulador de celular Galaxy S24 do CelCam Pro")
     ap.add_argument("--host", default="0.0.0.0", help="endereço de escuta (padrão 0.0.0.0)")
@@ -1405,13 +1503,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--bitrate", type=int, default=5000, choices=BITRATES_KBPS, help="kbps")
     ap.add_argument("--rotacao", type=int, default=0, choices=(0, 90, 180, 270),
                     help="rotação do aparelho simulado (metadado dos frames)")
+    ap.add_argument("--pin", type=_pin, default=None,
+                    help="exige autenticação por PIN de 6 dígitos nas 3 portas, inclusive em loopback "
+                         "(exceção do simulador; o app real isenta loopback)")
     ap.add_argument("-v", "--verboso", action="store_true")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verboso else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
     sim = SimuladorCelular(args.host, args.porta_video, args.porta_controle, args.rotacao,
                            (*args.resolucao, args.fps, args.bitrate),
-                           porta_audio=None if args.sem_audio else args.porta_audio)
+                           porta_audio=None if args.sem_audio else args.porta_audio, pin=args.pin)
     try:
         sim.iniciar()
     except OSError as e:

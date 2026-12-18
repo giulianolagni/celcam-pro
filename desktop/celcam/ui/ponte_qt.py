@@ -42,6 +42,7 @@ class AdaptadorCliente(QObject):
     latencia = Signal(float)
     video = Signal(dict)
     frame_disponivel = Signal()
+    autenticacao = Signal(dict)  # {"estado": "ok" | "pin_invalido" | "obrigatoria"}
 
     def __init__(self, cliente: ClienteCelCam, pipeline: PipelineVideo, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -63,6 +64,8 @@ class AdaptadorCliente(QObject):
             self.estado_sync.emit(estado)
         elif ev.nome == "conexao":
             self.conexao.emit(d)
+        elif ev.nome == "autenticacao":
+            self.autenticacao.emit(d)
         elif ev.nome == "evento_foco":
             self.evento_foco.emit(d)
         elif ev.nome == "erro":

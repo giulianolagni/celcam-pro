@@ -114,6 +114,39 @@ Pacote com 4 bytes de PCM (2 amostras), timestamp 1 000 000 us:
 - O servidor processa comandos em ordem e, **após aplicar qualquer alteração** (vinda do PC, do toque no celular ou de mudança de bateria/temperatura), emite um novo `estado_sync` completo. Não há ACK por comando; o `estado_sync` é a confirmação.
 - Esquema formal: `protocolo/comandos.schema.json` (JSON Schema 2020-12).
 
+### 2.0 Autenticação por PIN (v1.6.0)
+
+O celular exibe um **PIN de 6 dígitos** (e um QR Code). Conexões que **não** são de loopback exigem o handshake abaixo.
+
+**Mensagens**
+```json
+{"tipo":"autenticar","pin":"042917"}
+{"tipo":"autenticacao_ok"}
+{"tipo":"erro","codigo":"pin_invalido","mensagem":"PIN inválido","comando":"autenticar"}
+{"tipo":"erro","codigo":"autenticacao_obrigatoria","mensagem":"envie autenticar antes de qualquer comando"}
+```
+- `pin`: **string** de exatamente 6 dígitos ASCII `0-9` (`^[0-9]{6}$`); zeros à esquerda são preservados (nunca enviar número JSON). Qualquer outro formato (número, tamanho diferente, ausente) é tratado como `pin_invalido`.
+- `erro` usa o formato da seção 2.1; os códigos novos são `pin_invalido` e `autenticacao_obrigatoria`. Esses erros **não** são seguidos de `estado_sync` (a conexão é fechada).
+
+**Ordem do handshake (controle 5545)**
+1. O cliente conecta em 5545 e **envia `autenticar` como primeira mensagem**. O servidor não envia nada antes disso (nem `estado_sync`).
+2. PIN correto: o servidor responde `autenticacao_ok` e, em seguida, o `estado_sync` inicial (`seq` = 1) — só então comandos são aceitos.
+3. A **primeira mensagem** decide: se não for `autenticar`, o servidor responde `erro` `autenticacao_obrigatoria` (com `comando` = `tipo` recebido) e **fecha a conexão**. PIN errado/malformado: `erro` `pin_invalido` e **fecha a conexão** (sem nova tentativa na mesma conexão; o cliente deve parar de reconectar com o mesmo PIN).
+4. **Timeout de 5 s** sem nenhuma mensagem válida: `erro` `autenticacao_obrigatoria` e fecha a conexão.
+5. Depois de autenticada, uma nova `autenticar` na mesma sessão é inofensiva e responde `autenticacao_ok`.
+
+**Liberação de 5544 e 5546**: vídeo e áudio **não têm handshake próprio**. Uma conexão em 5544/5546 só é aceita se o **IP de origem** for o da sessão de controle autenticada em 5545; caso contrário o servidor a fecha imediatamente, sem enviar dados. A liberação vale **enquanto essa sessão de controle estiver aberta** e termina quando ela fecha ou é substituída (conexões de vídeo/áudio já abertas seguem o ciclo normal). O cliente deve autenticar em 5545 **antes** de abrir 5544/5546 (a ordem de conexão já existente).
+
+**Isenções e compatibilidade**
+- **Loopback** (`127.0.0.1`, incluindo `adb forward`) é isento: sem handshake, comportamento idêntico ao protocolo sem PIN. Se um cliente enviar `autenticar` mesmo assim, recebe `autenticacao_ok`.
+- **Sessão autenticada nunca é derrubada por cliente não autenticado**: a regra "nova conexão substitui a anterior" só vale depois de autenticar. Intrusos são recusados (`erro` + fechamento) sem afetar a sessão ativa; um cliente com PIN correto substitui a sessão anterior.
+- **Clientes antigos** (sem `autenticar`) continuam funcionando em loopback; via Wi-Fi recebem `autenticacao_obrigatoria` e são desconectados. **Servidor antigo** ignora `autenticar` (tipo desconhecido) e envia `estado_sync` sem `autenticacao_ok`: o cliente pode tratar o `estado_sync` como sucesso implícito.
+- O `estado_sync` e o `seq` não mudam; `autenticacao_ok` não conta no `seq`.
+
+**QR Code / URI de pareamento**: `celcam://conectar?ip=<IP>&porta=5545&pin=<PIN>` (ex.: `celcam://conectar?ip=192.168.0.23&porta=5545&pin=042917`). `porta` é a do controle; vídeo e áudio usam 5544 e 5546 no mesmo IP. `pin` mantém os 6 dígitos como texto.
+
+**Simulador** (`scripts/simulador_celular.py --pin 042917`): exige o handshake nas três portas **inclusive em loopback** (exceção só do simulador, para exercitar o fluxo em testes). Sem `--pin` não há autenticação.
+
 ### 2.1 Mensagens do celular para o PC
 
 #### `estado_sync` (estado completo)
@@ -199,7 +232,7 @@ Emitido quando um foco por ponto é aplicado (por toque no celular **ou** por `f
 ```json
 {"tipo":"erro","codigo":"camera_indisponivel","mensagem":"Falha ao abrir a câmera tras_tele","comando":"trocar_camera"}
 ```
-- `codigo`: string curta (`comando_invalido`, `valor_fora_da_faixa`, `camera_indisponivel`, `nao_suportado`, `interno`).
+- `codigo`: string curta (`comando_invalido`, `valor_fora_da_faixa`, `camera_indisponivel`, `nao_suportado`, `interno`, `pin_invalido`, `autenticacao_obrigatoria`).
 - `comando` (opcional): `tipo` do comando que originou o erro.
 Após um erro, o servidor também emite `estado_sync` refletindo o estado real.
 

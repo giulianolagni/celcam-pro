@@ -326,3 +326,15 @@ def test_alerta_termico_histerese_e_protecao_no_snapshot():
         extras, _ = s.aplicar({"tipo": "config_protecao_termica", "ativa": ruim})
         assert _erros(extras) == ["comando_invalido"]
     assert s.protecao_termica is False
+
+
+@pytest.mark.parametrize("pin", ["12345", "1234567", "12345a", "١٢٣٤٥٦", ""])
+def test_simulador_recusa_pin_que_nao_tem_6_digitos(pin):
+    with pytest.raises(ValueError):
+        sim.SimuladorCelular("127.0.0.1", 0, 0, pin=pin)
+    with pytest.raises(SystemExit):
+        sim.main(["--pin", pin])
+
+
+def test_simulador_aceita_pin_com_zeros_a_esquerda():
+    assert sim.SimuladorCelular("127.0.0.1", 0, 0, pin="000123").pin == "000123"

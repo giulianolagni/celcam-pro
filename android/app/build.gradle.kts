@@ -22,8 +22,8 @@ android {
         // exige ACCESS_LOCAL_NETWORK, pedida em tempo de execução pela PrincipalActivity.
         // compileSdk 37 continua para usar FLASH_STRENGTH_LEVEL (API 35+).
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.5.0"
+        versionCode = 9
+        versionName = "1.6.0"
     }
 
     signingConfigs {
@@ -85,6 +85,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.service)
     implementation(libs.material)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.zxing.core)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

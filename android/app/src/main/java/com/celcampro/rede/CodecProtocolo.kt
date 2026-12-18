@@ -155,6 +155,9 @@ sealed interface LeituraControle {
     /** Comando válido; [aviso] é um campo descartado (tipo errado/fora do domínio), a reportar via `erro`. */
     data class Comando(val comando: ComandoWebcam, val aviso: ErroComando? = null) : LeituraControle
 
+    /** `autenticar`: resolvido na camada de rede. [pin] é `null` se ausente ou não for texto. */
+    data class Autenticar(val pin: String?) : LeituraControle
+
     /** `ping`: resolvido na camada de rede (resposta `pong` com o mesmo [t]). */
     data class Ping(val t: Long?) : LeituraControle
 
@@ -220,6 +223,7 @@ object CodecControle {
         @Suppress("UNCHECKED_CAST")
         val campos = obj as? Map<String, Any?> ?: return LeituraControle.Ignorada
         val tipo = campos["tipo"] as? String ?: return LeituraControle.Ignorada
+        if (tipo == "autenticar") return LeituraControle.Autenticar(campos["pin"] as? String)
         val leitor = Leitor(campos, tipo)
         return try {
             lerComando(tipo, leitor)
@@ -397,6 +401,15 @@ object CodecControle {
         )
         if (erro.comando != null) m["comando"] = erro.comando
         return linha(m)
+    }
+
+    fun linhaAutenticacaoOk(): ByteArray = linha(mapOf("tipo" to "autenticacao_ok"))
+
+    /** `tipo` de uma linha NDJSON, ou `null` se ela não for uma mensagem. */
+    fun tipoDe(linha: String): String? = try {
+        (JsonMini.analisar(linha.trim()) as? Map<*, *>)?.get("tipo") as? String
+    } catch (e: JsonInvalido) {
+        null
     }
 
     fun linhaPong(t: Long?): ByteArray {

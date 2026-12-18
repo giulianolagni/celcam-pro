@@ -8,6 +8,8 @@
     { "$ref": "#/$defs/evento_foco" },
     { "$ref": "#/$defs/erro" },
     { "$ref": "#/$defs/pong" },
+    { "$ref": "#/$defs/autenticacao_ok" },
+    { "$ref": "#/$defs/autenticar" },
     { "$ref": "#/$defs/trocar_camera" },
     { "$ref": "#/$defs/inverter_camera" },
     { "$ref": "#/$defs/config_flash" },
@@ -238,9 +240,26 @@
       "required": ["tipo", "codigo", "mensagem"],
       "properties": {
         "tipo": { "const": "erro" },
-        "codigo": { "enum": ["comando_invalido", "valor_fora_da_faixa", "camera_indisponivel", "nao_suportado", "interno"] },
+        "codigo": { "enum": ["comando_invalido", "valor_fora_da_faixa", "camera_indisponivel", "nao_suportado", "interno", "pin_invalido", "autenticacao_obrigatoria"] },
         "mensagem": { "type": "string" },
         "comando": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "autenticacao_ok": {
+      "type": "object",
+      "required": ["tipo"],
+      "properties": {
+        "tipo": { "const": "autenticacao_ok" }
+      },
+      "additionalProperties": true
+    },
+    "autenticar": {
+      "type": "object",
+      "required": ["tipo", "pin"],
+      "properties": {
+        "tipo": { "const": "autenticar" },
+        "pin": { "type": "string", "pattern": "^[0-9]{6}$" }
       },
       "additionalProperties": true
     },
