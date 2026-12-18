@@ -32,6 +32,13 @@ for _nome in ("UnityCaptureFilter64.dll", "UnityCaptureFilter32.dll", "LICENSE-U
     else:
         print(f"AVISO: {_caminho} ausente; a webcam virtual 1-clique não estará embutida.")
 
+# Câmera nativa Media Foundation (Windows 11): celcam_mfvcam.dll (scripts/build_mfvcam.ps1 -> vendor/mfvcam).
+_MFVCAM = os.path.join(SPECPATH, "vendor", "mfvcam", "celcam_mfvcam.dll")
+if os.path.isfile(_MFVCAM):
+    datas.append((_MFVCAM, "mfvcam"))
+else:
+    print(f"AVISO: {_MFVCAM} ausente; a câmera nativa Win11 não estará embutida (UnityCapture segue como fallback).")
+
 # PySide6: os hooks do PyInstaller coletam plugins/DLLs dos módulos efetivamente importados.
 hiddenimports += [
     "PySide6.QtCore",

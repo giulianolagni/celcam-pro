@@ -126,6 +126,14 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
         if (-not (Test-Path (Join-Path $cacheUc $nome))) { throw "$nome ausente em $cacheUc (necessario para a webcam virtual 1-clique)." }
     }
 
+    # Camera nativa Win11 (celcam_mfvcam.dll): opcional; sem toolchain, segue so com UnityCapture.
+    try {
+        & (Join-Path $PSScriptRoot 'build_mfvcam.ps1')
+    } catch {
+        Write-Warning "build_mfvcam.ps1 falhou ($($_.Exception.Message)); empacotando sem celcam_mfvcam.dll."
+    }
+    $global:LASTEXITCODE = 0
+
     Invoke-Passo 'PyInstaller (celcam.spec)' {
         Push-Location $Desktop
         try { & $py -m PyInstaller celcam.spec --noconfirm --clean } finally { Pop-Location }

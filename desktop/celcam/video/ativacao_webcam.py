@@ -73,7 +73,7 @@ def localizar_dlls(pastas: list[Path] | None = None) -> DllsUnityCapture | None:
 
 def ativacao_disponivel(pastas: list[Path] | None = None) -> bool:
     """Botão "Ativar Webcam Virtual" só faz sentido no Windows com as DLLs embutidas."""
-    return plataforma_windows() and localizar_dlls(pastas) is not None
+    return plataforma_windows() and (localizar_dlls(pastas) is not None or localizar_mfvcam_win11() is not None)
 
 
 def pasta_estavel() -> Path:
@@ -111,6 +111,37 @@ def montar_parametros_cmd(dlls: DllsUnityCapture, windir: str | None = None) -> 
         partes.append(f'"{reg32}" /s "{dlls.dll32}"')
     partes.append(f'"{reg64}" /s "{dlls.dll64}"')
     return '/c "' + " & ".join(partes) + '"'
+
+
+def pasta_estavel_mfvcam() -> Path:
+    """Pasta legível pelo Frame Server (LOCAL SERVICE não lê ``C:\\Users\\...``)."""
+    base = os.environ.get("ProgramData") or os.environ.get("LOCALAPPDATA") or str(Path.home())
+    return Path(base) / "CelCamPro" / "mfvcam"
+
+
+def localizar_mfvcam_win11() -> Path | None:
+    """DLL ``celcam_mfvcam.dll`` se estiver no Windows 11 (build >= 22000); senão ``None``. Nunca levanta."""
+    try:
+        from celcam.video import backend_mfvcam as mf
+
+        if mf.build_windows() < mf.BUILD_MINIMO_WIN11:
+            return None
+        return mf.localizar_dll()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def montar_parametros_cmd_mfvcam(dll_origem: Path, destino: Path, windir: str | None = None) -> str:
+    """``cmd.exe`` elevado (Windows 11): copia a DLL para ``destino`` (legível pelo Frame Server) e registra de lá.
+
+    O código de saída é o do ``regsvr32`` (a cópia que falhar impede o registro via ``&&``).
+    """
+    windir = windir or os.environ.get("SystemRoot", r"C:\Windows")
+    reg64 = rf"{windir}\System32\regsvr32.exe"
+    alvo = destino / dll_origem.name
+    return (
+        f'/c "mkdir "{destino}" 2>nul & copy /y "{dll_origem}" "{alvo}" && "{reg64}" /s "{alvo}""'
+    )
 
 
 class ErroElevacao(Exception):
@@ -174,6 +205,8 @@ def ativar_webcam_virtual(
     tentativas: int = 6,
     intervalo_s: float = 0.75,
     dormir: Callable[[float], None] = time.sleep,
+    mfvcam: Callable[[], Path | None] = localizar_mfvcam_win11,
+    destino_mfvcam: Callable[[], Path] = pasta_estavel_mfvcam,
 ) -> ResultadoAtivacao:
     """Registra o UnityCapture (UAC) e reabre a webcam virtual. **Nunca levanta.**
 
@@ -184,13 +217,31 @@ def ativar_webcam_virtual(
     try:
         if not windows():
             return ResultadoAtivacao(False, "A ativação em 1 clique está disponível apenas no Windows.")
+        cmd = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
+        dll_mf = mfvcam()
+        if dll_mf is not None:
+            # Windows 11: câmera nativa Media Foundation; UnityCapture segue como fallback.
+            try:
+                codigo_mf = elevar(cmd, montar_parametros_cmd_mfvcam(dll_mf, destino_mfvcam()))
+            except ErroElevacao as e:
+                if e.cancelado:
+                    return ResultadoAtivacao(
+                        False, "Permissão negada. Clique em \"Ativar Webcam Virtual\" e aceite o aviso do Windows."
+                    )
+                codigo_mf = -1
+            if codigo_mf == 0:
+                for i in range(max(1, tentativas)):
+                    if getattr(reabrir(), "ativa", False):
+                        return ResultadoAtivacao(True, "Webcam virtual ativada.")
+                    if i < tentativas - 1:
+                        dormir(intervalo_s)
+            log.warning("mfvcam não ativou (código %s); tentando UnityCapture", codigo_mf)
         dlls = localizar()
         if dlls is None:
             return ResultadoAtivacao(
                 False, "O driver de webcam virtual não está embutido nesta versão. Instale o OBS Virtual Camera."
             )
         dlls = copiar(dlls)
-        cmd = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
         try:
             codigo = elevar(cmd, montar_parametros_cmd(dlls))
         except ErroElevacao as e:
