@@ -110,23 +110,29 @@ class CelularFalso:
             except (socket.timeout, OSError):
                 continue
             self.conexoes_controle += 1
-            self._ctl = c
-            c.sendall(p.codificar_mensagem({"tipo": "estado_sync", "versao_protocolo": 1, "seq": 1}))
-            dec = p.DecodificadorLinhas()
-            c.settimeout(0.2)
-            while not self._fim.is_set():
-                try:
-                    dados = c.recv(4096)
-                except socket.timeout:
-                    continue
-                except OSError:
-                    break
-                if not dados:
-                    break
-                for m in dec.alimentar(dados):
-                    self.recebido.append(m)
-                    if m["tipo"] == "ping":
-                        c.sendall(p.codificar_mensagem({"tipo": "pong", "t": m.get("t")}))
+            try:
+                self._atender_controle(c)
+            except OSError:
+                pass  # o cliente fechou a conexão no meio do envio
+
+    def _atender_controle(self, c):
+        self._ctl = c
+        c.sendall(p.codificar_mensagem({"tipo": "estado_sync", "versao_protocolo": 1, "seq": 1}))
+        dec = p.DecodificadorLinhas()
+        c.settimeout(0.2)
+        while not self._fim.is_set():
+            try:
+                dados = c.recv(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not dados:
+                break
+            for m in dec.alimentar(dados):
+                self.recebido.append(m)
+                if m["tipo"] == "ping":
+                    c.sendall(p.codificar_mensagem({"tipo": "pong", "t": m.get("t")}))
 
     def _aceitar_video(self):
         while not self._fim.is_set():
@@ -134,17 +140,23 @@ class CelularFalso:
                 v, _ = self.srv_video.accept()
             except (socket.timeout, OSError):
                 continue
-            # envia SPS/PPS + IDR em pedaços pequenos (fragmentação TCP)
-            dados = p.codificar_frame(p.FrameVideo(p.TipoFrame.CONFIG, 0, 0, b"\x00\x00\x00\x01\x67\x00\x00\x00\x01\x68")) + \
-                p.codificar_frame(p.FrameVideo(p.TipoFrame.IDR, 42, 90, b"\x65" * 100))
-            for i in range(0, len(dados), 9):
-                v.sendall(dados[i : i + 9])
             try:
-                v.settimeout(5)
-                while not self._fim.is_set() and v.recv(1024):
-                    pass
+                self._atender_video(v)
             except OSError:
+                pass  # o cliente fechou a conexão no meio do envio
+
+    def _atender_video(self, v):
+        # envia SPS/PPS + IDR em pedaços pequenos (fragmentação TCP)
+        dados = p.codificar_frame(p.FrameVideo(p.TipoFrame.CONFIG, 0, 0, b"\x00\x00\x00\x01\x67\x00\x00\x00\x01\x68")) + \
+            p.codificar_frame(p.FrameVideo(p.TipoFrame.IDR, 42, 90, b"\x65" * 100))
+        for i in range(0, len(dados), 9):
+            v.sendall(dados[i : i + 9])
+        try:
+            v.settimeout(5)
+            while not self._fim.is_set() and v.recv(1024):
                 pass
+        except OSError:
+            pass
 
     def derrubar_controle(self):
         if self._ctl:
