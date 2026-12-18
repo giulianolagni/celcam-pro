@@ -1,6 +1,7 @@
 """Webcam virtual via ``pyvirtualcam`` com fallback gracioso.
 
 Backends tentados, em ordem:
+- Windows 11 (build >= 22000) com a DLL disponível: ``mfvcam`` (Media Foundation, nativo) primeiro;
 - Windows: ``unitycapture`` (UnityCapture) e depois ``obs`` (OBS Virtual Camera);
 - Linux: ``v4l2loopback``;
 - macOS: ``obs``.
@@ -46,10 +47,31 @@ class StatusWebcam:
         return self.estado == EstadoWebcam.ATIVA
 
 
-def backends_candidatos(plataforma: str | None = None) -> list[str]:
-    """Ordem de backends do ``pyvirtualcam`` para a plataforma (função pura)."""
+BACKEND_MFVCAM = "mfvcam"
+
+
+def backends_candidatos(
+    plataforma: str | None = None,
+    *,
+    build_windows: int | None = None,
+    mfvcam_disponivel: bool | None = None,
+) -> list[str]:
+    """Ordem de backends para a plataforma (função pura quando os parâmetros são informados).
+
+    No Windows 11 (build >= 22000) com a DLL ``mfvcam`` disponível, ela vem primeiro. Sem
+    ``plataforma`` explícita, build e disponibilidade são detectados no sistema.
+    """
     plat = plataforma or sys.platform
     if plat.startswith("win"):
+        if plataforma is None:
+            from . import backend_mfvcam
+
+            if build_windows is None:
+                build_windows = backend_mfvcam.build_windows()
+            if mfvcam_disponivel is None:
+                mfvcam_disponivel = backend_mfvcam.mfvcam_disponivel()
+        if (build_windows or 0) >= 22000 and mfvcam_disponivel:
+            return [BACKEND_MFVCAM, "unitycapture", "obs"]
         return ["unitycapture", "obs"]
     if plat.startswith("linux"):
         return ["v4l2loopback"]
@@ -107,22 +129,27 @@ class WebcamVirtual:
             try:
                 import pyvirtualcam
             except Exception as e:  # noqa: BLE001 - pacote ausente/quebrado
-                self._status = StatusWebcam(
-                    EstadoWebcam.INDISPONIVEL, mensagem=f"pyvirtualcam indisponível: {e}"
-                )
-                return self._status
+                pyvirtualcam = None
+                erro_pyvirtualcam = f"pyvirtualcam indisponível: {e}"
 
             erros: list[str] = []
             for backend in self._backends:
                 try:
-                    cam = pyvirtualcam.Camera(
-                        width=largura,
-                        height=altura,
-                        fps=max(1, fps),
-                        fmt=pyvirtualcam.PixelFormat.RGB,
-                        backend=backend,
-                        print_fps=False,
-                    )
+                    if backend == BACKEND_MFVCAM:
+                        from .backend_mfvcam import CameraMFVCam
+
+                        cam = CameraMFVCam(largura, altura, max(1, fps))
+                    elif pyvirtualcam is None:
+                        raise RuntimeError(erro_pyvirtualcam)
+                    else:
+                        cam = pyvirtualcam.Camera(
+                            width=largura,
+                            height=altura,
+                            fps=max(1, fps),
+                            fmt=pyvirtualcam.PixelFormat.RGB,
+                            backend=backend,
+                            print_fps=False,
+                        )
                 except Exception as e:  # noqa: BLE001 - driver ausente é esperado
                     erros.append(f"{backend}: {e}")
                     continue
