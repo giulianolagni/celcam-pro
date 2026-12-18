@@ -40,6 +40,7 @@ def ativar(reabrir, elevar=None, dlls="ok", windows=True, tentativas=3):
         if dlls == "ok" else None,
         copiar=lambda d: d,
         windows=lambda: windows,
+        mfvcam=lambda: None,
         tentativas=tentativas,
         dormir=lambda s: None,
     )
@@ -216,3 +217,53 @@ def test_sem_dlls_embutidas_mantem_banner_tecnico_sem_botao(app, monkeypatch):
     assert esperar(app, lambda: "indisponível" in janela.lbl_banner.text())
     assert not janela.btn_ativar_webcam.isVisibleTo(janela)
     janela.close()
+
+
+# ------------------------------------------------------------------ Windows 11: mfvcam
+def test_parametros_mfvcam_copiam_para_pasta_legivel_e_registram_de_la():
+    p = at.montar_parametros_cmd_mfvcam(
+        Path(r"C:\Users\x\app\_internal\mfvcam\celcam_mfvcam.dll"), Path(r"C:\ProgramData\CelCamPro\mfvcam"), r"C:\Windows"
+    )
+    assert p.startswith('/c "') and p.endswith('"')
+    assert p.index("copy /y") < p.index("regsvr32.exe")
+    assert r'/s "C:\ProgramData\CelCamPro\mfvcam\celcam_mfvcam.dll"' in p  # registra a cópia, não a origem
+    assert r"C:\Windows\System32\regsvr32.exe" in p and "SysWOW64" not in p
+
+
+def ativar_win11(reabrir, elevar, dlls_unity=True):
+    return at.ativar_webcam_virtual(
+        reabrir,
+        elevar=elevar,
+        localizar=lambda: at.DllsUnityCapture(Path("C:/x/UnityCaptureFilter64.dll"), None) if dlls_unity else None,
+        copiar=lambda d: d,
+        windows=lambda: True,
+        mfvcam=lambda: Path(r"C:\app\celcam_mfvcam.dll"),
+        destino_mfvcam=lambda: Path(r"C:\ProgramData\CelCamPro\mfvcam"),
+        tentativas=2,
+        dormir=lambda s: None,
+    )
+
+
+def test_win11_registra_mfvcam_e_nao_toca_no_unitycapture_quando_abre():
+    chamadas = []
+    r = ativar_win11(lambda: ATIVA, lambda a, p: chamadas.append(p) or 0)
+    assert r.sucesso and len(chamadas) == 1 and "celcam_mfvcam.dll" in chamadas[0]
+
+
+def test_win11_cai_para_unitycapture_se_mfvcam_falha_ou_nao_abre():
+    chamadas = []
+    r = ativar_win11(lambda: ATIVA, lambda a, p: chamadas.append(p) or (1 if "mfvcam" in p else 0))
+    assert r.sucesso and len(chamadas) == 2 and "UnityCaptureFilter64.dll" in chamadas[1]
+
+    estados = iter([INDISP, INDISP, ATIVA])
+    chamadas.clear()
+    r2 = ativar_win11(lambda: next(estados), lambda a, p: chamadas.append(p) or 0)
+    assert r2.sucesso and len(chamadas) == 2
+
+
+def test_win11_uac_recusado_nao_tenta_fallback():
+    def negar(*a):
+        raise at.ErroElevacao("negado", cancelado=True)
+
+    r = ativar_win11(lambda: ATIVA, negar)
+    assert not r.sucesso and "permissão" in r.mensagem.lower()
