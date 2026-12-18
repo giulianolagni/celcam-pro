@@ -1,0 +1,5 @@
+# Artefatos de build do CMake/Ninja (gerados por scripts/build_mfvcam.ps1)
+build/
+out/
+CMakeSettings.json
+.vs/

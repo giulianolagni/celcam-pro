@@ -1,0 +1,9 @@
+LIBRARY celcam_mfvcam
+EXPORTS
+    DllGetClassObject   PRIVATE
+    DllCanUnloadNow     PRIVATE
+    DllRegisterServer   PRIVATE
+    DllUnregisterServer PRIVATE
+    celcam_vcam_iniciar
+    celcam_vcam_parar
+    celcam_vcam_ativa
