@@ -25,7 +25,8 @@ chmod +x "$STAGE/$PACOTE/instalar_webcam_linux.sh" "$STAGE/$PACOTE/CelCamPro"
 cat > "$STAGE/$PACOTE/LEIA-ME.txt" <<EOF
 CelCam Pro v$VERSAO (Linux x64)
 1. Execute ./instalar_webcam_linux.sh para configurar a webcam virtual (v4l2loopback).
-2. Execute ./CelCamPro para abrir o aplicativo.
+2. Para o audio do celular, instale o PortAudio (Debian/Ubuntu: sudo apt install libportaudio2).
+3. Execute ./CelCamPro para abrir o aplicativo.
 EOF
 
 tar -czf "$SAIDA/$PACOTE.tar.gz" -C "$STAGE" "$PACOTE"
