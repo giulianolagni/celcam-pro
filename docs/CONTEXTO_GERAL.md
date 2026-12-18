@@ -1,6 +1,6 @@
 # CelCam Pro — Contexto Geral
 
-Versão atual: 1.3.1 (versionCode 6). Branch de trabalho: `feat/v1.3.0-mfvcam` (mergeada na `main`).
+Versão atual: 1.4.0 (versionCode 7). Branch de trabalho: `feat/v1.4.0-pro-abr` (mergeada na `main`).
 
 ## Visão geral
 Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o **celular** (emite `estado_sync`). O PC envia comandos e reflete o estado recebido. Contrato em `protocolo/PROTOCOLO.md`.
@@ -109,3 +109,9 @@ Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o *
 - **Python:** `celcam/video/backend_mfvcam.py` (RGB→NV12 NumPy, ctypes); prioridade Win11 (>=22000) `mfvcam, unitycapture, obs`, Win10 `unitycapture, obs`.
 - **Registro (UAC):** `ativacao_webcam.py` copia a DLL para `%ProgramData%\CelCamPro\mfvcam\` (legível por LOCAL SERVICE) e roda `regsvr32 /s`; fallback UnityCapture.
 - **Testes:** desktop 272 passando; Android `test assembleDebug` OK. Caminho real pelo Frame Server ainda requer validação física.
+
+## v1.4.0 (controles Pro AWB/AE + ABR automático)
+- **Balanço de branco:** `estado_sync.balanco_branco` + `config_balanco_branco {modo, kelvin?}` (auto/travado/manual). Android: `CONTROL_AWB_LOCK`; manual = `AWB_MODE_OFF` + `COLOR_CORRECTION_MODE_TRANSFORM_MATRIX` com ganhos de `ConversorKelvin.paraGanhos` (`dominio/ControlesPro.kt`, puro; calibração genérica) reaproveitando a matriz do AWB auto. Exige `MANUAL_POST_PROCESSING`.
+- **Exposição manual:** `estado_sync.exposicao_manual` + `config_exposicao_manual {ae_travado?, modo?, iso?, obturador_ns?}`. AE lock do usuário separado do AE lock do foco; manual = `AE_MODE_OFF` + `SENSOR_SENSITIVITY`/`SENSOR_EXPOSURE_TIME`/`SENSOR_FRAME_DURATION` (exige `MANUAL_SENSOR`). `max_obturador_ns` acompanha `1e9/fps` — toda mudança de FPS deve passar por `MaquinaEstadoWebcam.comVideo`. Modo/AE lock voltam a auto ao trocar câmera.
+- **ABR:** comando `config_bitrate {bitrate_kbps}` (500..50000, ao vivo via `PARAMETER_KEY_VIDEO_BITRATE`). `desktop/celcam/rede/abr.py` `ControladorABR` (3 amostras ruins/10 boas, cooldown 4s/10s, bitrate ×0,7 até 1000 kbps → resolução → FPS; restauração ×1,15). Toggle no card Vídeo salvo no perfil (`abr_ativo`); rótulo na barra de status só quando degradado; qualidade degradada nunca vai para o perfil.
+- **Testes:** desktop 311 passando; Android `test assembleDebug` OK. Pendente validação física no S24 (capabilities manuais da câmera lógica, FPS com `AE_MODE_OFF`).

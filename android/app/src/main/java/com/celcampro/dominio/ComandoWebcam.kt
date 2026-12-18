@@ -85,6 +85,26 @@ sealed interface ComandoWebcam {
         override val tipo get() = "config_zoom"
     }
 
+    /** Ajuste fino de bitrate (ABR) em kbps, aplicado ao vivo no encoder sem reiniciar a sessão. */
+    data class ConfigBitrate(val bitrateKbps: Int) : ComandoWebcam {
+        override val tipo get() = "config_bitrate"
+    }
+
+    /** Balanço de branco: [modo] obrigatório; [kelvin] (opcional) só vale no modo manual. */
+    data class ConfigBalancoBranco(val modo: ModoBalancoBranco, val kelvin: Int? = null) : ComandoWebcam {
+        override val tipo get() = "config_balanco_branco"
+    }
+
+    /** Exposição manual: comando parcial (AE lock, modo auto/manual, ISO e obturador em ns). */
+    data class ConfigExposicaoManual(
+        val aeTravado: Boolean? = null,
+        val modo: ModoExposicaoManual? = null,
+        val iso: Int? = null,
+        val obturadorNs: Long? = null,
+    ) : ComandoWebcam {
+        override val tipo get() = "config_exposicao_manual"
+    }
+
     /** Liga/desliga a proteção térmica automática (reduz FPS/resolução em alerta crítico). */
     data class ConfigProtecaoTermica(val ativa: Boolean) : ComandoWebcam {
         override val tipo get() = "config_protecao_termica"

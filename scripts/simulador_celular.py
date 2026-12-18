@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import copy
 import logging
+import math
 import socket
 import sys
 import threading
@@ -54,6 +55,7 @@ from celcam.rede.protocolo import (  # noqa: E402
     TipoFrame,
     codificar_frame,
     codificar_mensagem,
+    formatar_obturador,
 )
 
 log = logging.getLogger("simulador")
@@ -86,6 +88,20 @@ EV_PASSO = round(1 / 3, 4)  # 0.3333, como o Android arredonda
 # Zoom contínuo (razão sobre a lente; mesma faixa em todas as lentes do simulador)
 ZOOM_MIN = 1.0
 ZOOM_MAX = 4.0
+
+# Controles Pro: balanço de branco (Kelvin) e exposição manual (ISO/obturador).
+# A frontal Aberta simula um aparelho sem MANUAL_POST_PROCESSING/MANUAL_SENSOR (nao_suportado).
+SEM_CONTROLES_MANUAIS = {"frontal_aberta"}
+KELVIN_MIN = 2500
+KELVIN_MAX = 10000
+KELVIN_PADRAO = 5000
+ISO_MIN = 50
+ISO_MAX = 3200
+ISO_PADRAO = 400
+OBTURADOR_MIN_NS = 62_500  # 1/16000 s
+OBTURADOR_MAX_NS = 1_000_000_000  # 1 s
+OBTURADOR_PADRAO_NS = 16_666_667  # 1/60 s
+ISO_REFERENCIA = 400  # a cena é desenhada na exposição de referência (ISO 400, 1/60 s)
 
 
 def catalogo_s24() -> list[dict[str, Any]]:
@@ -127,6 +143,17 @@ def _numero(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+def _inteiro_json(v: Any) -> int | None:
+    """Inteiro como o app Android o lê: ``3`` e ``3.0`` valem; ``3.5``, texto e booleano não."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float) and v.is_integer():
+        return int(v)
+    return None
+
+
 # -------------------------------------------------------------------- estado
 
 class EstadoCelular:
@@ -155,6 +182,12 @@ class EstadoCelular:
         self.foco_xy: tuple[float, float] | None = None
         self.ev = 0
         self.zoom = 1.0
+        self.wb_modo = "auto"  # auto | travado | manual
+        self.kelvin = KELVIN_PADRAO
+        self.ae_travado = False
+        self.exp_modo = "auto"  # auto | manual
+        self.iso = ISO_PADRAO
+        self.obturador_ns = OBTURADOR_PADRAO_NS
         self.protecao_termica = True
         self.temperatura_forcada: float | None = None  # testes: simula aquecimento
         self.alerta_termico = "normal"
@@ -179,6 +212,20 @@ class EstadoCelular:
 
     def configuracao_encoder(self) -> tuple[int, int, int, int]:
         return self.largura, self.altura, self.fps, self.bitrate_kbps
+
+    @property
+    def suporta_manual(self) -> bool:
+        """A câmera ativa tem balanço de branco e exposição manuais?"""
+        return self.camera_ativa not in SEM_CONTROLES_MANUAIS
+
+    @property
+    def maximo_obturador_ns(self) -> int:
+        """Teto do obturador: o menor entre o do sensor e a duração do quadro do FPS atual."""
+        return max(OBTURADOR_MIN_NS, min(OBTURADOR_MAX_NS, 1_000_000_000 // max(1, self.fps)))
+
+    def _normalizar_manual(self) -> None:
+        """Reaplica o teto do obturador quando o FPS muda (para não derrubar o FPS do stream)."""
+        self.obturador_ns = min(max(self.obturador_ns, OBTURADOR_MIN_NS), self.maximo_obturador_ns)
 
     def telemetria(self) -> dict[str, Any]:
         t = time.monotonic() - self._inicio
@@ -240,7 +287,34 @@ class EstadoCelular:
                 "passo": EV_PASSO,
             },
             "zoom": {"atual": self.zoom, "min": ZOOM_MIN, "max": ZOOM_MAX},
+            "balanco_branco": self._snapshot_balanco_branco(),
+            "exposicao_manual": self._snapshot_exposicao_manual(),
             "dispositivo": self.telemetria(),
+        }
+
+    def _snapshot_balanco_branco(self) -> dict[str, Any]:
+        manual = self.suporta_manual
+        return {
+            "modo": self.wb_modo,
+            "kelvin": self.kelvin if manual else 0,
+            "min_kelvin": KELVIN_MIN if manual else 0,
+            "max_kelvin": KELVIN_MAX if manual else 0,
+            "suportado_manual": manual,
+        }
+
+    def _snapshot_exposicao_manual(self) -> dict[str, Any]:
+        manual = self.suporta_manual
+        self._normalizar_manual()
+        return {
+            "ae_travado": self.ae_travado,
+            "modo": self.exp_modo,
+            "iso": self.iso if manual else 0,
+            "min_iso": ISO_MIN if manual else 0,
+            "max_iso": ISO_MAX if manual else 0,
+            "obturador_ns": self.obturador_ns if manual else 0,
+            "min_obturador_ns": OBTURADOR_MIN_NS if manual else 0,
+            "max_obturador_ns": self.maximo_obturador_ns if manual else 0,
+            "suportado_manual": manual,
         }
 
     def snapshot_render(self) -> dict[str, Any]:
@@ -264,6 +338,12 @@ class EstadoCelular:
             "ev": self.ev,
             "ev_passo": EV_PASSO,
             "zoom": self.zoom,
+            "wb_modo": self.wb_modo,
+            "kelvin": self.kelvin,
+            "ae_travado": self.ae_travado,
+            "exp_modo": self.exp_modo,
+            "iso": self.iso,
+            "obturador_ns": min(self.obturador_ns, self.maximo_obturador_ns),
         }
 
     # ----------------------------------------------------------------- comandos
@@ -305,6 +385,9 @@ class EstadoCelular:
         self.camera_ativa = id_
         self.ev = 0  # a exposição volta a 0 ao trocar de câmera
         self.zoom = 1.0  # o zoom volta a 1.0 ao trocar de câmera
+        self.wb_modo = "auto"  # balanço de branco e exposição manual voltam ao auto (valores são lembrados)
+        self.ae_travado = False
+        self.exp_modo = "auto"
         self._ultima[cam["posicao"]] = id_
         if not cam["tem_flash"]:
             self.flash_ligado = False
@@ -459,6 +542,86 @@ class EstadoCelular:
             erro("valor_fora_da_faixa", f"zoom deve estar em {ZOOM_MIN}..{ZOOM_MAX}")
             return
         self.zoom = float(zoom)
+
+    def _cmd_config_balanco_branco(self, msg, erro, extras) -> None:
+        """Mesma ordem do app: ``modo`` obrigatório, depois ``nao_suportado``, depois a faixa do ``kelvin``."""
+        modo = msg.get("modo")
+        if "modo" not in msg or modo is None:
+            erro("comando_invalido", "config_balanco_branco exige modo")
+            return
+        if modo not in ("auto", "travado", "manual"):
+            erro("valor_fora_da_faixa", "modo deve ser auto, travado ou manual")
+            return
+        kelvin = None
+        aviso = None
+        if "kelvin" in msg and msg["kelvin"] is not None:
+            kelvin = _inteiro_json(msg["kelvin"])
+            if kelvin is None:  # campo opcional mal tipado: descartado com aviso (o modo é aplicado)
+                aviso = ("comando_invalido", "kelvin deve ser um inteiro")
+        if (modo == "manual" or kelvin is not None) and not self.suporta_manual:
+            erro("nao_suportado", f"A câmera {self.camera_ativa} não suporta balanço de branco manual")
+            return
+        if kelvin is not None:
+            if KELVIN_MIN <= kelvin <= KELVIN_MAX:
+                self.kelvin = kelvin
+            else:
+                aviso = ("valor_fora_da_faixa", f"kelvin deve estar em {KELVIN_MIN}..{KELVIN_MAX}")
+        self.wb_modo = modo
+        if aviso:
+            erro(*aviso)
+
+    def _cmd_config_exposicao_manual(self, msg, erro, extras) -> None:
+        """Mesma ordem do app: ``nao_suportado`` rejeita tudo; depois faixas e conflito do AE lock."""
+        modo = msg.get("modo")
+        problemas: list[tuple[str, str]] = []  # avisos de tipo (só reportados se não houver erro de domínio)
+        if modo is not None and modo not in ("auto", "manual"):
+            problemas.append(("valor_fora_da_faixa", "modo deve ser auto ou manual"))
+            modo = None
+        ae = msg.get("ae_travado")
+        if ae is not None and not isinstance(ae, bool):
+            problemas.append(("comando_invalido", "ae_travado deve ser booleano"))
+            ae = None
+        iso = obturador = None
+        if msg.get("iso") is not None:
+            iso = _inteiro_json(msg["iso"])
+            if iso is None:
+                problemas.append(("comando_invalido", "iso deve ser um inteiro"))
+        if msg.get("obturador_ns") is not None:
+            obturador = _inteiro_json(msg["obturador_ns"])
+            if obturador is None:
+                problemas.append(("comando_invalido", "obturador_ns deve ser um inteiro"))
+
+        if (modo == "manual" or iso is not None or obturador is not None) and not self.suporta_manual:
+            erro("nao_suportado", f"A câmera {self.camera_ativa} não suporta exposição manual (ISO/obturador)")
+            return
+
+        self._normalizar_manual()
+        dominio: list[tuple[str, str]] = []
+        if iso is not None:
+            if ISO_MIN <= iso <= ISO_MAX:
+                self.iso = iso
+            else:
+                dominio.append(("valor_fora_da_faixa", f"iso deve estar em {ISO_MIN}..{ISO_MAX}"))
+        if obturador is not None:
+            if OBTURADOR_MIN_NS <= obturador <= self.maximo_obturador_ns:
+                self.obturador_ns = obturador
+            else:
+                dominio.append((
+                    "valor_fora_da_faixa",
+                    f"obturador_ns deve estar em {OBTURADOR_MIN_NS}..{self.maximo_obturador_ns}",
+                ))
+        if modo is not None:
+            self.exp_modo = modo
+            if modo == "manual":
+                self.ae_travado = False  # entrar no manual solta o AE lock
+        if ae is not None:
+            if ae and self.exp_modo == "manual":
+                dominio.append(("comando_invalido", "ae_travado só vale no modo auto"))
+            else:
+                self.ae_travado = ae
+        for codigo, texto in dominio + problemas:  # o erro de domínio tem precedência sobre o de tipo
+            erro(codigo, texto)
+            break
 
 
     def _cmd_config_protecao_termica(self, msg, erro, extras) -> None:
@@ -647,6 +810,14 @@ def renderizar_cena(estado: dict[str, Any], agora_s: float, largura: int, altura
         linhas.append(("AF/AE TRAVADO", COR_FOCO))
     else:
         linhas.append(("AF CONTINUO", (200, 200, 200)))
+    if estado.get("wb_modo") == "travado":
+        linhas.append(("AWB TRAVADO", COR_FOCO))
+    elif estado.get("wb_modo") == "manual":
+        linhas.append((f"AWB MANUAL {estado['kelvin']}K", COR_FOCO))
+    if estado.get("exp_modo") == "manual":
+        linhas.append((f"AE MANUAL ISO {estado['iso']} {formatar_obturador(estado['obturador_ns'])}", COR_FOCO))
+    elif estado.get("ae_travado"):
+        linhas.append(("AE TRAVADO", COR_FOCO))
     ring = estado["ring"]
     if ring["ligado"]:
         linhas.append((f"RING LIGHT {ring['brilho']}% {KELVIN[ring['temperatura']]}K", COR_LUZ[ring["temperatura"]]))
@@ -688,6 +859,12 @@ def renderizar_cena(estado: dict[str, Any], agora_s: float, largura: int, altura
 
     # compensação de exposição: brilho da cena multiplicado por 2**(EV em stops)
     ev_stops = estado.get("ev", 0) * estado.get("ev_passo", 0.0)
+    if estado.get("exp_modo") == "manual":  # exposição manual: brilho relativo a ISO 400 e 1/60 s
+        relativo = (estado["iso"] / ISO_REFERENCIA) * (estado["obturador_ns"] / OBTURADOR_PADRAO_NS)
+        ev_stops = max(-5.0, min(5.0, math.log2(max(relativo, 1e-6))))
+    if estado.get("wb_modo") == "manual":  # Kelvin alto = a câmera esquenta a imagem (mais vermelho, menos azul)
+        t = max(-1.0, min(1.0, (estado["kelvin"] - KELVIN_PADRAO) / KELVIN_PADRAO))
+        img = np.clip(img.astype(np.float32) * np.array([1 + 0.25 * t, 1.0, 1 - 0.25 * t], dtype=np.float32), 0, 255).astype(np.uint8)
     if ev_stops:
         img = np.clip(img.astype(np.float32) * (2.0 ** ev_stops), 0, 255).astype(np.uint8)
 

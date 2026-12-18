@@ -102,6 +102,14 @@ data class PerfilCamera(
     val passoEv: Double = 0.0,
     /** Zoom máximo extra do usuário sobre a lente (`1.0` = sem zoom contínuo); ver [ZoomCamera]. */
     val zoomMaximoUsuario: Float = 1f,
+    /** Balanço de branco manual (Kelvin): `MANUAL_POST_PROCESSING` + `AWB_MODE_OFF` disponíveis. */
+    val suportaBalancoManual: Boolean = false,
+    /** Exposição manual: `MANUAL_SENSOR` + `SENSOR_INFO_SENSITIVITY_RANGE`/`EXPOSURE_TIME_RANGE` válidos. */
+    val suportaExposicaoManual: Boolean = false,
+    val minIso: Int = 0,
+    val maxIso: Int = 0,
+    val minObturadorNs: Long = 0,
+    val maxObturadorNs: Long = 0,
 ) {
     /** Mesma câmera aberta e mesmo roteamento físico: troca fluida só por zoom. */
     fun mesmaSessaoQue(outro: PerfilCamera?): Boolean =
@@ -174,6 +182,9 @@ data class ParametrosVideo(
     companion object {
         val FPS_PERMITIDOS = listOf(24, 30, 60)
         val BITRATES_KBPS = listOf(2000, 5000, 10000, 18000)
+
+        /** Faixa aceita por `config_bitrate` (ABR). */
+        val FAIXA_BITRATE_ABR_KBPS = 500..50000
     }
 }
 
@@ -312,6 +323,8 @@ data class EstadoWebcam(
     val foco: EstadoFoco = EstadoFoco(),
     val exposicao: EstadoExposicao = EstadoExposicao(),
     val zoom: EstadoZoom = EstadoZoom(),
+    val balancoBranco: EstadoBalancoBranco = EstadoBalancoBranco(),
+    val exposicaoManual: EstadoExposicaoManual = EstadoExposicaoManual(),
     val dispositivo: EstadoDispositivo = EstadoDispositivo(),
 ) {
     val perfilAtivo: PerfilCamera? get() = cameras.firstOrNull { it.id == cameraAtiva }

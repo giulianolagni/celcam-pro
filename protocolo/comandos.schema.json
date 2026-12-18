@@ -20,8 +20,11 @@
     { "$ref": "#/$defs/foco_ponto" },
     { "$ref": "#/$defs/foco_auto" },
     { "$ref": "#/$defs/foco_travar" },
+    { "$ref": "#/$defs/config_bitrate" },
     { "$ref": "#/$defs/config_exposicao" },
     { "$ref": "#/$defs/config_zoom" },
+    { "$ref": "#/$defs/config_balanco_branco" },
+    { "$ref": "#/$defs/config_exposicao_manual" },
     { "$ref": "#/$defs/config_protecao_termica" },
     { "$ref": "#/$defs/ping" }
   ],
@@ -31,6 +34,8 @@
     "modo_grid": { "enum": ["desligado", "tercos", "mira_tercos"] },
     "modo_orientacao": { "enum": ["automatico", "paisagem", "retrato"] },
     "enquadramento": { "enum": ["fit", "fill"] },
+    "modo_balanco_branco": { "enum": ["auto", "travado", "manual"] },
+    "modo_exposicao_manual": { "enum": ["auto", "manual"] },
     "rotacao": { "enum": [0, 90, 180, 270] },
     "resolucao": {
       "type": "object",
@@ -154,6 +159,37 @@
             "atual": { "type": "number", "exclusiveMinimum": 0 },
             "min": { "type": "number", "exclusiveMinimum": 0 },
             "max": { "type": "number", "exclusiveMinimum": 0 }
+          },
+          "additionalProperties": true
+        },
+        "balanco_branco": {
+          "type": "object",
+          "required": ["modo", "kelvin", "min_kelvin", "max_kelvin", "suportado_manual"],
+          "properties": {
+            "modo": { "$ref": "#/$defs/modo_balanco_branco" },
+            "kelvin": { "type": "integer", "minimum": 0 },
+            "min_kelvin": { "type": "integer", "minimum": 0 },
+            "max_kelvin": { "type": "integer", "minimum": 0 },
+            "suportado_manual": { "type": "boolean" }
+          },
+          "additionalProperties": true
+        },
+        "exposicao_manual": {
+          "type": "object",
+          "required": [
+            "ae_travado", "modo", "iso", "min_iso", "max_iso",
+            "obturador_ns", "min_obturador_ns", "max_obturador_ns", "suportado_manual"
+          ],
+          "properties": {
+            "ae_travado": { "type": "boolean" },
+            "modo": { "$ref": "#/$defs/modo_exposicao_manual" },
+            "iso": { "type": "integer", "minimum": 0 },
+            "min_iso": { "type": "integer", "minimum": 0 },
+            "max_iso": { "type": "integer", "minimum": 0 },
+            "obturador_ns": { "type": "integer", "minimum": 0 },
+            "min_obturador_ns": { "type": "integer", "minimum": 0 },
+            "max_obturador_ns": { "type": "integer", "minimum": 0 },
+            "suportado_manual": { "type": "boolean" }
           },
           "additionalProperties": true
         },
@@ -327,6 +363,15 @@
       },
       "additionalProperties": true
     },
+    "config_bitrate": {
+      "type": "object",
+      "required": ["tipo", "bitrate_kbps"],
+      "properties": {
+        "tipo": { "const": "config_bitrate" },
+        "bitrate_kbps": { "type": "integer", "minimum": 500, "maximum": 50000 }
+      },
+      "additionalProperties": true
+    },
     "config_exposicao": {
       "type": "object",
       "required": ["tipo", "ev"],
@@ -342,6 +387,28 @@
       "properties": {
         "tipo": { "const": "config_zoom" },
         "zoom": { "type": "number", "exclusiveMinimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "config_balanco_branco": {
+      "type": "object",
+      "required": ["tipo", "modo"],
+      "properties": {
+        "tipo": { "const": "config_balanco_branco" },
+        "modo": { "$ref": "#/$defs/modo_balanco_branco" },
+        "kelvin": { "type": "integer" }
+      },
+      "additionalProperties": true
+    },
+    "config_exposicao_manual": {
+      "type": "object",
+      "required": ["tipo"],
+      "properties": {
+        "tipo": { "const": "config_exposicao_manual" },
+        "ae_travado": { "type": "boolean" },
+        "modo": { "$ref": "#/$defs/modo_exposicao_manual" },
+        "iso": { "type": "integer" },
+        "obturador_ns": { "type": "integer" }
       },
       "additionalProperties": true
     },

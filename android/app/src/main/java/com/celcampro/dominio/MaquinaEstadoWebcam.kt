@@ -49,6 +49,8 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
                 flash = base.flash.copy(ligado = false, maximo = 0),
                 exposicao = EstadoExposicao(),
                 zoom = EstadoZoom(),
+                balancoBranco = EstadoBalancoBranco(),
+                exposicaoManual = EstadoExposicaoManual(),
             )
         } else {
             ativar(base, ativa, mesmoPerfil = ativa.id == e.cameraAtiva)
@@ -87,8 +89,11 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
                     EstadoFoco(ModoFoco.CONTINUO)
                 },
             ) to null
+            is ComandoWebcam.ConfigBitrate -> configBitrate(e, comando)
             is ComandoWebcam.ConfigExposicao -> configExposicao(e, comando)
             is ComandoWebcam.ConfigZoom -> configZoom(e, comando)
+            is ComandoWebcam.ConfigBalancoBranco -> configBalancoBranco(e, comando)
+            is ComandoWebcam.ConfigExposicaoManual -> configExposicaoManual(e, comando)
             is ComandoWebcam.ConfigProtecaoTermica -> e.copy(
                 dispositivo = e.dispositivo.copy(protecaoTermicaAtiva = comando.ativa),
             ) to null
@@ -120,7 +125,7 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
 
     /** Ajusta os parâmetros efetivos do encoder (ex.: após o encoder recusar uma resolução). */
     fun atualizarVideoEfetivo(video: ParametrosVideo) = synchronized(trava) {
-        _estado.value = _estado.value.copy(video = video)
+        _estado.value = comVideo(_estado.value, video)
     }
 
     // ---------------------------------------------------------------- câmeras
@@ -169,14 +174,40 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
             nivel = if (maximo > 0) e.flash.nivel.coerceIn(1, maximo) else e.flash.nivel,
             maximo = maximo,
         )
+        val video = ajustarVideo(e.video, perfil)
+        // Ao trocar de lente, balanço de branco e exposição manual voltam ao auto (valores guardados).
+        val balanco = if (mesmoPerfil) e.balancoBranco else e.balancoBranco.copy(modo = ModoBalancoBranco.AUTO)
+        val manual = if (mesmoPerfil) {
+            e.exposicaoManual
+        } else {
+            e.exposicaoManual.copy(aeTravado = false, modo = ModoExposicaoManual.AUTO)
+        }
         return e.copy(
             cameraAtiva = perfil.id,
             flash = flash,
-            video = ajustarVideo(e.video, perfil),
+            video = video,
             foco = if (mesmoPerfil) e.foco else EstadoFoco(ModoFoco.CONTINUO),
             exposicao = exposicaoDo(perfil, if (mesmoPerfil) e.exposicao.ev else 0),
             zoom = zoomDo(perfil, if (mesmoPerfil) e.zoom.atual else 1.0),
+            balancoBranco = balancoDo(perfil, balanco),
+            exposicaoManual = ExposicaoManualCamera.paraCamera(perfil, video.fps, manual),
         )
+    }
+
+    /** Faixa Kelvin do [perfil] com os valores de [base] preservados (manual indisponível volta ao auto). */
+    private fun balancoDo(perfil: PerfilCamera, base: EstadoBalancoBranco): EstadoBalancoBranco {
+        val novo = EstadoBalancoBranco.paraCamera(
+            perfil.suportaBalancoManual,
+            base.kelvin.takeIf { it > 0 } ?: ConversorKelvin.KELVIN_PADRAO,
+        )
+        val modo = if (base.modo == ModoBalancoBranco.MANUAL && !novo.suportadoManual) ModoBalancoBranco.AUTO else base.modo
+        return novo.copy(modo = modo)
+    }
+
+    /** Reaplica o teto do obturador (duração do quadro) quando o FPS efetivo muda. */
+    private fun comVideo(e: EstadoWebcam, video: ParametrosVideo): EstadoWebcam {
+        val perfil = e.perfilAtivo ?: return e.copy(video = video)
+        return e.copy(video = video, exposicaoManual = ExposicaoManualCamera.paraCamera(perfil, video.fps, e.exposicaoManual))
     }
 
     /** Faixa `1.0..zoomMaximoUsuario` do [perfil]; [atual] limitado à faixa (sem suporte: `1.0..1.0`). */
@@ -303,7 +334,15 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
                 erro = erro ?: erroFaixa("bitrate_kbps deve ser 2000, 5000, 10000 ou 18000")
             }
         }
-        return e.copy(video = video) to erro
+        return comVideo(e, video) to erro
+    }
+
+    private fun configBitrate(e: EstadoWebcam, c: ComandoWebcam.ConfigBitrate): Pair<EstadoWebcam, ErroComando?> {
+        val faixa = ParametrosVideo.FAIXA_BITRATE_ABR_KBPS
+        if (c.bitrateKbps !in faixa) {
+            return e to erroFaixa("bitrate_kbps deve estar em ${faixa.first}..${faixa.last} (recebido ${c.bitrateKbps})")
+        }
+        return e.copy(video = e.video.copy(bitrateKbps = c.bitrateKbps)) to null
     }
 
     // ---------------------------------------------------------------- exposição
@@ -330,6 +369,78 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
             return e to erroFaixa("zoom deve estar em ${z.min}..${z.max} (recebido ${c.zoom})")
         }
         return e.copy(zoom = z.copy(atual = c.zoom)) to null
+    }
+
+    // ---------------------------------------------------------------- balanço de branco e exposição manual
+
+    /**
+     * `nao_suportado` (modo manual ou `kelvin` sem suporte) vem antes de `valor_fora_da_faixa`
+     * (`kelvin` fora de `min..max`, mantendo o anterior). O travamento (AWB lock) vale em qualquer câmera.
+     */
+    private fun configBalancoBranco(
+        e: EstadoWebcam,
+        c: ComandoWebcam.ConfigBalancoBranco,
+    ): Pair<EstadoWebcam, ErroComando?> {
+        val wb = e.balancoBranco
+        if ((c.modo == ModoBalancoBranco.MANUAL || c.kelvin != null) && !wb.suportadoManual) {
+            return e to ErroComando(CodigoErro.NAO_SUPORTADO, "A câmera ativa não suporta balanço de branco manual")
+        }
+        var erro: ErroComando? = null
+        var kelvin = wb.kelvin
+        if (c.kelvin != null) {
+            if (c.kelvin in wb.minKelvin..wb.maxKelvin) {
+                kelvin = c.kelvin
+            } else {
+                erro = erroFaixa("kelvin deve estar em ${wb.minKelvin}..${wb.maxKelvin} (recebido ${c.kelvin})")
+            }
+        }
+        return e.copy(balancoBranco = wb.copy(modo = c.modo, kelvin = kelvin)) to erro
+    }
+
+    /**
+     * `nao_suportado` (modo manual, `iso` ou `obturador_ns` sem `MANUAL_SENSOR`) rejeita o comando todo,
+     * antes de `valor_fora_da_faixa` (campo ignorado, os demais são aplicados). O AE lock e o modo manual
+     * são excludentes: entrar no manual solta o lock e `ae_travado:true` no manual é `comando_invalido`.
+     */
+    private fun configExposicaoManual(
+        e: EstadoWebcam,
+        c: ComandoWebcam.ConfigExposicaoManual,
+    ): Pair<EstadoWebcam, ErroComando?> {
+        val x = e.exposicaoManual
+        val pedeManual = c.modo == ModoExposicaoManual.MANUAL || c.iso != null || c.obturadorNs != null
+        if (pedeManual && !x.suportadoManual) {
+            return e to ErroComando(CodigoErro.NAO_SUPORTADO, "A câmera ativa não suporta exposição manual (ISO/obturador)")
+        }
+        var erro: ErroComando? = null
+        var novo = x
+        if (c.iso != null) {
+            if (c.iso in x.minIso..x.maxIso) {
+                novo = novo.copy(iso = c.iso)
+            } else {
+                erro = erroFaixa("iso deve estar em ${x.minIso}..${x.maxIso} (recebido ${c.iso})")
+            }
+        }
+        if (c.obturadorNs != null) {
+            if (c.obturadorNs in x.minObturadorNs..x.maxObturadorNs) {
+                novo = novo.copy(obturadorNs = c.obturadorNs)
+            } else {
+                erro = erro ?: erroFaixa(
+                    "obturador_ns deve estar em ${x.minObturadorNs}..${x.maxObturadorNs} (recebido ${c.obturadorNs})",
+                )
+            }
+        }
+        if (c.modo != null) {
+            novo = novo.copy(modo = c.modo)
+            if (c.modo == ModoExposicaoManual.MANUAL) novo = novo.copy(aeTravado = false)
+        }
+        if (c.aeTravado != null) {
+            if (c.aeTravado && novo.modo == ModoExposicaoManual.MANUAL) {
+                erro = erro ?: ErroComando(CodigoErro.COMANDO_INVALIDO, "ae_travado só vale no modo auto")
+            } else {
+                novo = novo.copy(aeTravado = c.aeTravado)
+            }
+        }
+        return e.copy(exposicaoManual = novo) to erro
     }
 
     // ---------------------------------------------------------------- foco

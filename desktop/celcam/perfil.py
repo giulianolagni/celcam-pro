@@ -62,6 +62,7 @@ def extrair_preferencias(estado: dict) -> dict[str, Any]:
     zoom = proto.ler_zoom(estado)
     if zoom.suportado:
         p["zoom"] = round(zoom.atual, 2)
+    _extrair_controles_pro(estado, p)
     if isinstance(estado.get("flash"), dict):
         flash = estado["flash"]
         p["flash_ligado"] = bool(flash.get("ligado", False))
@@ -86,6 +87,57 @@ def extrair_preferencias(estado: dict) -> dict[str, Any]:
     return p
 
 
+def _extrair_controles_pro(estado: dict, p: dict[str, Any]) -> None:
+    """Balanço de branco e exposição manual: modo/AE lock sempre; Kelvin/ISO/obturador só se há suporte manual."""
+    if isinstance(estado.get("balanco_branco"), dict):
+        wb = proto.ler_balanco_branco(estado)
+        p["wb_modo"] = wb.modo
+        if wb.manual_disponivel:
+            p["wb_kelvin"] = wb.kelvin
+    if isinstance(estado.get("exposicao_manual"), dict):
+        exp = proto.ler_exposicao_manual(estado)
+        p["ae_travado"] = exp.ae_travado
+        p["exp_modo"] = exp.modo
+        if exp.manual_disponivel:
+            p["iso"] = exp.iso
+            p["obturador_ns"] = exp.obturador_ns
+
+
+def _limitar(valor: Any, minimo: int, maximo: int) -> int:
+    return min(maximo, max(minimo, int(valor)))
+
+
+def _comandos_controles_pro(alvo: dict[str, Any], atual: dict[str, Any], estado: dict, trocou_camera: bool) -> list[dict[str, Any]]:
+    """Comandos de balanço de branco e exposição manual (os modos voltam ao auto ao trocar de câmera)."""
+    cmds: list[dict[str, Any]] = []
+    if "wb_modo" in alvo and "wb_modo" in atual:
+        modo_atual = "auto" if trocou_camera else atual["wb_modo"]
+        kelvin_atual = atual.get("wb_kelvin")
+        if alvo["wb_modo"] == "manual":
+            wb = proto.ler_balanco_branco(estado)
+            if wb.manual_disponivel and "wb_kelvin" in alvo:
+                kelvin = _limitar(alvo["wb_kelvin"], wb.min_kelvin, wb.max_kelvin)
+                if modo_atual != "manual" or kelvin != kelvin_atual:
+                    cmds.append(proto.cmd_config_balanco_branco("manual", kelvin))
+        elif alvo["wb_modo"] in proto.MODOS_BALANCO_BRANCO and modo_atual != alvo["wb_modo"]:
+            cmds.append(proto.cmd_config_balanco_branco(alvo["wb_modo"]))
+    if "exp_modo" in alvo and "exp_modo" in atual:
+        modo_atual = "auto" if trocou_camera else atual["exp_modo"]
+        travado_atual = False if trocou_camera else atual.get("ae_travado", False)
+        if alvo["exp_modo"] == "manual":
+            exp = proto.ler_exposicao_manual(estado)
+            if exp.manual_disponivel and "iso" in alvo and "obturador_ns" in alvo:
+                iso = _limitar(alvo["iso"], exp.min_iso, exp.max_iso)
+                obturador = _limitar(alvo["obturador_ns"], exp.min_obturador_ns, exp.max_obturador_ns)
+                if modo_atual != "manual" or iso != atual.get("iso") or obturador != atual.get("obturador_ns"):
+                    cmds.append(proto.cmd_config_exposicao_manual(modo="manual", iso=iso, obturador_ns=obturador))
+        elif alvo["exp_modo"] == "auto":
+            travado = bool(alvo.get("ae_travado", False))
+            if modo_atual != "auto" or travado != travado_atual:
+                cmds.append(proto.cmd_config_exposicao_manual(ae_travado=travado, modo="auto"))
+    return cmds
+
+
 def _comandos(alvo: dict[str, Any], estado: dict) -> list[dict[str, Any]]:
     """Comandos necessários para levar ``estado`` às preferências ``alvo`` (só o que difere)."""
     atual = extrair_preferencias(estado)
@@ -95,7 +147,8 @@ def _comandos(alvo: dict[str, Any], estado: dict) -> list[dict[str, Any]]:
         return chave in alvo and alvo[chave] != atual.get(chave)
 
     ids = [c.get("id") for c in estado.get("cameras") or []]
-    if difere("camera_id") and alvo["camera_id"] in ids:
+    trocou_camera = bool(difere("camera_id") and alvo["camera_id"] in ids)
+    if trocou_camera:
         cmds.append(proto.cmd_trocar_camera(alvo["camera_id"]))
     if (difere("largura") or difere("altura")) and "largura" in alvo and "altura" in alvo:
         cmds.append(proto.cmd_config_video(largura=alvo["largura"], altura=alvo["altura"]))
@@ -105,6 +158,7 @@ def _comandos(alvo: dict[str, Any], estado: dict) -> list[dict[str, Any]]:
         cmds.append(proto.cmd_config_exposicao(alvo["ev"]))
     if difere("zoom") and "zoom" in atual:
         cmds.append(proto.cmd_config_zoom(alvo["zoom"]))
+    cmds.extend(_comandos_controles_pro(alvo, atual, estado, trocou_camera))
     if difere("flash_nivel") and "flash_nivel" in atual:
         cmds.append(proto.cmd_config_flash(nivel=alvo["flash_nivel"]))
     if difere("flash_ligado") and "flash_ligado" in atual:
@@ -125,9 +179,15 @@ def _comandos(alvo: dict[str, Any], estado: dict) -> list[dict[str, Any]]:
     return cmds
 
 
+# Preferências do PC que não existem no estado_sync (preservadas por salvar_estado).
+CHAVES_LOCAIS = ("abr_ativo",)
+
 PREFERENCIAS_PADRAO: dict[str, Any] = {
     "ev": 0,
     "zoom": 1.0,
+    "wb_modo": "auto",
+    "ae_travado": False,
+    "exp_modo": "auto",
     "flash_ligado": False,
     "ring_ligado": False,
     "espelho_h": False,
@@ -183,7 +243,23 @@ class RepositorioPerfis:
 
     # --- API de alto nível usada pela janela
     def salvar_estado(self, estado: dict) -> bool:
-        return self.salvar(chave_dispositivo(estado), extrair_preferencias(estado))
+        chave = chave_dispositivo(estado)
+        prefs = extrair_preferencias(estado)
+        for local in CHAVES_LOCAIS:  # preferências só do PC (não vêm do estado_sync): preserva
+            valor = self.carregar(chave).get(local)
+            if valor is not None:
+                prefs[local] = valor
+        return self.salvar(chave, prefs)
+
+    def abr_ativo(self, estado: dict | None) -> bool:
+        """Toggle "Qualidade automática (ABR)" salvo no perfil do aparelho (padrão: desligado)."""
+        return bool(self.carregar(chave_dispositivo(estado)).get("abr_ativo", False))
+
+    def definir_abr(self, estado: dict | None, ativo: bool) -> bool:
+        chave = chave_dispositivo(estado)
+        prefs = self.carregar(chave)
+        prefs["abr_ativo"] = bool(ativo)
+        return self.salvar(chave, prefs)
 
     def comandos_reaplicacao(self, estado: dict) -> list[dict[str, Any]]:
         perfil = self.carregar(chave_dispositivo(estado))

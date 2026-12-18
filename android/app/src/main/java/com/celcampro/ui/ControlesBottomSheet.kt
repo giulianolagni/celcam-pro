@@ -17,6 +17,9 @@ import com.celcampro.databinding.SheetControlesBinding
 import com.celcampro.dominio.ComandoWebcam
 import com.celcampro.dominio.Enquadramento
 import com.celcampro.dominio.EstadoExposicao
+import com.celcampro.dominio.ExposicaoManualCamera
+import com.celcampro.dominio.ModoBalancoBranco
+import com.celcampro.dominio.ModoExposicaoManual
 import com.celcampro.dominio.ZoomCamera
 import com.celcampro.dominio.EstadoWebcam
 import com.celcampro.dominio.ModoFoco
@@ -52,6 +55,9 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
 
     /** EV por passo da câmera ativa (rótulo do slider = passos * passo). */
     private var passoExposicao = 0.0
+
+    /** Obturadores (ns) oferecidos pelo slider da exposição manual: índice do slider -> tempo. */
+    private var passosObturador: List<Long> = emptyList()
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         _binding = SheetControlesBinding.inflate(inflater, container, false)
@@ -125,6 +131,26 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
         sliderZoom.setLabelFormatter { valor -> ZoomCamera.formatar(valor.toDouble()) }
         botaoZoomReset.setOnClickListener { viewModel.enviar(ComandoWebcam.ConfigZoom(1.0)) }
 
+        sliderKelvin.addOnChangeListener { _, valor, doUsuario ->
+            textoKelvin.text = getString(R.string.kelvin_valor, valor.toInt())
+            if (doUsuario) viewModel.enviar(ComandoWebcam.ConfigBalancoBranco(ModoBalancoBranco.MANUAL, valor.toInt()))
+        }
+        sliderKelvin.setLabelFormatter { valor -> getString(R.string.kelvin_valor, valor.toInt()) }
+
+        sliderIso.addOnChangeListener { _, valor, doUsuario ->
+            textoIso.text = ExposicaoManualCamera.formatarIso(valor.toInt())
+            if (doUsuario) viewModel.enviar(ComandoWebcam.ConfigExposicaoManual(iso = valor.toInt()))
+        }
+        sliderIso.setLabelFormatter { valor -> ExposicaoManualCamera.formatarIso(valor.toInt()) }
+        sliderObturador.addOnChangeListener { _, valor, doUsuario ->
+            val ns = passosObturador.getOrNull(valor.toInt()) ?: return@addOnChangeListener
+            textoObturador.text = ExposicaoManualCamera.formatarObturador(ns)
+            if (doUsuario) viewModel.enviar(ComandoWebcam.ConfigExposicaoManual(obturadorNs = ns))
+        }
+        sliderObturador.setLabelFormatter { valor ->
+            ExposicaoManualCamera.formatarObturador(passosObturador.getOrNull(valor.toInt()) ?: 0L)
+        }
+
         switchDim.setOnCheckedChangeListener { _, ligado ->
             if (!aplicandoEstado) viewModel.enviar(ComandoWebcam.ConfigDim(ligado = ligado))
         }
@@ -181,6 +207,8 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
             aplicarFoco(e)
             aplicarExposicao(e)
             aplicarZoom(e)
+            aplicarBalancoBranco(e)
+            aplicarExposicaoManual(e)
             aplicarDim(e)
         } finally {
             aplicandoEstado = false
@@ -335,6 +363,60 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
         botaoZoomReset.isEnabled = z.atual != 1.0
     }
 
+    /** AWB: Auto / Travar sempre; Manual (slider de Kelvin) só se a câmera suporta (o Slider exige min < max). */
+    private fun aplicarBalancoBranco(e: EstadoWebcam) = with(binding) {
+        val wb = e.balancoBranco
+        val opcoes = buildList {
+            add(getString(R.string.balanco_auto) to ModoBalancoBranco.AUTO)
+            add(getString(R.string.balanco_travar) to ModoBalancoBranco.TRAVADO)
+            if (wb.suportadoManual) add(getString(R.string.balanco_manual) to ModoBalancoBranco.MANUAL)
+        }
+        preencherChips(chipsBalancoBranco, opcoes, wb.modo) { viewModel.enviar(ComandoWebcam.ConfigBalancoBranco(it)) }
+        val manual = wb.suportadoManual && wb.modo == ModoBalancoBranco.MANUAL && wb.maxKelvin > wb.minKelvin
+        sliderKelvin.visibility = if (manual) View.VISIBLE else View.GONE
+        textoKelvin.visibility = if (manual) View.VISIBLE else View.GONE
+        if (manual) definirSlider(sliderKelvin, wb.minKelvin, wb.maxKelvin, wb.kelvin)
+    }
+
+    /** AE: Auto / Travar AE sempre; Manual (ISO e obturador) só se há `MANUAL_SENSOR`. */
+    private fun aplicarExposicaoManual(e: EstadoWebcam) = with(binding) {
+        val x = e.exposicaoManual
+        val opcoes = buildList {
+            add(getString(R.string.exposicao_manual_auto) to OpcaoExposicaoManual.AUTO)
+            add(getString(R.string.exposicao_manual_travar_ae) to OpcaoExposicaoManual.TRAVAR_AE)
+            if (x.suportadoManual) add(getString(R.string.exposicao_manual_manual) to OpcaoExposicaoManual.MANUAL)
+        }
+        val atual = when {
+            x.modo == ModoExposicaoManual.MANUAL -> OpcaoExposicaoManual.MANUAL
+            x.aeTravado -> OpcaoExposicaoManual.TRAVAR_AE
+            else -> OpcaoExposicaoManual.AUTO
+        }
+        preencherChips(chipsExposicaoManual, opcoes, atual) {
+            viewModel.enviar(
+                when (it) {
+                    OpcaoExposicaoManual.AUTO -> ComandoWebcam.ConfigExposicaoManual(aeTravado = false, modo = ModoExposicaoManual.AUTO)
+                    OpcaoExposicaoManual.TRAVAR_AE -> ComandoWebcam.ConfigExposicaoManual(aeTravado = true, modo = ModoExposicaoManual.AUTO)
+                    OpcaoExposicaoManual.MANUAL -> ComandoWebcam.ConfigExposicaoManual(modo = ModoExposicaoManual.MANUAL)
+                },
+            )
+        }
+        val manual = x.suportadoManual && x.modo == ModoExposicaoManual.MANUAL
+        passosObturador = ExposicaoManualCamera.passosObturador(x.minObturadorNs, x.maxObturadorNs)
+        val comIso = manual && x.maxIso > x.minIso
+        val comObturador = manual && passosObturador.size > 1
+        filaIso.visibility = if (comIso) View.VISIBLE else View.GONE
+        sliderIso.visibility = if (comIso) View.VISIBLE else View.GONE
+        filaObturador.visibility = if (comObturador) View.VISIBLE else View.GONE
+        sliderObturador.visibility = if (comObturador) View.VISIBLE else View.GONE
+        if (comIso) definirSlider(sliderIso, x.minIso, x.maxIso, x.iso)
+        if (comObturador) {
+            definirSlider(
+                sliderObturador, 0, passosObturador.size - 1,
+                ExposicaoManualCamera.indiceMaisProximo(passosObturador, x.obturadorNs),
+            )
+        }
+    }
+
     private fun aplicarDim(e: EstadoWebcam) = with(binding) {
         switchDim.isChecked = e.dim.ligado
         preencherChips(
@@ -393,3 +475,6 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
 
 /** Passo do slider de zoom (a faixa do estado é múltipla de 0.1x). */
 private const val PASSO_SLIDER_ZOOM = 0.1f
+
+/** Opções do seletor de exposição: AE automático, AE travado (lock) ou ISO/obturador manuais. */
+private enum class OpcaoExposicaoManual { AUTO, TRAVAR_AE, MANUAL }
