@@ -9,6 +9,7 @@ virtual e barra de telemetria.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMainWindow,
     QMenu,
@@ -30,6 +32,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..atualizacao import atualizador as upd
+from .. import inicializacao
 from ..audio.controlador import ControladorAudio
 from ..perfil import RepositorioPerfis
 from ..rede import protocolo as proto
@@ -162,6 +165,7 @@ class JanelaPrincipal(QMainWindow):
         self._montar_ui()
         self._montar_atalhos()
         self._montar_bandeja()
+        self._montar_opcoes()
 
         self._servicos: PonteServicos | None = None
         if iniciar_servicos:
@@ -282,6 +286,50 @@ class JanelaPrincipal(QMainWindow):
             atalho.setContext(Qt.ShortcutContext.WindowShortcut)
             atalho.activated.connect(acao)
 
+    # ---------------------------------------------------------- opções/início
+    def _montar_opcoes(self) -> None:
+        """Menu "Opções": conexão automática ao abrir e iniciar com o Windows (checkáveis)."""
+        menu = self.menuBar().addMenu("Opções")
+        self._acao_conectar_auto = QAction("Conectar automaticamente ao abrir", menu, checkable=True)
+        self._acao_conectar_auto.setChecked(self.perfis.conectar_automaticamente())
+        self._acao_conectar_auto.toggled.connect(self._ao_conectar_automaticamente)
+        self._acao_iniciar_windows = QAction("Iniciar com o Windows", menu, checkable=True)
+        self._acao_iniciar_windows.setChecked(inicializacao.iniciar_com_windows_ativo())
+        self._acao_iniciar_windows.setEnabled(sys.platform.startswith("win"))
+        self._acao_iniciar_windows.toggled.connect(self._ao_iniciar_com_windows)
+        menu.addAction(self._acao_conectar_auto)
+        menu.addAction(self._acao_iniciar_windows)
+
+    def _ao_conectar_automaticamente(self, ativo: bool) -> None:
+        self.perfis.definir_conectar_automaticamente(ativo)
+
+    def _ao_iniciar_com_windows(self, ativo: bool) -> None:
+        efetivo = inicializacao.definir_iniciar_com_windows(ativo)
+        if efetivo != ativo:  # falha no registro: volta a opção sem disparar o sinal de novo
+            self._acao_iniciar_windows.blockSignals(True)
+            self._acao_iniciar_windows.setChecked(efetivo)
+            self._acao_iniciar_windows.blockSignals(False)
+
+    def iniciar_minimizado(self) -> None:
+        """Abertura com ``--minimizado``: sem janela na frente; com bandeja, fica só no ícone."""
+        if self.bandeja is None:  # sem bandeja não há como restaurar escondido: fica na barra de tarefas
+            self.showMinimized()
+            return
+        self.hide()
+
+    def reconectar_automatico(self) -> None:
+        """Reconecta ao último IP/host salvo, se a opção "Conectar automaticamente ao abrir" estiver ligada."""
+        if not self.perfis.conectar_automaticamente():
+            return
+        destino = self.perfis.ultimo_destino()
+        if destino is None:
+            return
+        host, porta = destino
+        if host == "127.0.0.1":  # última conexão foi por USB (adb forward)
+            self._conectar_usb()
+            return
+        self._conectar(host, porta, proto.PORTA_VIDEO)
+
     # --------------------------------------------------------------- bandeja
     def _montar_bandeja(self) -> None:
         """Ícone na bandeja do sistema (se disponível): minimizar esconde a janela, o X encerra o app."""
@@ -356,17 +404,21 @@ class JanelaPrincipal(QMainWindow):
 
     def _conectar_wifi(self, dispositivo: DispositivoWifi) -> None:
         self._usb_pendente = False
-        self._conectar(dispositivo.host, dispositivo.porta_controle, dispositivo.porta_video)
+        pin = self.painel_conexao.pin() or self.perfis.pin_host(dispositivo.host)
+        self._conectar(dispositivo.host, dispositivo.porta_controle, dispositivo.porta_video, pin=pin)
 
-    def _conectar(self, host: str, porta_controle: int, porta_video: int, porta_audio: int = proto.PORTA_AUDIO) -> None:
+    def _conectar(
+        self, host: str, porta_controle: int, porta_video: int, porta_audio: int = proto.PORTA_AUDIO, pin: str = ""
+    ) -> None:
         self._encerrar_adaptador()
-        cliente = ClienteCelCam(host, porta_controle, porta_video)
+        cliente = ClienteCelCam(host, porta_controle, porta_video, pin=pin or self.perfis.pin_host(host))
         pipeline = PipelineVideo(self.processador, self.webcam)
         adaptador = AdaptadorCliente(cliente, pipeline, self)
         adaptador.conexao.connect(self._ao_conexao)
         adaptador.estado_sync.connect(self._ao_estado_sync)
         adaptador.evento_foco.connect(self._ao_evento_foco)
         adaptador.erro.connect(self._ao_erro)
+        adaptador.autenticacao.connect(self._ao_autenticacao)
         adaptador.video.connect(self._ao_video)
         adaptador.frame_disponivel.connect(self._mostrar_frame)
         self._adaptador = adaptador
@@ -402,11 +454,41 @@ class JanelaPrincipal(QMainWindow):
         estado = d.get("estado", DESCONECTADO)
         self._conexao_texto = estado
         self.painel_conexao.definir_conexao(estado, d.get("detalhe", ""))
+        if estado == CONECTADO and self._adaptador is not None:
+            cliente = self._adaptador.cliente  # guarda o destino para a conexão automática da próxima abertura
+            self.perfis.definir_ultimo_destino(cliente.host, cliente.porta_controle)
         if estado != CONECTADO:
             self.painel_controles.setEnabled(False)
             self.preview.limpar_imagem(
                 "Conectando…" if estado != DESCONECTADO else "Sem sinal de vídeo", d.get("detalhe", "")
             )
+
+    def _ao_autenticacao(self, d: dict) -> None:
+        """``ok``: salva o PIN usado; PIN errado/ausente: pede o PIN e reconecta."""
+        adaptador = self._adaptador
+        if adaptador is None:
+            return
+        host, pin = adaptador.cliente.host, adaptador.cliente.pin
+        if d.get("estado") == "ok":
+            if pin:
+                self.perfis.definir_pin_host(host, pin)
+            return
+        if d.get("estado") == "pin_invalido":
+            self.perfis.definir_pin_host(host, "")  # PIN salvo deixou de valer
+        QTimer.singleShot(0, lambda: self._pedir_pin(adaptador, d.get("estado") == "pin_invalido"))
+
+    def _pedir_pin(self, adaptador: AdaptadorCliente, incorreto: bool) -> None:
+        if adaptador is not self._adaptador:
+            return
+        cliente = adaptador.cliente
+        host, pc, pv = cliente.host, cliente.porta_controle, cliente.porta_video
+        texto = ("PIN incorreto. " if incorreto else "O celular exige PIN. ") + "Digite o PIN exibido no app:"
+        pin, ok = QInputDialog.getText(self, "PIN de pareamento", texto)
+        pin = pin.strip()
+        if ok and pin:
+            self._conectar(host, pc, pv, pin=pin)
+        else:
+            self.desconectar()
 
     def _ao_estado_sync(self, estado: dict) -> None:
         self._estado = estado

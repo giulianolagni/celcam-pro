@@ -45,6 +45,11 @@
         <item name="android:textColor">?attr/colorOnSurface</item>
     </style>
 
+    <style name="TextAppearance.CelCamPro.Pin" parent="TextAppearance.Material3.HeadlineMedium">
+        <item name="android:fontFeatureSettings">"tnum"</item>
+        <item name="android:textColor">?attr/colorOnSurface</item>
+    </style>
+
     <!-- Botões de atalho (ícone, 48dp): acento só quando marcado. -->
     <style name="Widget.CelCamPro.BotaoAtalho" parent="Widget.Material3.Button.IconButton">
         <item name="android:layout_width">0dp</item>

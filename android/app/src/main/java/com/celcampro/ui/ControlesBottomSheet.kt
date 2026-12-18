@@ -33,11 +33,13 @@ import com.celcampro.dominio.PerfilCamera
 import com.celcampro.dominio.PosicaoCamera
 import com.celcampro.dominio.Resolucao
 import com.celcampro.dominio.TemperaturaCor
+import com.celcampro.dominio.UriPareamento
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.slider.Slider
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
@@ -86,6 +88,7 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { viewModel.estado.filterNotNull().collect { aplicarEstado(it) } }
                 launch { viewModel.estadoAtualizacao.collect(::aplicarAtualizacao) }
+                launch { combine(viewModel.pin, viewModel.enderecoIp, ::Pair).collect { aplicarPareamento(it.first, it.second) } }
             }
         }
     }
@@ -109,9 +112,24 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
         super.onDestroyView()
     }
 
+    // ================================================================ pareamento
+
+    private fun aplicarPareamento(pin: String, ip: String?) = with(binding) {
+        textoPin.text = pin
+        imagemQr.visibility = if (ip != null) View.VISIBLE else View.GONE
+        if (ip != null) {
+            val lado = resources.getDimensionPixelSize(R.dimen.tamanho_qr)
+            imagemQr.setImageBitmap(GeradorQrCode.gerar(UriPareamento.montar(ip, pin), lado))
+            textoPareamentoDica.text = getString(R.string.pareamento_dica, ip)
+        } else {
+            textoPareamentoDica.setText(R.string.pareamento_sem_ip)
+        }
+    }
+
     // ================================================================ ouvintes
 
     private fun configurarOuvintes() = with(binding) {
+        botaoNovoPin.setOnClickListener { viewModel.novoPin() }
         switchFlash.setOnCheckedChangeListener { _, ligado ->
             if (!aplicandoEstado) viewModel.enviar(ComandoWebcam.ConfigFlash(ligado = ligado))
         }
