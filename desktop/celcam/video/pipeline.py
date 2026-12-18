@@ -17,6 +17,7 @@ import numpy as np
 
 from ..rede.protocolo import FrameVideo
 from .decodificador import DecodificadorH264
+from .gravador import Gravador
 from .placeholder import gerar_frame_pausa
 from .processador import ALTURA_PADRAO, LARGURA_PADRAO, ProcessadorFrame, dimensoes_apos_rotacao
 
@@ -55,6 +56,10 @@ class PipelineVideo:
         self._largura_saida = largura_saida
         self._altura_saida = altura_saida
         self._quadro_pausa = gerar_frame_pausa(largura_saida, altura_saida)
+        # Gravador local (opcional; dono é a janela). Recebe o mesmo frame da webcam virtual.
+        self.gravador: Gravador | None = None
+        # Último frame emitido (para o snapshot). Os frames não são alterados depois de emitidos.
+        self.ultimo_quadro: np.ndarray | None = None
 
     @property
     def pausado(self) -> bool:
@@ -73,6 +78,9 @@ class PipelineVideo:
             self._pausado.clear()
 
     def _emitir(self, imagem: np.ndarray, larg: int, alt: int) -> None:
+        self.ultimo_quadro = imagem
+        if self.gravador is not None:
+            self.gravador.adicionar(imagem)
         if self.webcam is not None:
             self.webcam.enviar(imagem)
         if self.ao_imagem is not None:

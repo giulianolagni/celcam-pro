@@ -40,13 +40,14 @@ from ..rede.abr import ControladorABR, alvo_de_estado
 from ..rede.cliente import CONECTADO, DESCONECTADO, ClienteCelCam
 from ..rede.descoberta import DispositivoWifi
 from ..rede.ponte_adb import EstadoAdb
+from ..video.gravador import Gravador, salvar_snapshot
 from ..video.pipeline import PipelineVideo
 from ..video.processador import ALTURA_PADRAO, LARGURA_PADRAO, ProcessadorFrame
 from ..video import ativacao_webcam
 from ..video.webcam_virtual import EstadoWebcam, StatusWebcam, WebcamVirtual
 from . import tema
 from .painel_atualizacao import PainelAtualizacao
-from .painel_controles import PainelConexao, PainelControles, rotulo_numero
+from .painel_controles import PainelCaptura, PainelConexao, PainelControles, rotulo_numero
 from .ponte_qt import AdaptadorCliente, PonteServicos
 from .preview_widget import PreviewWidget
 
@@ -121,6 +122,7 @@ class JanelaPrincipal(QMainWindow):
     _webcam_atualizada = Signal(object)  # StatusWebcam (emitido por thread auxiliar)
     _ativacao_concluida = Signal(object)  # ResultadoAtivacao (emitido por thread auxiliar)
     _atualizacao_evento = Signal(object)  # EventoAtualizacao (emitido pela thread do atualizador)
+    _foto_concluida = Signal(str)  # mensagem de resultado (emitida pela thread da foto)
 
     def __init__(
         self,
@@ -147,6 +149,7 @@ class JanelaPrincipal(QMainWindow):
         self.perfis = perfis or RepositorioPerfis()
         self.abr = ControladorABR()
         self.audio = ControladorAudio()
+        self.gravador = Gravador()
         self._abr_ativo = False
         self._porta_audio = proto.PORTA_AUDIO
         self._perfil_reaplicado = False  # só captura/salva depois de reaplicar o perfil da sessão
@@ -192,6 +195,9 @@ class JanelaPrincipal(QMainWindow):
         self._timer_audio.setInterval(150)
         self._timer_audio.timeout.connect(self._atualizar_nivel_audio)
         self._timer_audio.start()
+        self._timer_gravacao = QTimer(self)
+        self._timer_gravacao.setInterval(500)
+        self._timer_gravacao.timeout.connect(self._atualizar_gravacao)
         self._atualizar_telemetria()
 
     # ------------------------------------------------------------ construção
@@ -236,11 +242,13 @@ class JanelaPrincipal(QMainWindow):
 
         self.painel_conexao = PainelConexao()
         self.painel_controles = PainelControles()
+        self.painel_captura = PainelCaptura()
         lateral = QWidget()
         lay_lat = QVBoxLayout(lateral)
         lay_lat.setContentsMargins(0, 0, tema.ESPACO_M, 0)
         lay_lat.setSpacing(tema.ESPACO_M + tema.ESPACO_P)
         lay_lat.addWidget(self.painel_conexao)
+        lay_lat.addWidget(self.painel_captura)
         lay_lat.addWidget(self.painel_controles)
         self.painel_atualizacao = PainelAtualizacao(__version__)
         self.painel_atualizacao.verificar.connect(lambda: self.atualizador.verificar(manual=True))
@@ -272,6 +280,9 @@ class JanelaPrincipal(QMainWindow):
         self.painel_conexao.conectar_usb.connect(self._conectar_usb)
         self.painel_conexao.conectar_wifi.connect(self._conectar_wifi)
         self.painel_conexao.desconectar.connect(self.desconectar)
+        self.painel_captura.gravacao_alterada.connect(self.definir_gravacao)
+        self.painel_captura.foto_solicitada.connect(self.tirar_foto)
+        self._foto_concluida.connect(self.painel_captura.definir_status)
         self.painel_controles.comando.connect(self._ao_comando_usuario)
         self.painel_controles.abr_alterado.connect(self._ao_abr_alterado)
         self.painel_controles.audio_dispositivo_alterado.connect(self._ao_audio_dispositivo)
@@ -402,6 +413,63 @@ class JanelaPrincipal(QMainWindow):
         self.close()
         QApplication.quit()
 
+    # --------------------------------------------------------------- captura
+    def definir_gravacao(self, ativo: bool) -> None:
+        if not ativo:
+            self._parar_gravacao()
+            return
+        try:
+            caminho = self.gravador.iniciar()
+        except OSError as e:
+            log.exception("Falha ao iniciar a gravação")
+            self.painel_captura.definir_gravando(False)
+            self.painel_captura.definir_status(f"Não foi possível gravar: {e}")
+            return
+        pipeline = self._adaptador.pipeline if self._adaptador else None
+        if pipeline is not None and pipeline.ultimo_quadro is not None:
+            self.gravador.adicionar(pipeline.ultimo_quadro)  # começa mesmo com a imagem parada (pausa)
+        self.painel_captura.definir_gravando(True)
+        self.painel_captura.definir_tempo(0)
+        self.painel_captura.definir_status(f"Gravando em {caminho}")
+        self._timer_gravacao.start()
+
+    def _parar_gravacao(self) -> None:
+        if not self.gravador.gravando:
+            return
+        self._timer_gravacao.stop()
+        caminho = self.gravador.parar()
+        self.painel_captura.definir_gravando(False)
+        self.painel_captura.definir_disponivel(self._adaptador is not None and self._conexao_texto == CONECTADO)
+        if self.gravador.erro:
+            self.painel_captura.definir_status(f"Falha na gravação: {self.gravador.erro}")
+        elif caminho is None:
+            self.painel_captura.definir_status("Gravação sem nenhum frame; nada foi salvo.")
+        else:
+            self.painel_captura.definir_status(f"Vídeo salvo em {caminho}")
+
+    def _atualizar_gravacao(self) -> None:
+        if self.gravador.erro:
+            self._parar_gravacao()
+            return
+        self.painel_captura.definir_tempo(self.gravador.tempo_decorrido)
+
+    def tirar_foto(self) -> None:
+        pipeline = self._adaptador.pipeline if self._adaptador else None
+        imagem = pipeline.ultimo_quadro if pipeline else None
+        if imagem is None:
+            self.painel_captura.definir_status("Ainda não há imagem para fotografar.")
+            return
+
+        def _tarefa() -> None:
+            try:
+                mensagem = f"Foto salva em {salvar_snapshot(imagem)}"
+            except Exception as e:  # noqa: BLE001 - foto nunca derruba a UI
+                log.exception("Falha ao salvar a foto")
+                mensagem = f"Falha ao salvar a foto: {e}"
+            self._foto_concluida.emit(mensagem)
+
+        threading.Thread(target=_tarefa, name="celcam-foto").start()
+
     # ---------------------------------------------------------------- envio
     def enviar_comando(self, comando: dict) -> bool:
         if self._adaptador is None:
@@ -438,6 +506,7 @@ class JanelaPrincipal(QMainWindow):
             self.processador, self.webcam, largura_saida=self.largura_saida, altura_saida=self.altura_saida
         )
         pipeline.definir_pausado(self._pausado)  # a pausa persiste entre conexões
+        pipeline.gravador = self.gravador
         adaptador = AdaptadorCliente(cliente, pipeline, self)
         adaptador.conexao.connect(self._ao_conexao)
         adaptador.estado_sync.connect(self._ao_estado_sync)
@@ -472,13 +541,18 @@ class JanelaPrincipal(QMainWindow):
         if self._adaptador is not None:
             self._adaptador.blockSignals(True)  # eventos tardios do cliente antigo são ignorados
             self._adaptador.encerrar()
-            self._adaptador = None
+        self._parar_gravacao()  # desconectar, reconectar e fechar o app encerram o MP4
+        self._adaptador = None
+        self.painel_captura.definir_disponivel(False)
 
     # ------------------------------------------------- eventos (thread da UI)
     def _ao_conexao(self, d: dict) -> None:
         estado = d.get("estado", DESCONECTADO)
         self._conexao_texto = estado
         self.painel_conexao.definir_conexao(estado, d.get("detalhe", ""))
+        self.painel_captura.definir_disponivel(estado == CONECTADO)
+        if estado == DESCONECTADO:
+            self._parar_gravacao()
         if estado == CONECTADO and self._adaptador is not None:
             cliente = self._adaptador.cliente  # guarda o destino para a conexão automática da próxima abertura
             self.perfis.definir_ultimo_destino(cliente.host, cliente.porta_controle)

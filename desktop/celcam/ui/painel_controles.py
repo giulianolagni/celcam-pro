@@ -328,6 +328,60 @@ class PainelConexao(QWidget):
         self.conectar_wifi.emit(d)
 
 
+# ----------------------------------------------------------------- captura
+class PainelCaptura(QWidget):
+    """Gravação local e foto. Estado do próprio PC (não passa pelo ``estado_sync``)."""
+
+    gravacao_alterada = Signal(bool)
+    foto_solicitada = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        raiz = QVBoxLayout(self)
+        raiz.setContentsMargins(0, 0, 0, 0)
+        card, lay = criar_card("Captura")
+        linha = QHBoxLayout()
+        self.btn_gravar = QPushButton("Gravar")
+        self.btn_gravar.setCheckable(True)
+        self.btn_gravar.setToolTip("Grava em MP4 o mesmo vídeo enviado à webcam virtual (sem o grid).")
+        self.btn_gravar.toggled.connect(self.gravacao_alterada)
+        self.btn_foto = QPushButton("Foto")
+        self.btn_foto.setToolTip("Salva o frame atual em PNG")
+        self.btn_foto.clicked.connect(lambda _=False: self.foto_solicitada.emit())
+        self.lbl_tempo = rotulo_numero("00:00")
+        linha.addWidget(self.btn_gravar, 1)
+        linha.addWidget(self.btn_foto, 1)
+        linha.addWidget(self.lbl_tempo)
+        lay.addLayout(linha)
+        self.lbl_status = rotulo_secundario("")
+        self.lbl_status.hide()
+        lay.addWidget(self.lbl_status)
+        raiz.addWidget(card)
+        self.definir_disponivel(False)
+
+    def definir_disponivel(self, disponivel: bool) -> None:
+        """Sem conexão não há frame novo; uma gravação em andamento ainda pode ser parada."""
+        self.btn_gravar.setEnabled(disponivel or self.btn_gravar.isChecked())
+        self.btn_foto.setEnabled(disponivel)
+
+    def definir_gravando(self, ativo: bool) -> None:
+        """Reflete o estado no botão sem emitir ``gravacao_alterada``."""
+        bloqueado = self.btn_gravar.blockSignals(True)
+        self.btn_gravar.setChecked(ativo)
+        self.btn_gravar.blockSignals(bloqueado)
+        self.btn_gravar.setText("Parar" if ativo else "Gravar")
+
+    def definir_tempo(self, segundos: float) -> None:
+        total = int(segundos)
+        horas, resto = divmod(total, 3600)
+        texto = f"{resto // 60:02d}:{resto % 60:02d}"
+        self.lbl_tempo.setText(f"{horas}:{texto}" if horas else texto)
+
+    def definir_status(self, texto: str) -> None:
+        self.lbl_status.setText(texto)
+        self.lbl_status.setVisible(bool(texto))
+
+
 # --------------------------------------------------------------- controles
 class PainelControles(QWidget):
     """Controles da câmera. Emite comandos em ``comando`` e reflete ``estado_sync``."""
