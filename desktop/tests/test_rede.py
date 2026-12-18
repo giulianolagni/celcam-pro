@@ -148,7 +148,10 @@ class CelularFalso:
 
     def derrubar_controle(self):
         if self._ctl:
-            self._ctl.shutdown(socket.SHUT_RDWR)
+            try:
+                self._ctl.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # o cliente já encerrou esta conexão
             self._ctl.close()
 
     def fechar(self):
