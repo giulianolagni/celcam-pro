@@ -2,7 +2,7 @@
 
 Detecta periodicamente (em thread própria, sem bloquear a UI) os dispositivos
 Android conectados por ``adb devices -l`` e, ao encontrar um autorizado, executa
-``adb forward tcp:5544 tcp:5544`` e ``adb forward tcp:5545 tcp:5545``. O cliente
+``adb forward`` das portas 5544 (vídeo), 5545 (controle) e 5546 (áudio). O cliente
 então conecta em ``127.0.0.1``. A ausência do ``adb`` nunca causa crash.
 """
 
@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .protocolo import PORTA_CONTROLE, PORTA_VIDEO
+from .protocolo import PORTA_AUDIO, PORTA_CONTROLE, PORTA_VIDEO
 
 log = logging.getLogger(__name__)
 
@@ -111,7 +111,7 @@ class PonteAdb:
         self,
         ao_mudar: Callable[[EstadoAdb], None] | None = None,
         intervalo_s: float = _INTERVALO_PADRAO_S,
-        portas: tuple[int, ...] = (PORTA_VIDEO, PORTA_CONTROLE),
+        portas: tuple[int, ...] = (PORTA_VIDEO, PORTA_CONTROLE, PORTA_AUDIO),
         caminho_adb: str | None = None,
     ) -> None:
         self._ao_mudar = ao_mudar

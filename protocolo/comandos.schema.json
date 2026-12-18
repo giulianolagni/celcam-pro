@@ -26,6 +26,7 @@
     { "$ref": "#/$defs/config_balanco_branco" },
     { "$ref": "#/$defs/config_exposicao_manual" },
     { "$ref": "#/$defs/config_protecao_termica" },
+    { "$ref": "#/$defs/config_audio" },
     { "$ref": "#/$defs/ping" }
   ],
   "$defs": {
@@ -190,6 +191,17 @@
             "min_obturador_ns": { "type": "integer", "minimum": 0 },
             "max_obturador_ns": { "type": "integer", "minimum": 0 },
             "suportado_manual": { "type": "boolean" }
+          },
+          "additionalProperties": true
+        },
+        "audio": {
+          "type": "object",
+          "required": ["ativo", "mudo", "taxa_hz", "canais"],
+          "properties": {
+            "ativo": { "type": "boolean" },
+            "mudo": { "type": "boolean" },
+            "taxa_hz": { "type": "integer", "minimum": 8000 },
+            "canais": { "type": "integer", "minimum": 1 }
           },
           "additionalProperties": true
         },
@@ -418,6 +430,16 @@
       "properties": {
         "tipo": { "const": "config_protecao_termica" },
         "ativa": { "type": "boolean" }
+      },
+      "additionalProperties": true
+    },
+    "config_audio": {
+      "type": "object",
+      "required": ["tipo"],
+      "properties": {
+        "tipo": { "const": "config_audio" },
+        "ativo": { "type": "boolean" },
+        "mudo": { "type": "boolean" }
       },
       "additionalProperties": true
     }

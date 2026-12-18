@@ -97,6 +97,12 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
             is ComandoWebcam.ConfigProtecaoTermica -> e.copy(
                 dispositivo = e.dispositivo.copy(protecaoTermicaAtiva = comando.ativa),
             ) to null
+            is ComandoWebcam.ConfigAudio -> e.copy(
+                audio = e.audio.copy(
+                    ativo = comando.ativo ?: e.audio.ativo,
+                    mudo = comando.mudo ?: e.audio.mudo,
+                ),
+            ) to null
         }
         _estado.value = novo
         erro?.copy(comando = comando.tipo)

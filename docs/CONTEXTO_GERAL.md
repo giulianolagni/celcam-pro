@@ -1,6 +1,6 @@
 # CelCam Pro — Contexto Geral
 
-Versão atual: 1.4.0 (versionCode 7). Branch de trabalho: `feat/v1.4.0-pro-abr` (mergeada na `main`).
+Versão atual: 1.5.0 (versionCode 8). Branch de trabalho: `feat/v1.5.0-audio-linux` (mergeada na `main`).
 
 ## Visão geral
 Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o **celular** (emite `estado_sync`). O PC envia comandos e reflete o estado recebido. Contrato em `protocolo/PROTOCOLO.md`.
@@ -31,6 +31,7 @@ Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o *
 ## Portas e protocolo (resumo)
 - 5544: vídeo H.264 (cabeçalho de 15 bytes + payload).
 - 5545: controle NDJSON bidirecional.
+- 5546: áudio PCM s16le 48 kHz mono (cabeçalho de 16 bytes `CCAU` + payload).
 - mDNS: `_celcam._tcp.`
 
 ## Mapa de módulos (v1.0.0)
@@ -115,3 +116,11 @@ Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o *
 - **Exposição manual:** `estado_sync.exposicao_manual` + `config_exposicao_manual {ae_travado?, modo?, iso?, obturador_ns?}`. AE lock do usuário separado do AE lock do foco; manual = `AE_MODE_OFF` + `SENSOR_SENSITIVITY`/`SENSOR_EXPOSURE_TIME`/`SENSOR_FRAME_DURATION` (exige `MANUAL_SENSOR`). `max_obturador_ns` acompanha `1e9/fps` — toda mudança de FPS deve passar por `MaquinaEstadoWebcam.comVideo`. Modo/AE lock voltam a auto ao trocar câmera.
 - **ABR:** comando `config_bitrate {bitrate_kbps}` (500..50000, ao vivo via `PARAMETER_KEY_VIDEO_BITRATE`). `desktop/celcam/rede/abr.py` `ControladorABR` (3 amostras ruins/10 boas, cooldown 4s/10s, bitrate ×0,7 até 1000 kbps → resolução → FPS; restauração ×1,15). Toggle no card Vídeo salvo no perfil (`abr_ativo`); rótulo na barra de status só quando degradado; qualidade degradada nunca vai para o perfil.
 - **Testes:** desktop 311 passando; Android `test assembleDebug` OK. Pendente validação física no S24 (capabilities manuais da câmera lógica, FPS com `AE_MODE_OFF`).
+
+## v1.5.0 (áudio do microfone do celular + build Linux)
+- **Protocolo:** porta 5546, pacotes de 20 ms (1920 bytes) com cabeçalho big-endian `CCAU` + `timestamp_us` int64 + `tamanho` uint32. `estado_sync.audio {ativo, mudo, taxa_hz, canais}` (opcional) e comando `config_audio {ativo?, mudo?}`. Mudo envia silêncio; inativo não envia nada.
+- **Android:** `audio/CapturaAudio.kt` (`AudioRecord` `VOICE_COMMUNICATION`), `rede/CodecAudio.kt`, `dominio/ModelosAudio.kt`. `RECORD_AUDIO` só é pedida no celular ao ligar o áudio; sem ela, `config_audio` do PC devolve `nao_suportado`. Falha de áudio nunca derruba o vídeo.
+- **Desktop:** `celcam/audio/` (`receptor`, `reprodutor`, `dispositivos`, `controlador`), `sounddevice` opcional em runtime, `adb forward` da 5546. No modo Automático só toca em saída virtual (evita eco); caixas de som exigem escolha explícita. `audio_ativo`, `audio_mudo` e `audio_dispositivo` ficam no perfil.
+- **Build Linux:** `scripts/build_linux.sh` e `.github/workflows/build-linux.yml` (pytest + `.tar.gz` como artifact).
+- **Versão do Desktop:** fica em dois lugares, `desktop/pyproject.toml` e `desktop/celcam/__init__.py` (`__version__`, usado pelo atualizador; estava parado em 1.2.0 desde a v1.3.0). Atualizar sempre os dois.
+- **Testes:** desktop 346 passando; Android `test assembleDebug` OK. Pendente validar microfone no S24, VB-Cable e se o PortAudio do Linux lista o sink criado com `pactl`.

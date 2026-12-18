@@ -109,6 +109,11 @@ sealed interface ComandoWebcam {
     data class ConfigProtecaoTermica(val ativa: Boolean) : ComandoWebcam {
         override val tipo get() = "config_protecao_termica"
     }
+
+    /** Áudio do microfone (porta 5546): comando parcial; `null` = campo ausente. */
+    data class ConfigAudio(val ativo: Boolean? = null, val mudo: Boolean? = null) : ComandoWebcam {
+        override val tipo get() = "config_audio"
+    }
 }
 
 /** Códigos de `erro.codigo` do protocolo. */

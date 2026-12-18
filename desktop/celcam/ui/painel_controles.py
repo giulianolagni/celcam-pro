@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QProgressBar,
     QPushButton,
     QSlider,
     QVBoxLayout,
@@ -303,6 +304,7 @@ class PainelControles(QWidget):
     comando = Signal(dict)
     restaurar_padrao = Signal()
     abr_alterado = Signal(bool)  # toggle "Qualidade automática (ABR)" (estado local do PC, salvo no perfil)
+    audio_dispositivo_alterado = Signal(str)  # nome da saída de áudio escolhida ("" = automático)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -316,6 +318,7 @@ class PainelControles(QWidget):
             self._card_flash(),
             self._card_ring_light(),
             self._card_video(),
+            self._card_audio(),
             self._card_imagem(),
             self._card_foco(),
             self._card_exposicao(),
@@ -433,6 +436,48 @@ class PainelControles(QWidget):
         self.combo_enquadramento.activated.connect(
             lambda i: self.comando.emit(proto.cmd_config_orientacao(enquadramento=self.combo_enquadramento.itemData(i)))
         )
+        return card
+
+    def _card_audio(self) -> QFrame:
+        card, lay = criar_card("Áudio")
+        self.btn_audio_ativo = botao_alternar(
+            "Ativar áudio",
+            lambda on: self.comando.emit(proto.cmd_config_audio(ativo=on)),
+            "Envia o microfone do celular para o PC (48 kHz, mono).",
+        )
+        self.btn_audio_mudo = botao_alternar(
+            "Mudo",
+            lambda on: self.comando.emit(proto.cmd_config_audio(mudo=on)),
+            "Silencia o áudio enviado pelo celular.",
+        )
+        linha_botoes = QHBoxLayout()
+        linha_botoes.addWidget(self.btn_audio_ativo)
+        linha_botoes.addWidget(self.btn_audio_mudo)
+        lay.addLayout(linha_botoes)
+        self.combo_audio_dispositivo = _combo([("Automático (virtual, se houver)", "")])
+        self.combo_audio_dispositivo.activated.connect(
+            lambda i: self.audio_dispositivo_alterado.emit(self.combo_audio_dispositivo.itemData(i) or "")
+        )
+        linha = QHBoxLayout()
+        linha.addWidget(rotulo_secundario("Saída"), 1)
+        linha.addWidget(self.combo_audio_dispositivo, 2)
+        lay.addLayout(linha)
+        self.barra_audio = QProgressBar()
+        self.barra_audio.setRange(0, 100)
+        self.barra_audio.setTextVisible(False)
+        self.barra_audio.setFixedHeight(tema.ESPACO_P + tema.ESPACO_P)
+        self.lbl_audio_nivel = rotulo_numero("—")
+        self.lbl_audio_nivel.setMinimumWidth(56)
+        self.lbl_audio_nivel.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        linha_nivel = QHBoxLayout()
+        linha_nivel.addWidget(self.barra_audio, 1)
+        linha_nivel.addWidget(self.lbl_audio_nivel)
+        lay.addLayout(linha_nivel)
+        self.lbl_audio_status = rotulo_secundario("")
+        self.lbl_audio_dica = rotulo_secundario("")
+        self.lbl_audio_dica.hide()
+        lay.addWidget(self.lbl_audio_status)
+        lay.addWidget(self.lbl_audio_dica)
         return card
 
     def _card_imagem(self) -> QFrame:
@@ -603,6 +648,24 @@ class PainelControles(QWidget):
         self.btn_abr.setChecked(bool(ativo))
         self.btn_abr.blockSignals(bloqueado)
 
+    def definir_saidas_audio(self, saidas: list[tuple[str, bool]], selecionada: str | None, dica: str = "") -> None:
+        """Lista as saídas (``(nome, virtual)``); ``dica`` aparece quando não há dispositivo virtual."""
+        opcoes: list[tuple[str, object]] = [("Automático (virtual, se houver)", "")]
+        opcoes += [(f"{nome} (virtual)" if virtual else nome, nome) for nome, virtual in saidas]
+        _definir_opcoes(self.combo_audio_dispositivo, opcoes)
+        bloqueado = self.combo_audio_dispositivo.blockSignals(True)
+        _selecionar(self.combo_audio_dispositivo, selecionada or "", selecionada)
+        self.combo_audio_dispositivo.blockSignals(bloqueado)
+        self.lbl_audio_dica.setText(dica)
+        self.lbl_audio_dica.setVisible(bool(dica))
+
+    def definir_nivel_audio(self, nivel: float, status: str = "") -> None:
+        """Nível de pico (0 a 1) e texto de status do áudio recebido."""
+        nivel = min(1.0, max(0.0, nivel))
+        self.barra_audio.setValue(round(nivel * 100))
+        self.lbl_audio_nivel.setText(f"{round(nivel * 100)}%" if status == "recebendo" else "—")
+        self.lbl_audio_status.setText(status)
+
     def voltar_af_continuo(self) -> None:
         self.comando.emit(proto.cmd_foco_auto())
 
@@ -698,6 +761,16 @@ class PainelControles(QWidget):
         self._refletir_balanco_branco(estado)
         self._refletir_exposicao_manual(estado)
         self.btn_protecao_termica.setChecked(proto.ler_protecao_termica(estado))
+        self._refletir_audio(estado)
+
+    def _refletir_audio(self, estado: dict) -> None:
+        audio = proto.ler_audio(estado)
+        self.btn_audio_ativo.setEnabled(audio.suportado)
+        self.btn_audio_mudo.setEnabled(audio.suportado and audio.ativo)
+        self.btn_audio_ativo.setChecked(audio.ativo)
+        self.btn_audio_mudo.setChecked(audio.mudo)
+        if not audio.suportado:
+            self.definir_nivel_audio(0.0, "Este celular não tem canal de áudio (atualize o app).")
 
     def _refletir_exposicao(self, estado: dict) -> None:
         exp = proto.ler_exposicao(estado)

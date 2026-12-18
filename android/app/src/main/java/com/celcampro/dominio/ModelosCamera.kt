@@ -325,6 +325,7 @@ data class EstadoWebcam(
     val zoom: EstadoZoom = EstadoZoom(),
     val balancoBranco: EstadoBalancoBranco = EstadoBalancoBranco(),
     val exposicaoManual: EstadoExposicaoManual = EstadoExposicaoManual(),
+    val audio: EstadoAudio = EstadoAudio(),
     val dispositivo: EstadoDispositivo = EstadoDispositivo(),
 ) {
     val perfilAtivo: PerfilCamera? get() = cameras.firstOrNull { it.id == cameraAtiva }

@@ -40,6 +40,10 @@ import java.util.concurrent.atomic.AtomicLong
  * uma fila limitada. Cliente novo recebe o SPS/PPS em cache e só vê frames a partir de um IDR
  * ([aoPrecisarQuadroChave] pede um ao encoder). Cliente lento perde os P pendentes e espera o
  * próximo IDR, em vez de acumular latência.
+ *
+ * **Áudio (5546, opcional):** [publicarAudio] é chamado pela thread de captura e também nunca
+ * bloqueia: a fila do cliente é curta e descarta os pacotes mais antigos. A porta de áudio que
+ * não abre apenas desliga o áudio; nunca derruba o vídeo nem o controle.
  */
 class ServidorStream(
     private val maquina: MaquinaEstadoWebcam,
@@ -48,15 +52,21 @@ class ServidorStream(
     private val portaControle: Int = ProtocoloCelCam.PORTA_CONTROLE,
     /** Cria os `ServerSocket`s (injetável nos testes para simular recusa do sistema). */
     private val fabricaSocket: () -> ServerSocket = { ServerSocket() },
+    /** Porta do canal de áudio (opcional: se não abrir, vídeo e controle seguem normais). */
+    private val portaAudio: Int = ProtocoloAudio.PORTA,
 ) {
     private val escopo = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val trava = Any()
 
     private var servidorVideo: ServerSocket? = null
     private var servidorControle: ServerSocket? = null
+    private var servidorAudio: ServerSocket? = null
 
     @Volatile
     private var clienteVideo: ClienteVideo? = null
+
+    @Volatile
+    private var clienteAudio: ClienteAudio? = null
 
     @Volatile
     private var conexaoControle: ConexaoControle? = null
@@ -68,9 +78,13 @@ class ServidorStream(
     private val _controleConectado = MutableStateFlow(false)
     private val _videoConectado = MutableStateFlow(false)
     private val _conexao = MutableStateFlow(TipoConexao.DESCONHECIDA)
+    private val _audioConectado = MutableStateFlow(false)
 
     val controleConectado: StateFlow<Boolean> = _controleConectado.asStateFlow()
     val videoConectado: StateFlow<Boolean> = _videoConectado.asStateFlow()
+
+    /** Há um cliente PC conectado ao canal de áudio (5546). */
+    val audioConectado: StateFlow<Boolean> = _audioConectado.asStateFlow()
 
     /** `usb` quando o controle chega por loopback (`adb forward`), `wifi` por outro endereço. */
     val conexao: StateFlow<TipoConexao> = _conexao.asStateFlow()
@@ -91,20 +105,34 @@ class ServidorStream(
             }
             servidorVideo = video
             servidorControle = controle
+            // Áudio é opcional: porta ocupada ou recusada só desliga o canal de áudio.
+            servidorAudio = try {
+                abrir(portaAudio)
+            } catch (e: IOException) {
+                Log.w(TAG, "Porta de áudio $portaAudio indisponível; áudio desativado", e)
+                null
+            }
         }
         escopo.launch { aceitar(servidorVideo!!, "vídeo") { atenderVideo(it) } }
         escopo.launch { aceitar(servidorControle!!, "controle") { atenderControle(it) } }
+        servidorAudio?.let { audio -> escopo.launch { aceitar(audio, "áudio") { atenderAudio(it) } } }
     }
+
+    /** O canal de áudio abriu (`false` = a porta 5546 estava ocupada ou foi recusada). */
+    val audioDisponivel: Boolean get() = servidorAudio != null
 
     /** Fecha tudo (portas e clientes). O servidor não pode ser reiniciado depois. */
     fun parar() {
         synchronized(trava) {
             runCatching { servidorVideo?.close() }
             runCatching { servidorControle?.close() }
+            runCatching { servidorAudio?.close() }
             servidorVideo = null
             servidorControle = null
+            servidorAudio = null
         }
         clienteVideo?.fechar()
+        clienteAudio?.fechar()
         conexaoControle?.fechar()
         escopo.cancel()
     }
@@ -266,6 +294,68 @@ class ServidorStream(
         }
     }
 
+    // ============================================================== áudio
+
+    /**
+     * Recebe [tamanho] bytes de PCM (s16le, 48 kHz, mono) capturados em [timestampUs] e os envia ao
+     * cliente de áudio. Chamado na thread de captura: não bloqueia nem lança exceção. Sem cliente,
+     * o pacote é descartado (a captura não depende de haver PC conectado).
+     */
+    fun publicarAudio(timestampUs: Long, pcm: ByteArray, tamanho: Int = pcm.size) {
+        val cliente = clienteAudio ?: return
+        val pacote = try {
+            CodecAudio.codificar(timestampUs, pcm, tamanho)
+        } catch (e: ErroProtocolo) {
+            Log.w(TAG, "Pacote de áudio descartado: ${e.message}")
+            return
+        }
+        cliente.fila.trySend(pacote)
+    }
+
+    private fun atenderAudio(socket: Socket) {
+        val cliente = ClienteAudio(socket)
+        val anterior = synchronized(trava) {
+            clienteAudio.also { clienteAudio = cliente }
+        }
+        anterior?.fechar()
+        _audioConectado.value = true
+        escopo.launch {
+            try {
+                cliente.escrever()
+            } finally {
+                cliente.fechar()
+                synchronized(trava) {
+                    if (clienteAudio === cliente) {
+                        clienteAudio = null
+                        _audioConectado.value = false
+                    }
+                }
+            }
+        }
+    }
+
+    private inner class ClienteAudio(private val socket: Socket) {
+        /** Fila curta (~0,5 s): se o cliente atrasa, os pacotes mais antigos são descartados. */
+        val fila = Channel<ByteArray>(CAPACIDADE_FILA_AUDIO, BufferOverflow.DROP_OLDEST)
+
+        suspend fun escrever() = withContext(Dispatchers.IO) {
+            try {
+                val saida = socket.getOutputStream()
+                for (pacote in fila) {
+                    saida.write(pacote)
+                    saida.flush()
+                }
+            } catch (e: IOException) {
+                // Cliente saiu (ou foi substituído): encerra em silêncio.
+            }
+        }
+
+        fun fechar() {
+            fila.close()
+            runCatching { socket.close() }
+        }
+    }
+
     // ============================================================ controle
 
     /** Emite `evento_foco` para o PC (foco por toque no celular ou por `foco_ponto`). */
@@ -390,6 +480,9 @@ class ServidorStream(
 
         /** ~0,5 s a 60 fps; acima disso o cliente é considerado lento. */
         const val CAPACIDADE_FILA_VIDEO = 30
+
+        /** 25 pacotes de 20 ms = 0,5 s de áudio. */
+        const val CAPACIDADE_FILA_AUDIO = 25
         const val LIMITE_MENSAGENS = 128
         const val INTERVALO_SYNC_MS = 5_000L
     }

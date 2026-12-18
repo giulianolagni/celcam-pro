@@ -35,7 +35,9 @@ class ServidorStreamTest {
                 ),
             ),
         )
-        servidor = ServidorStream(maquina, { pedidosIdr.incrementAndGet() }, PORTA_VIDEO, PORTA_CONTROLE)
+        servidor = ServidorStream(
+            maquina, { pedidosIdr.incrementAndGet() }, PORTA_VIDEO, PORTA_CONTROLE, portaAudio = PORTA_AUDIO,
+        )
         servidor.iniciar()
     }
 
@@ -209,5 +211,6 @@ class ServidorStreamTest {
     private companion object {
         const val PORTA_VIDEO = 35544
         const val PORTA_CONTROLE = 35545
+        const val PORTA_AUDIO = 35546
     }
 }

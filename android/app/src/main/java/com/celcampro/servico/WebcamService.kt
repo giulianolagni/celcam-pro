@@ -23,6 +23,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.celcampro.R
+import com.celcampro.audio.CapturaAudio
 import com.celcampro.camera.CodificadorVideo
 import com.celcampro.camera.EnumeradorCameras
 import com.celcampro.camera.MotorCamera2
@@ -128,6 +129,12 @@ class WebcamService : Service() {
     private val travaDispositivo = Any()
     private var iniciado = false
 
+    /** Captura do microfone (opcional): só existe com `audio.ativo` e a permissão `RECORD_AUDIO`. */
+    private var capturaAudio: CapturaAudio? = null
+
+    /** O tipo `microphone` já está declarado no primeiro plano (só possível com `RECORD_AUDIO` concedida). */
+    private var microfoneNoPrimeiroPlano = false
+
     // ================================================================ ciclo de vida
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -144,7 +151,13 @@ class WebcamService : Service() {
         val permissaoCamera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
         // startForeground precisa vir logo após startForegroundService, mesmo se formos desistir.
-        iniciarPrimeiroPlano(textoStatus(), comCamera = permissaoCamera)
+        // O tipo `microphone` só entra se a permissão já existe (senão o sistema lança SecurityException
+        // e derrubaria o vídeo): o áudio é opcional e pode ser promovido depois, ao ser ativado.
+        iniciarPrimeiroPlano(
+            textoStatus(),
+            comCamera = permissaoCamera,
+            comMicrofone = microfoneNoPrimeiroPlano || temPermissaoMicrofone(),
+        )
         if (iniciado) {
             // A permissão de rede local pode ter sido concedida depois: tenta o mDNS de novo.
             anunciador?.let { a -> escopo.launch { a.iniciar() } }
@@ -170,6 +183,7 @@ class WebcamService : Service() {
 
     override fun onDestroy() {
         escopo.cancel()
+        pararAudio()
         anunciador?.parar()
         servidor?.parar()
         try {
@@ -263,6 +277,7 @@ class WebcamService : Service() {
 
     /** Solta tudo que a montagem pode ter alocado. Idempotente. */
     private suspend fun liberarRecursos() {
+        pararAudio()
         anunciador?.parar()
         anunciador = null
         servidor?.parar()
@@ -348,6 +363,66 @@ class WebcamService : Service() {
         if (trocouCamera || n.balancoBranco != a.balancoBranco) motor.configurarBalancoBranco(n.balancoBranco)
         if (trocouCamera || n.exposicaoManual != a.exposicaoManual) motor.configurarExposicaoManual(n.exposicaoManual)
         if (n.foco != a.foco) aplicarFoco(motor, a, n)
+        if (n.audio != a.audio) aplicarAudio(n)
+    }
+
+    // ================================================================ áudio (opcional)
+
+    private fun temPermissaoMicrofone(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Liga/desliga a captura do microfone conforme `audio` do estado. Qualquer falha (sem
+     * permissão, sistema recusa o tipo `microphone`, microfone ocupado) desliga só o áudio e avisa
+     * o PC com `erro`; câmera, encoder e rede não são tocados.
+     */
+    private fun aplicarAudio(n: EstadoWebcam) {
+        if (!n.audio.ativo) {
+            pararAudio()
+            return
+        }
+        val captura = capturaAudio
+        if (captura != null) {
+            captura.mudo = n.audio.mudo
+            return
+        }
+        if (!temPermissaoMicrofone()) {
+            recusarAudio("Permissão do microfone não concedida no celular")
+            return
+        }
+        if (!promoverPrimeiroPlanoParaMicrofone()) {
+            recusarAudio("O sistema não permitiu usar o microfone em segundo plano")
+            return
+        }
+        val nova = CapturaAudio(
+            aoPacote = { ts, pcm -> servidor?.publicarAudio(ts, pcm) },
+            aoErro = { mensagem -> recusarAudio(mensagem) },
+        )
+        capturaAudio = nova
+        nova.iniciar(n.audio.mudo)
+    }
+
+    private fun pararAudio() {
+        capturaAudio?.parar()
+        capturaAudio = null
+    }
+
+    /** Volta `audio.ativo` para `false` e informa o PC (`erro` `nao_suportado` + `estado_sync`). */
+    private fun recusarAudio(motivo: String) {
+        maquina.aplicar(ComandoWebcam.ConfigAudio(ativo = false))
+        servidor?.enviarErro(ErroComando(CodigoErro.NAO_SUPORTADO, motivo, "config_audio"))
+    }
+
+    /** Declara o tipo `microphone` no primeiro plano (Android 11+). `false` se o sistema recusar. */
+    private fun promoverPrimeiroPlanoParaMicrofone(): Boolean {
+        if (microfoneNoPrimeiroPlano || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return true
+        return try {
+            iniciarPrimeiroPlano(textoStatus(), comCamera = true, comMicrofone = true)
+            true
+        } catch (e: Exception) { // SecurityException / ForegroundServiceStartNotAllowedException
+            Log.w(TAG, "Não foi possível declarar o tipo microphone", e)
+            false
+        }
     }
 
     private suspend fun trocarCamera(motor: MotorCamera2, a: EstadoWebcam, n: EstadoWebcam) {
@@ -550,15 +625,17 @@ class WebcamService : Service() {
 
     // ================================================================ notificação
 
-    private fun iniciarPrimeiroPlano(texto: String, comCamera: Boolean) {
+    private fun iniciarPrimeiroPlano(texto: String, comCamera: Boolean, comMicrofone: Boolean = false) {
         val tipos = when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-                    (if (comCamera) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
+                    (if (comCamera) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0) or
+                    (if (comMicrofone) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
             else -> 0
         }
         ServiceCompat.startForeground(this, ID_NOTIFICACAO, criarNotificacao(texto), tipos)
+        if (comMicrofone) microfoneNoPrimeiroPlano = true
     }
 
     private fun criarNotificacao(texto: String): Notification {

@@ -24,11 +24,13 @@ import java.nio.ByteOrder
  *
  * - Vídeo (porta 5544): frames `[4B tamanho][1B tipo][8B timestamp_us][2B rotacao][payload]`, big-endian.
  * - Controle (porta 5545): NDJSON em UTF-8, uma mensagem por linha terminada em `\n`.
+ * - Áudio (porta 5546): ver `CodecAudio.kt`.
  */
 
 object ProtocoloCelCam {
     const val PORTA_VIDEO = 5544
     const val PORTA_CONTROLE = 5545
+    const val PORTA_AUDIO = 5546
     const val VERSAO = 1
     const val TIPO_SERVICO_MDNS = "_celcam._tcp."
 
@@ -260,6 +262,7 @@ object CodecControle {
             )
             "foco_auto" -> ComandoWebcam.FocoAuto
             "config_protecao_termica" -> ComandoWebcam.ConfigProtecaoTermica(l.boolObrigatorio("ativa"))
+            "config_audio" -> ComandoWebcam.ConfigAudio(l.boolOpc("ativo"), l.boolOpc("mudo"))
             "foco_travar" -> ComandoWebcam.FocoTravar(l.boolOpc("travar") ?: true)
             "config_bitrate" -> ComandoWebcam.ConfigBitrate(l.intObrigatorio("bitrate_kbps"))
             "config_exposicao" -> ComandoWebcam.ConfigExposicao(l.intObrigatorio("ev"))
@@ -474,6 +477,12 @@ object CodecControle {
             "min_obturador_ns" to e.exposicaoManual.minObturadorNs,
             "max_obturador_ns" to e.exposicaoManual.maxObturadorNs,
             "suportado_manual" to e.exposicaoManual.suportadoManual,
+        ),
+        "audio" to linkedMapOf(
+            "ativo" to e.audio.ativo,
+            "mudo" to e.audio.mudo,
+            "taxa_hz" to e.audio.taxaHz,
+            "canais" to e.audio.canais,
         ),
         "dispositivo" to linkedMapOf(
             "bateria_pct" to e.dispositivo.bateriaPct.coerceIn(0, 100),
