@@ -290,6 +290,17 @@ class RepositorioPerfis:
             prefs.pop("audio_dispositivo", None)
         return self.salvar(chave, prefs)
 
+    def pin_host(self, host: str) -> str:
+        """PIN salvo para o celular de IP ``host`` (vazio se não houver)."""
+        valor = self.carregar(f"ip:{host}").get("pin")
+        return valor if isinstance(valor, str) else ""
+
+    def definir_pin_host(self, host: str, pin: str) -> bool:
+        chave = f"ip:{host}"
+        if not pin:
+            return self.remover(chave)
+        return self.salvar(chave, {"pin": pin})
+
     def comandos_reaplicacao(self, estado: dict) -> list[dict[str, Any]]:
         perfil = self.carregar(chave_dispositivo(estado))
         return _comandos(perfil, estado) if perfil else []

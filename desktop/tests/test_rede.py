@@ -86,6 +86,7 @@ class CelularFalso:
         self.porta_video = self.srv_video.getsockname()[1]
         self.recebido = []
         self.conexoes_controle = 0
+        self.resposta_auth = ""  # "" = servidor sem PIN
         self._ctl = None
         self._fim = threading.Event()
         self._threads = [
@@ -117,9 +118,21 @@ class CelularFalso:
 
     def _atender_controle(self, c):
         self._ctl = c
-        c.sendall(p.codificar_mensagem({"tipo": "estado_sync", "versao_protocolo": 1, "seq": 1}))
         dec = p.DecodificadorLinhas()
         c.settimeout(0.2)
+        if self.resposta_auth:  # modo com PIN: aguarda "autenticar" antes de responder
+            while not self.recebido and not self._fim.is_set():
+                try:
+                    dados = c.recv(4096)
+                except socket.timeout:
+                    continue
+                if not dados:
+                    return
+                self.recebido.extend(dec.alimentar(dados))
+            c.sendall(p.codificar_mensagem({"tipo": self.resposta_auth}))
+            if self.resposta_auth != "autenticacao_ok":
+                return  # o servidor real fecha a conexão após recusar
+        c.sendall(p.codificar_mensagem({"tipo": "estado_sync", "versao_protocolo": 1, "seq": 1}))
         while not self._fim.is_set():
             try:
                 dados = c.recv(4096)
@@ -209,6 +222,48 @@ def test_cliente_recebe_estado_video_e_envia_comandos(celular):
     finally:
         cli.desconectar()
     assert cli.enviar(p.cmd_ping()) is False  # desconectado: não envia
+
+
+def test_uri_pareamento():
+    from celcam.rede.pareamento import PareamentoInvalido, interpretar_uri_pareamento
+
+    par = interpretar_uri_pareamento("celcam://conectar?ip=192.168.0.7&porta=5545&pin=123456")
+    assert (par.host, par.porta, par.pin) == ("192.168.0.7", 5545, "123456")
+    assert interpretar_uri_pareamento("celcam://conectar?ip=10.0.0.2").porta == 5545
+    for ruim in ("http://x", "celcam://conectar?porta=5545", "celcam://conectar?ip=1.1.1.1&porta=abc",
+                 "celcam://conectar?ip=1.1.1.1&pin=12"):
+        with pytest.raises(PareamentoInvalido):
+            interpretar_uri_pareamento(ruim)
+
+
+def test_cliente_envia_autenticar_e_abre_video_apos_ok(celular):
+    celular.resposta_auth = "autenticacao_ok"
+    frames = []
+    cli = ClienteCelCam("127.0.0.1", celular.porta_controle, celular.porta_video, pin="123456")
+    cli.ouvir_frames(frames.append)
+    cli.conectar()
+    try:
+        assert esperar(lambda: len(frames) == 2)
+        assert {"tipo": "autenticar", "pin": "123456"} in celular.recebido
+    finally:
+        cli.desconectar()
+
+
+def test_pin_invalido_para_reconexao_e_nao_abre_video(celular):
+    celular.resposta_auth = "pin_invalido"
+    eventos, frames = [], []
+    cli = ClienteCelCam("127.0.0.1", celular.porta_controle, celular.porta_video, pin="000000")
+    cli.ouvir(eventos.append)
+    cli.ouvir_frames(frames.append)
+    cli.conectar()
+    try:
+        assert esperar(lambda: any(e.nome == "autenticacao" and e.dados["estado"] == "pin_invalido" for e in eventos))
+        assert esperar(lambda: not cli.ativo)
+        time.sleep(0.8)  # além do backoff inicial: nenhuma nova tentativa
+        assert celular.conexoes_controle == 1
+        assert frames == []
+    finally:
+        cli.desconectar()
 
 
 def test_cliente_mede_latencia_por_ping_pong(celular):
