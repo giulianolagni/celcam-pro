@@ -153,6 +153,7 @@ def test_todos_os_comandos_validam_contra_o_schema():
         p.cmd_foco_ponto(0.5, 0.35),
         p.cmd_foco_auto(),
         p.cmd_foco_travar(True),
+        p.cmd_config_bitrate(3500),
         p.cmd_config_exposicao(3),
         p.cmd_config_exposicao(0),
         p.cmd_config_zoom(2.5),

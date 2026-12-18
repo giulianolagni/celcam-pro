@@ -87,6 +87,7 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
                     EstadoFoco(ModoFoco.CONTINUO)
                 },
             ) to null
+            is ComandoWebcam.ConfigBitrate -> configBitrate(e, comando)
             is ComandoWebcam.ConfigExposicao -> configExposicao(e, comando)
             is ComandoWebcam.ConfigZoom -> configZoom(e, comando)
             is ComandoWebcam.ConfigProtecaoTermica -> e.copy(
@@ -304,6 +305,14 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
             }
         }
         return e.copy(video = video) to erro
+    }
+
+    private fun configBitrate(e: EstadoWebcam, c: ComandoWebcam.ConfigBitrate): Pair<EstadoWebcam, ErroComando?> {
+        val faixa = ParametrosVideo.FAIXA_BITRATE_ABR_KBPS
+        if (c.bitrateKbps !in faixa) {
+            return e to erroFaixa("bitrate_kbps deve estar em ${faixa.first}..${faixa.last} (recebido ${c.bitrateKbps})")
+        }
+        return e.copy(video = e.video.copy(bitrateKbps = c.bitrateKbps)) to null
     }
 
     // ---------------------------------------------------------------- exposição

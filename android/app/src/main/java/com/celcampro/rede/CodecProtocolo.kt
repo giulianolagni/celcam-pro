@@ -259,6 +259,7 @@ object CodecControle {
             "foco_auto" -> ComandoWebcam.FocoAuto
             "config_protecao_termica" -> ComandoWebcam.ConfigProtecaoTermica(l.boolObrigatorio("ativa"))
             "foco_travar" -> ComandoWebcam.FocoTravar(l.boolOpc("travar") ?: true)
+            "config_bitrate" -> ComandoWebcam.ConfigBitrate(l.intObrigatorio("bitrate_kbps"))
             "config_exposicao" -> ComandoWebcam.ConfigExposicao(l.intObrigatorio("ev"))
             "config_zoom" -> ComandoWebcam.ConfigZoom(l.numeroObrigatorio("zoom"))
             else -> throw CampoInvalido(CodigoErro.COMANDO_INVALIDO, "tipo de comando desconhecido: $tipo")

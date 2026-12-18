@@ -194,6 +194,11 @@ def cmd_config_video(
     return _sem_nulos("config_video", largura=largura, altura=altura, fps=fps, bitrate_kbps=bitrate_kbps)
 
 
+def cmd_config_bitrate(bitrate_kbps: int) -> dict[str, Any]:
+    """Ajuste de bitrate ao vivo (ABR), sem reiniciar o encoder; faixa 500..50000 kbps."""
+    return {"tipo": "config_bitrate", "bitrate_kbps": int(bitrate_kbps)}
+
+
 def cmd_config_orientacao(modo: str | None = None, enquadramento: str | None = None) -> dict[str, Any]:
     return _sem_nulos("config_orientacao", modo=modo, enquadramento=enquadramento)
 

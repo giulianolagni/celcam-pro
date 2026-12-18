@@ -176,6 +176,7 @@ Referencial de coordenadas de `foco_ponto` e `evento_foco`: imagem **como o usu�
 | `foco_ponto` | `x`, `y` (number 0.0..1.0, obrigatórios) | Foco/exposição no ponto; `foco.modo` vira `"ponto"` |
 | `foco_auto` | — | Volta a AF contínuo (`CONTROL_AF_MODE_CONTINUOUS_VIDEO`), destravando AF/AE |
 | `foco_travar` | `travar` (bool, opcional, padrão `true`) | Trava/destrava AF e AE no estado atual; `foco.modo` vira `"travado"` / `"continuo"` |
+| `config_bitrate` | `bitrate_kbps` (int, obrigatório, 500..50000) | Ajuste fino de bitrate para o ABR do PC: aplicado **ao vivo** no encoder (`PARAMETER_KEY_VIDEO_BITRATE`), sem reiniciar o encoder nem a sessão; `video.bitrate_kbps` do `estado_sync` reflete o valor (que pode não ser um dos 4 degraus de `config_video`). Fora da faixa: `valor_fora_da_faixa` |
 | `config_exposicao` | `ev` (int, obrigatório) | Define a compensação de exposição em **passos** (`CONTROL_AE_EXPOSURE_COMPENSATION`), na faixa `exposicao.min_ev..exposicao.max_ev` do `estado_sync`. `0` = sem compensação (reset). Aplica-se também aos requests de foco por ponto e AF/AE travado (com AE travado o efeito visível só ocorre ao destravar) |
 | `config_zoom` | `zoom` (number, obrigatório) | Define o zoom contínuo (razão), na faixa `zoom.min..zoom.max` do `estado_sync`. `1.0` = reset. Aplicado como `CONTROL_ZOOM_RATIO` (API 30+) ou `SCALER_CROP_REGION` centralizado (API 26–29); o foco por ponto continua coerente com o recorte |
 | `config_protecao_termica` | `ativa` (bool, obrigatório) | Liga/desliga a proteção térmica automática (`dispositivo.protecao_termica`); `dispositivo.alerta_termico` continua sendo informado com a proteção desligada |
@@ -197,6 +198,7 @@ Exemplos (cada um em uma linha, terminado por `\n`):
 {"tipo":"foco_ponto","x":0.5,"y":0.35}
 {"tipo":"foco_auto"}
 {"tipo":"foco_travar","travar":true}
+{"tipo":"config_bitrate","bitrate_kbps":3500}
 {"tipo":"config_exposicao","ev":3}
 {"tipo":"config_zoom","zoom":2.5}
 {"tipo":"config_protecao_termica","ativa":false}

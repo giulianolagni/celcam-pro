@@ -125,6 +125,9 @@ def _comandos(alvo: dict[str, Any], estado: dict) -> list[dict[str, Any]]:
     return cmds
 
 
+# Preferências do PC que não existem no estado_sync (preservadas por salvar_estado).
+CHAVES_LOCAIS = ("abr_ativo",)
+
 PREFERENCIAS_PADRAO: dict[str, Any] = {
     "ev": 0,
     "zoom": 1.0,
@@ -183,7 +186,23 @@ class RepositorioPerfis:
 
     # --- API de alto nível usada pela janela
     def salvar_estado(self, estado: dict) -> bool:
-        return self.salvar(chave_dispositivo(estado), extrair_preferencias(estado))
+        chave = chave_dispositivo(estado)
+        prefs = extrair_preferencias(estado)
+        for local in CHAVES_LOCAIS:  # preferências só do PC (não vêm do estado_sync): preserva
+            valor = self.carregar(chave).get(local)
+            if valor is not None:
+                prefs[local] = valor
+        return self.salvar(chave, prefs)
+
+    def abr_ativo(self, estado: dict | None) -> bool:
+        """Toggle "Qualidade automática (ABR)" salvo no perfil do aparelho (padrão: desligado)."""
+        return bool(self.carregar(chave_dispositivo(estado)).get("abr_ativo", False))
+
+    def definir_abr(self, estado: dict | None, ativo: bool) -> bool:
+        chave = chave_dispositivo(estado)
+        prefs = self.carregar(chave)
+        prefs["abr_ativo"] = bool(ativo)
+        return self.salvar(chave, prefs)
 
     def comandos_reaplicacao(self, estado: dict) -> list[dict[str, Any]]:
         perfil = self.carregar(chave_dispositivo(estado))

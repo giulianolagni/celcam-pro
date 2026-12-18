@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QBrush, QCloseEvent, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
@@ -31,6 +32,7 @@ from .. import __version__
 from ..atualizacao import atualizador as upd
 from ..perfil import RepositorioPerfis
 from ..rede import protocolo as proto
+from ..rede.abr import ControladorABR, alvo_de_estado
 from ..rede.cliente import CONECTADO, DESCONECTADO, ClienteCelCam
 from ..rede.descoberta import DispositivoWifi
 from ..rede.ponte_adb import EstadoAdb
@@ -139,6 +141,8 @@ class JanelaPrincipal(QMainWindow):
         self._conexao_texto = DESCONECTADO
         self._fps_webcam = _FPS_WEBCAM_PADRAO
         self.perfis = perfis or RepositorioPerfis()
+        self.abr = ControladorABR()
+        self._abr_ativo = False
         self._perfil_reaplicado = False  # só captura/salva depois de reaplicar o perfil da sessão
 
         self.processador = ProcessadorFrame(largura_saida, altura_saida)
@@ -240,11 +244,18 @@ class JanelaPrincipal(QMainWindow):
             lbl.setContentsMargins(tema.ESPACO_M, 0, tema.ESPACO_M, 0)
             barra.addPermanentWidget(lbl)
             self._lbls[chave] = lbl
+        # Indicador discreto do ABR: só aparece quando a qualidade foi reduzida automaticamente.
+        self.lbl_abr = rotulo_numero("")
+        self.lbl_abr.setContentsMargins(tema.ESPACO_M, 0, tema.ESPACO_M, 0)
+        self.lbl_abr.setToolTip("Qualidade automática (ABR): reduzida por instabilidade da rede")
+        self.lbl_abr.hide()
+        barra.addPermanentWidget(self.lbl_abr)
 
         self.painel_conexao.conectar_usb.connect(self._conectar_usb)
         self.painel_conexao.conectar_wifi.connect(self._conectar_wifi)
         self.painel_conexao.desconectar.connect(self.desconectar)
-        self.painel_controles.comando.connect(self.enviar_comando)
+        self.painel_controles.comando.connect(self._ao_comando_usuario)
+        self.painel_controles.abr_alterado.connect(self._ao_abr_alterado)
         self.painel_controles.restaurar_padrao.connect(self.restaurar_padrao)
         self.preview.foco_solicitado.connect(lambda x, y: self.enviar_comando(proto.cmd_foco_ponto(x, y)))
         self.preview.foco_auto_solicitado.connect(self.painel_controles.voltar_af_continuo)
@@ -351,6 +362,7 @@ class JanelaPrincipal(QMainWindow):
         adaptador.frame_disponivel.connect(self._mostrar_frame)
         self._adaptador = adaptador
         self._perfil_reaplicado = False
+        self.abr.reiniciar()
         self.preview.limpar_imagem("Conectando…", f"{host}:{porta_controle}")
         adaptador.conectar()
 
@@ -360,6 +372,7 @@ class JanelaPrincipal(QMainWindow):
 
     def desconectar(self) -> None:
         self._usb_pendente = False
+        self.abr.reiniciar()
         self._encerrar_adaptador()
         self._estado = {}
         self.painel_controles.setEnabled(False)
@@ -389,6 +402,7 @@ class JanelaPrincipal(QMainWindow):
         self._tratar_perfil(estado)
         self._definir_banner_termico(estado)
         self.painel_controles.aplicar_estado(estado)
+        self.abr.definir_alvo(alvo_de_estado(estado))  # ignorado enquanto degradado
         self.preview.definir_grid(estado.get("grid", "desligado"))
         self.preview.definir_enquadramento((estado.get("orientacao") or {}).get("enquadramento", "fit"))
         fps = (estado.get("video") or {}).get("fps")
@@ -404,13 +418,51 @@ class JanelaPrincipal(QMainWindow):
                 self._perfil_reaplicado = True
                 for cmd in self.perfis.comandos_reaplicacao(estado):
                     self.enviar_comando(cmd)
-            else:
+                self._abr_ativo = self.perfis.abr_ativo(estado)
+                self.painel_controles.definir_abr(self._abr_ativo)
+            elif not (self._abr_ativo and self.abr.degradado):  # não grava a qualidade degradada pelo ABR
                 self.perfis.salvar_estado(estado)
         except Exception:  # noqa: BLE001 - perfil nunca derruba a UI
             log.exception("Falha ao tratar o perfil salvo")
 
+    def _ao_comando_usuario(self, comando: dict) -> None:
+        """Comando vindo dos controles: ajuste manual de vídeo vira o novo alvo do ABR."""
+        if comando.get("tipo") == "config_video":
+            self.abr.reiniciar()
+        self.enviar_comando(comando)
+
+    def _ao_abr_alterado(self, ativo: bool) -> None:
+        self._abr_ativo = ativo
+        if not ativo:
+            for cmd in self.abr.comandos_para_alvo():  # devolve a qualidade escolhida
+                self.enviar_comando(cmd)
+            self.abr.reiniciar()
+        else:
+            self.abr.definir_alvo(alvo_de_estado(self._estado))
+        self.perfis.definir_abr(self._estado, ativo)
+        self._atualizar_indicador_abr()
+
+    def _atualizar_indicador_abr(self) -> None:
+        texto = self.abr.descricao() if self._abr_ativo else ""
+        self.lbl_abr.setText(f"ABR  {texto}" if texto else "")
+        self.lbl_abr.setVisible(bool(texto))
+
+    def _passo_abr(self, latencia_ms: float | None, fps_real: float | None, conectado: bool) -> None:
+        if not (self._abr_ativo and conectado):
+            self._atualizar_indicador_abr()
+            return
+        try:
+            for cmd in self.abr.atualizar(time.monotonic(), latencia_ms, fps_real):
+                self.enviar_comando(cmd)
+        except Exception:  # noqa: BLE001 - ABR nunca derruba a UI
+            log.exception("Falha no controlador ABR")
+        self._atualizar_indicador_abr()
+
     def restaurar_padrao(self) -> None:
         """Apaga o perfil do aparelho e envia os comandos do padrão."""
+        if self._abr_ativo:
+            self.painel_controles.definir_abr(False)
+            self._ao_abr_alterado(False)
         for cmd in self.perfis.comandos_restaurar_padrao(self._estado):
             self.enviar_comando(cmd)
 
@@ -546,6 +598,11 @@ class JanelaPrincipal(QMainWindow):
         )
         for chave, texto in textos.items():
             self._lbls[chave].setText(texto)
+        self._passo_abr(
+            cliente.latencia_ms if cliente and conectado else None,
+            pipe.fps_real if pipe and conectado else None,
+            conectado,
+        )
 
     # ----------------------------------------------------------- encerramento
     def closeEvent(self, evento: QCloseEvent) -> None:  # noqa: N802
