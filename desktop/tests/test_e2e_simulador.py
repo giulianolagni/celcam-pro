@@ -506,3 +506,162 @@ def test_zoom_e2e_amplia_cena_erros_e_reset_na_troca_de_camera(sessao):
     sessao.esperar(lambda: any(e["codigo"] == "comando_invalido" for e in sessao.erros), "erro comando_invalido")
     sessao.comandar(p.cmd_trocar_camera("tras_tele"), lambda e: e["camera_ativa"] == "tras_tele", "troca")
     assert sessao.estado["zoom"]["atual"] == 1.0
+
+
+# ------------------------------------------------------- autenticação por PIN
+
+PIN = "042917"
+
+
+@pytest.fixture
+def celular_pin():
+    with sim.SimuladorCelular("127.0.0.1", 0, 0, video=(640, 480, 24, 2000), porta_audio=0, pin=PIN,
+                              timeout_autenticacao_s=0.5) as s:
+        yield s
+
+
+class Bruto:
+    """Socket cru no canal de controle (NDJSON) para exercitar o handshake."""
+
+    def __init__(self, porta: int, timeout: float = 5.0) -> None:
+        self.sock = socket.create_connection(("127.0.0.1", porta), timeout=timeout)
+        self.dec = p.DecodificadorLinhas()
+        self.fila: list[dict] = []
+
+    def enviar(self, msg: dict) -> None:
+        self.sock.sendall(p.codificar_mensagem(msg))
+
+    def receber(self) -> dict | None:
+        """Próxima mensagem, ou ``None`` se a conexão foi fechada."""
+        while not self.fila:
+            try:
+                dados = self.sock.recv(65536)
+            except OSError:
+                return None
+            if not dados:
+                return None
+            self.fila.extend(self.dec.alimentar(dados))
+        return self.fila.pop(0)
+
+    def fechou(self) -> bool:
+        return self.receber() is None
+
+    def fechar(self) -> None:
+        self.sock.close()
+
+
+def _autenticar(porta: int, pin: str = PIN) -> Bruto:
+    c = Bruto(porta)
+    c.enviar({"tipo": "autenticar", "pin": pin})
+    assert c.receber() == {"tipo": "autenticacao_ok"}
+    assert c.receber()["tipo"] == "estado_sync"
+    return c
+
+
+def _recebe_dados(porta: int, espera_s: float = 0.6) -> bytes | None:
+    """Conecta e devolve o que chegou; ``b""`` se o servidor fechou sem enviar nada; ``None`` se seguiu aberto mudo."""
+    s = socket.create_connection(("127.0.0.1", porta), timeout=espera_s)
+    try:
+        return s.recv(4096)
+    except socket.timeout:
+        return None
+    except OSError:
+        return b""
+    finally:
+        s.close()
+
+
+def test_pin_correto_autentica_e_so_entao_envia_estado_sync(celular_pin):
+    c = Bruto(celular_pin.porta_controle)
+    c.enviar({"tipo": "autenticar", "pin": PIN})
+    primeira, segunda = c.receber(), c.receber()
+    assert primeira == {"tipo": "autenticacao_ok"}
+    assert segunda["tipo"] == "estado_sync" and segunda["seq"] == 1
+    assert not list(VALIDADOR.iter_errors(primeira)) and not list(VALIDADOR.iter_errors({"tipo": "autenticar", "pin": PIN}))
+    c.enviar({"tipo": "ping", "t": 7})
+    assert c.receber() == {"tipo": "pong", "t": 7}
+    c.fechar()
+
+
+@pytest.mark.parametrize("pin", ["000000", "42917", 42917, None])
+def test_pin_errado_ou_malformado_gera_pin_invalido_e_fecha(celular_pin, pin):
+    c = Bruto(celular_pin.porta_controle)
+    c.enviar({"tipo": "autenticar", "pin": pin})
+    erro = c.receber()
+    assert erro["tipo"] == "erro" and erro["codigo"] == "pin_invalido" and erro["comando"] == "autenticar"
+    assert not list(VALIDADOR.iter_errors(erro))
+    assert c.fechou()
+    c.fechar()
+
+
+def test_comando_antes_de_autenticar_gera_autenticacao_obrigatoria_e_nao_aplica(celular_pin):
+    c = Bruto(celular_pin.porta_controle)
+    c.enviar({"tipo": "config_flash", "ligado": True})
+    erro = c.receber()
+    assert erro["codigo"] == "autenticacao_obrigatoria" and erro["comando"] == "config_flash"
+    assert not list(VALIDADOR.iter_errors(erro))
+    assert c.fechou()
+    assert celular_pin.estado.flash_ligado is False and celular_pin.comandos_recebidos == []
+    c.fechar()
+
+
+def test_timeout_de_autenticacao_fecha_a_conexao_muda(celular_pin):
+    c = Bruto(celular_pin.porta_controle)
+    t0 = time.monotonic()
+    assert c.receber()["codigo"] == "autenticacao_obrigatoria"
+    assert c.fechou()
+    assert 0.4 <= time.monotonic() - t0 < 3.0  # timeout interno de 0,5 s neste teste
+    c.fechar()
+
+
+def test_video_e_audio_bloqueados_antes_e_liberados_depois_de_autenticar(celular_pin):
+    # antes: conexão fechada sem nenhum byte
+    assert _recebe_dados(celular_pin.porta_video) == b""
+    assert _recebe_dados(celular_pin.porta_audio) == b""
+    c = _autenticar(celular_pin.porta_controle)
+    # depois: o vídeo flui (cabeçalho do primeiro frame chega)
+    v = socket.create_connection(("127.0.0.1", celular_pin.porta_video), timeout=5.0)
+    assert len(v.recv(16)) > 0
+    v.close()
+    # sessão encerrada = liberação encerrada
+    c.fechar()
+    fim = time.monotonic() + 5.0
+    while time.monotonic() < fim and celular_pin._ip_liberado is not None:
+        time.sleep(0.02)
+    assert _recebe_dados(celular_pin.porta_video) == b""
+
+
+def test_intruso_nao_derruba_sessao_autenticada(celular_pin):
+    legitimo = _autenticar(celular_pin.porta_controle)
+    intruso = Bruto(celular_pin.porta_controle)
+    intruso.enviar({"tipo": "autenticar", "pin": "999999"})
+    assert intruso.receber()["codigo"] == "pin_invalido"
+    mudo = Bruto(celular_pin.porta_controle)
+    mudo.enviar({"tipo": "foco_auto"})
+    assert mudo.receber()["codigo"] == "autenticacao_obrigatoria"
+    legitimo.enviar({"tipo": "ping", "t": 1})
+    assert legitimo.receber()["tipo"] in ("pong", "estado_sync")
+    legitimo.enviar({"tipo": "config_dim", "ligado": True})
+    fim = time.monotonic() + 5.0
+    while time.monotonic() < fim and not celular_pin.estado.dim["ligado"]:
+        time.sleep(0.02)
+    assert celular_pin.estado.dim["ligado"] is True
+    for c in (legitimo, intruso, mudo):
+        c.fechar()
+
+
+def test_cliente_antigo_sem_autenticar_nunca_recebe_estado(celular_pin):
+    # cliente de desktop atual (sem suporte a PIN) é recusado: nunca recebe estado
+    antigo = Sessao(celular_pin)
+    antigo.cliente.conectar()
+    time.sleep(0.8)
+    assert antigo.estado is None
+    antigo.cliente.desconectar()
+
+
+def test_simulador_sem_pin_continua_sem_handshake(celular):
+    c = Bruto(celular.porta_controle)
+    assert c.receber()["tipo"] == "estado_sync"  # direto, sem autenticacao_ok
+    c.enviar({"tipo": "autenticar", "pin": "123456"})  # inofensivo: responde ok, sem derrubar nada
+    assert c.receber() == {"tipo": "autenticacao_ok"}
+    c.fechar()
