@@ -1,6 +1,6 @@
 # CelCam Pro — Contexto Geral
 
-Versão atual: 1.3.0 (versionCode 5). Branch de trabalho: `feat/v1.3.0-nativa-controles` (mergeada na `main`).
+Versão atual: 1.3.1 (versionCode 6). Branch de trabalho: `feat/v1.3.0-mfvcam` (mergeada na `main`).
 
 ## Visão geral
 Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o **celular** (emite `estado_sync`). O PC envia comandos e reflete o estado recebido. Contrato em `protocolo/PROTOCOLO.md`.
@@ -102,3 +102,10 @@ Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o *
 - **Perfis salvos:** `desktop/celcam/perfil.py` persiste ajustes entre sessões e reaplica ao reconectar.
 - **Testes:** desktop 258 passando; Android `test assembleDebug` OK.
 - **Lote 2 (webcam virtual nativa MF, só diagnóstico):** VS Build Tools 2022 17.14, cl.exe MSVC 14.44 e cmake fora do PATH (usar vcvars64); Windows SDK 10.0.26100.0 com `mfvirtualcamera.h` → sem bloqueio de toolchain. Pendências: canal Python→DLL, formato de pixel (NV12/RGB32), prioridade de backends, registro COM (admin), MF exige Win11 22000+. Nova DLL iria em `desktop/vendor/mfvcam/` (`celcam.spec` onedir).
+
+## v1.3.1 (câmera virtual nativa Windows 11 — `MFCreateVirtualCamera`)
+- **DLL C++ (`desktop/native/mfvcam/`, CMake):** `celcam_mfvcam.dll` (CRT estático, x64), COM in-proc CLSID `{32AF9141-1EA2-481B-A49D-CA652DE4290B}`, fonte MF NV12 720p/1080p @30. Exporta `celcam_vcam_iniciar/parar/ativa`. Build: `scripts/build_mfvcam.ps1` → `desktop/vendor/mfvcam/` (não versionado; `build_release.ps1` chama antes do PyInstaller).
+- **Memória compartilhada:** `Global\CelCamPro_MFVCam_Shm` (3.114.496 bytes, cabeçalho 64B `"<6IQqI5I"`, dados no offset 4096, seqlock `frame_seq`); contrato em `desktop/native/mfvcam/README.md`.
+- **Python:** `celcam/video/backend_mfvcam.py` (RGB→NV12 NumPy, ctypes); prioridade Win11 (>=22000) `mfvcam, unitycapture, obs`, Win10 `unitycapture, obs`.
+- **Registro (UAC):** `ativacao_webcam.py` copia a DLL para `%ProgramData%\CelCamPro\mfvcam\` (legível por LOCAL SERVICE) e roda `regsvr32 /s`; fallback UnityCapture.
+- **Testes:** desktop 272 passando; Android `test assembleDebug` OK. Caminho real pelo Frame Server ainda requer validação física.
