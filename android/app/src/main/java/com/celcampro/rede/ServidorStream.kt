@@ -1,9 +1,13 @@
 package com.celcampro.rede
 
 import android.util.Log
+import com.celcampro.dominio.CodigoErro
 import com.celcampro.dominio.ErroComando
+import com.celcampro.dominio.LimitadorTentativas
 import com.celcampro.dominio.MaquinaEstadoWebcam
 import com.celcampro.dominio.OrigemFoco
+import com.celcampro.dominio.PoliticaAcesso
+import com.celcampro.dominio.ResultadoPin
 import com.celcampro.dominio.ResultadoFoco
 import com.celcampro.dominio.TipoConexao
 import kotlinx.coroutines.CoroutineScope
@@ -22,9 +26,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -44,6 +50,10 @@ import java.util.concurrent.atomic.AtomicLong
  * **Áudio (5546, opcional):** [publicarAudio] é chamado pela thread de captura e também nunca
  * bloqueia: a fila do cliente é curta e descarta os pacotes mais antigos. A porta de áudio que
  * não abre apenas desliga o áudio; nunca derruba o vídeo nem o controle.
+ *
+ * **Autenticação (protocolo 2.0):** clientes não-loopback precisam enviar `autenticar` como primeira
+ * mensagem na 5545 em até [prazoAutenticacaoMs]; 5544/5546 só aceitam o IP dessa sessão. Quem não
+ * autentica é recusado sem tocar na sessão ativa.
  */
 class ServidorStream(
     private val maquina: MaquinaEstadoWebcam,
@@ -54,7 +64,15 @@ class ServidorStream(
     private val fabricaSocket: () -> ServerSocket = { ServerSocket() },
     /** Porta do canal de áudio (opcional: se não abrir, vídeo e controle seguem normais). */
     private val portaAudio: Int = ProtocoloAudio.PORTA,
+    /** PIN vigente; `null` = nenhum cliente fora do loopback consegue autenticar. */
+    private val pinAtual: () -> String? = { null },
+    /** Quem dispensa o PIN (injetável: os testes só têm loopback). */
+    private val ehIsento: (InetAddress) -> Boolean = { it.isLoopbackAddress },
+    private val limitador: LimitadorTentativas = LimitadorTentativas(),
+    private val prazoAutenticacaoMs: Long = 5_000,
 ) {
+    /** Conexões de controle ainda em handshake (limitadas e fechadas no [parar]). */
+    private val pendentes = mutableSetOf<Socket>()
     private val escopo = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val trava = Any()
 
@@ -134,6 +152,7 @@ class ServidorStream(
         clienteVideo?.fechar()
         clienteAudio?.fechar()
         conexaoControle?.fechar()
+        synchronized(trava) { pendentes.forEach { runCatching { it.close() } } }
         escopo.cancel()
     }
 
@@ -199,7 +218,20 @@ class ServidorStream(
         clienteVideo?.oferecer(tipo, frame)
     }
 
+    /** Vídeo/áudio: sem sessão autenticada do mesmo IP, fecha sem enviar nada. */
+    private fun recusarStream(socket: Socket): Boolean {
+        val origem = socket.inetAddress
+        val liberado = PoliticaAcesso.podeAbrirStream(
+            isento = origem != null && ehIsento(origem),
+            ipOrigem = origem?.hostAddress,
+            ipSessaoControle = conexaoControle?.ip,
+        )
+        if (!liberado) runCatching { socket.close() }
+        return !liberado
+    }
+
     private fun atenderVideo(socket: Socket) {
+        if (recusarStream(socket)) return
         val cliente = ClienteVideo(socket)
         // Fila preparada (SPS/PPS na frente, esperando IDR) antes de aparecer para o encoder.
         configEmCache?.let { cliente.fila.trySend(it) }
@@ -313,6 +345,7 @@ class ServidorStream(
     }
 
     private fun atenderAudio(socket: Socket) {
+        if (recusarStream(socket)) return
         val cliente = ClienteAudio(socket)
         val anterior = synchronized(trava) {
             clienteAudio.also { clienteAudio = cliente }
@@ -372,8 +405,104 @@ class ServidorStream(
     }
 
     private fun atenderControle(socket: Socket) {
-        val conexao = ConexaoControle(socket)
+        val origem = socket.inetAddress
+        if (origem != null && ehIsento(origem)) {
+            registrarControle(ConexaoControle(socket))
+            return
+        }
+        // O handshake roda fora do laço de accept: um intruso lento não trava as demais conexões.
+        synchronized(trava) {
+            if (pendentes.size >= MAXIMO_PENDENTES) {
+                runCatching { socket.close() }
+                return
+            }
+            pendentes += socket
+        }
+        escopo.launch {
+            try {
+                val conexao = autenticar(socket)
+                if (conexao != null) registrarControle(conexao) else runCatching { socket.close() }
+            } catch (e: IOException) {
+                runCatching { socket.close() }
+            } finally {
+                synchronized(trava) { pendentes -= socket }
+            }
+        }
+    }
+
+    /**
+     * A primeira mensagem decide. Devolve a sessão pronta (com o que veio junto do `autenticar`) ou
+     * `null` depois de responder com o `erro` adequado.
+     */
+    private fun autenticar(socket: Socket): ConexaoControle? {
+        val ip = socket.inetAddress?.hostAddress ?: return null
+        val entrada = socket.getInputStream()
+        val decodificador = DecodificadorLinhas()
+        val buffer = ByteArray(4096)
+        val fim = System.nanoTime() + prazoAutenticacaoMs * 1_000_000
+        while (true) {
+            val restanteMs = (fim - System.nanoTime()) / 1_000_000
+            if (restanteMs <= 0) break
+            socket.soTimeout = restanteMs.toInt()
+            val n = try {
+                entrada.read(buffer)
+            } catch (e: SocketTimeoutException) {
+                break
+            }
+            if (n < 0) return null
+            val linhas = decodificador.alimentar(buffer, 0, n)
+            val indice = linhas.indexOfFirst { CodecControle.tipoDe(it) != null }
+            if (indice < 0) continue
+            val tipo = CodecControle.tipoDe(linhas[indice])
+            val leitura = CodecControle.interpretar(linhas[indice])
+            if (leitura !is LeituraControle.Autenticar) {
+                recusar(socket, CodigoErro.AUTENTICACAO_OBRIGATORIA, MENSAGEM_OBRIGATORIA, tipo)
+                return null
+            }
+            return when (PoliticaAcesso.avaliarPin(ip, leitura.pin, pinAtual(), limitador)) {
+                ResultadoPin.ACEITO -> {
+                    socket.soTimeout = 0
+                    ConexaoControle(socket, decodificador, linhas.drop(indice + 1), confirmar = true)
+                }
+                ResultadoPin.INVALIDO -> {
+                    recusar(socket, CodigoErro.PIN_INVALIDO, "PIN inválido", "autenticar")
+                    null
+                }
+                ResultadoPin.BLOQUEADO -> {
+                    recusar(socket, CodigoErro.PIN_INVALIDO, "Muitas tentativas; aguarde 1 minuto", "autenticar")
+                    null
+                }
+            }
+        }
+        recusar(socket, CodigoErro.AUTENTICACAO_OBRIGATORIA, "tempo de autenticação esgotado", null)
+        return null
+    }
+
+    /** Envia o `erro` e fecha, esvaziando a entrada para o fechamento não virar RST e perder o erro. */
+    private fun recusar(socket: Socket, codigo: CodigoErro, mensagem: String, comando: String?) {
+        try {
+            socket.getOutputStream().write(CodecControle.linhaErro(ErroComando(codigo, mensagem, comando)))
+            socket.getOutputStream().flush()
+            socket.shutdownOutput()
+            socket.soTimeout = ESPERA_FECHAMENTO_MS
+            val lixo = ByteArray(1024)
+            val entrada = socket.getInputStream()
+            var leituras = 0
+            while (leituras++ < 16 && entrada.read(lixo) >= 0) { /* descarta */ }
+        } catch (e: IOException) {
+            // O cliente já foi embora.
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun registrarControle(conexao: ConexaoControle) {
+        val socket = conexao.socket
         val anterior = synchronized(trava) {
+            if (servidorControle == null) { // o servidor parou durante o handshake
+                conexao.fechar()
+                return
+            }
             conexaoControle.also { conexaoControle = conexao }
         }
         anterior?.fechar()
@@ -395,7 +524,16 @@ class ServidorStream(
         }
     }
 
-    private inner class ConexaoControle(private val socket: Socket) {
+    private inner class ConexaoControle(
+        val socket: Socket,
+        private val decodificador: DecodificadorLinhas = DecodificadorLinhas(),
+        /** Linhas que chegaram no mesmo pacote do `autenticar`. */
+        private val restantes: List<String> = emptyList(),
+        /** Responder `autenticacao_ok` antes do primeiro `estado_sync`. */
+        private val confirmar: Boolean = false,
+    ) {
+        val ip: String? = socket.inetAddress?.hostAddress
+
         /** Mensagens avulsas (erro, pong, evento_foco); em excesso, descarta as mais antigas. */
         val mensagens = Channel<ByteArray>(LIMITE_MENSAGENS, BufferOverflow.DROP_OLDEST)
 
@@ -425,6 +563,11 @@ class ServidorStream(
         private suspend fun escrever() {
             try {
                 val saida = socket.getOutputStream()
+                if (confirmar) {
+                    // Ordem do protocolo: ok, estado_sync (seq = 1) e só então as demais respostas.
+                    saida.write(CodecControle.linhaAutenticacaoOk())
+                    saida.write(CodecControle.linhaEstadoSync(seq.incrementAndGet(), maquina.atual))
+                }
                 while (true) {
                     val linha: ByteArray = select {
                         mensagens.onReceive { it }
@@ -440,9 +583,9 @@ class ServidorStream(
 
         private fun ler() {
             val entrada = socket.getInputStream()
-            val decodificador = DecodificadorLinhas()
             val buffer = ByteArray(4096)
             try {
+                restantes.forEach(::tratar)
                 while (true) {
                     val n = entrada.read(buffer)
                     if (n < 0) break
@@ -456,6 +599,8 @@ class ServidorStream(
         private fun tratar(linha: String) {
             when (val leitura = CodecControle.interpretar(linha)) {
                 LeituraControle.Ignorada -> Unit
+                // Já autenticada (ou loopback): repetir é inofensivo.
+                is LeituraControle.Autenticar -> mensagens.trySend(CodecControle.linhaAutenticacaoOk())
                 is LeituraControle.Ping -> mensagens.trySend(CodecControle.linhaPong(leitura.t))
                 is LeituraControle.Rejeitado -> enviarErroESync(leitura.erro)
                 is LeituraControle.Comando -> {
@@ -485,5 +630,8 @@ class ServidorStream(
         const val CAPACIDADE_FILA_AUDIO = 25
         const val LIMITE_MENSAGENS = 128
         const val INTERVALO_SYNC_MS = 5_000L
+        const val MAXIMO_PENDENTES = 8
+        const val ESPERA_FECHAMENTO_MS = 200
+        const val MENSAGEM_OBRIGATORIA = "envie autenticar antes de qualquer comando"
     }
 }

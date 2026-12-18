@@ -123,6 +123,8 @@ enum class CodigoErro(val valor: String) {
     CAMERA_INDISPONIVEL("camera_indisponivel"),
     NAO_SUPORTADO("nao_suportado"),
     INTERNO("interno"),
+    PIN_INVALIDO("pin_invalido"),
+    AUTENTICACAO_OBRIGATORIA("autenticacao_obrigatoria"),
 }
 
 /** Erro de aplicação de um comando (vira a mensagem `erro`, seguida de um `estado_sync`). */

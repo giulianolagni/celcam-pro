@@ -219,7 +219,12 @@ class WebcamService : Service() {
                 return
             }
 
-            val novoServidor = ServidorStream(maquina, aoPrecisarQuadroChave = { codificador?.solicitarQuadroChave() })
+            val pin = PinDoAparelho.obter(this)
+            val novoServidor = ServidorStream(
+                maquina,
+                aoPrecisarQuadroChave = { codificador?.solicitarQuadroChave() },
+                pinAtual = { pin.pin.value },
+            )
             val servidorAtivo = try {
                 novoServidor.iniciar()
                 true

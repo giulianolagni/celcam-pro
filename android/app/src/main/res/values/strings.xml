@@ -47,6 +47,11 @@
 
     <!-- Controles (bottom sheet) -->
     <string name="controles_titulo">Controles</string>
+    <string name="secao_pareamento">Pareamento Wi-Fi</string>
+    <string name="pareamento_qr_descricao">QR Code de pareamento</string>
+    <string name="pareamento_dica">Leia o QR Code ou digite o PIN no PC · %1$s</string>
+    <string name="pareamento_sem_ip">Sem rede Wi-Fi: conecte para gerar o QR Code.</string>
+    <string name="pareamento_novo_pin">Novo PIN</string>
     <string name="secao_cameras">Câmeras</string>
     <string name="secao_flash">Flash</string>
     <string name="secao_ring_light">Ring Light</string>
