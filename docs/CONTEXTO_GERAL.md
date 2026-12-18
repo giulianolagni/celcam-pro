@@ -1,6 +1,11 @@
 # CelCam Pro — Contexto Geral
 
-Versão atual: 1.5.0 (versionCode 8). Branch de trabalho: `feat/v1.5.0-audio-linux` (mergeada na `main`).
+Versão atual: 1.6.0 (versionCode 9). Branch de trabalho: `feat/v1.6.0-seguranca-conexao`.
+
+## Segurança e conexão (v1.6.0)
+- Autenticação por PIN de 6 dígitos (`autenticar` em 5545, timeout 5 s) para conexões Wi-Fi; loopback (`127.0.0.1` / `adb forward`) é isento.
+- Pareamento por URI `celcam://conectar?ip=<IP>&porta=5545&pin=<PIN>` (QR Code no Android, colar no Desktop).
+- Desktop: opção "Iniciar com o Windows" (HKCU `Run`, `--minimizado`) e "Conectar automaticamente ao abrir" (`desktop/celcam/inicializacao.py`, preferências em `perfil.py`).
 
 ## Visão geral
 Webcam por celular Android + app Desktop. Fonte única de verdade do estado: o **celular** (emite `estado_sync`). O PC envia comandos e reflete o estado recebido. Contrato em `protocolo/PROTOCOLO.md`.

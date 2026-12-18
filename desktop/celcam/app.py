@@ -27,6 +27,7 @@ def criar_parser() -> argparse.ArgumentParser:
     p.add_argument("--sem-atualizacao", action="store_true", help="não verifica atualizações ao abrir")
     p.add_argument("--sem-servicos", action="store_true", help="não inicia ADB nem descoberta mDNS")
     p.add_argument("--fechar-apos", type=float, metavar="S", help="fecha sozinho após S segundos (testes)")
+    p.add_argument("--minimizado", action="store_true", help="abre escondido na bandeja (usado por Iniciar com o Windows)")
     p.add_argument("--verboso", action="store_true", help="logs detalhados")
     return p
 
@@ -61,9 +62,14 @@ def main(argv: list[str] | None = None) -> int:
         iniciar_servicos=not args.sem_servicos,
         verificar_atualizacao=not args.sem_atualizacao,
     )
-    janela.show()
+    if args.minimizado:
+        janela.iniciar_minimizado()  # sem janela na frente: fica só na bandeja (se houver)
+    else:
+        janela.show()
     if destino is not None:
         janela.conectar_host(destino.host, destino.porta_controle)
+    else:
+        janela.reconectar_automatico()  # respeita a opção "Conectar automaticamente ao abrir"
     if args.fechar_apos is not None:
         QTimer.singleShot(int(args.fechar_apos * 1000), janela.close)
     return app.exec()

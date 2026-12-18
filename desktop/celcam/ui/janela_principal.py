@@ -9,6 +9,7 @@ virtual e barra de telemetria.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..atualizacao import atualizador as upd
+from .. import inicializacao
 from ..audio.controlador import ControladorAudio
 from ..perfil import RepositorioPerfis
 from ..rede import protocolo as proto
@@ -163,6 +165,7 @@ class JanelaPrincipal(QMainWindow):
         self._montar_ui()
         self._montar_atalhos()
         self._montar_bandeja()
+        self._montar_opcoes()
 
         self._servicos: PonteServicos | None = None
         if iniciar_servicos:
@@ -282,6 +285,50 @@ class JanelaPrincipal(QMainWindow):
             atalho = QShortcut(QKeySequence(tecla), self)
             atalho.setContext(Qt.ShortcutContext.WindowShortcut)
             atalho.activated.connect(acao)
+
+    # ---------------------------------------------------------- opções/início
+    def _montar_opcoes(self) -> None:
+        """Menu "Opções": conexão automática ao abrir e iniciar com o Windows (checkáveis)."""
+        menu = self.menuBar().addMenu("Opções")
+        self._acao_conectar_auto = QAction("Conectar automaticamente ao abrir", menu, checkable=True)
+        self._acao_conectar_auto.setChecked(self.perfis.conectar_automaticamente())
+        self._acao_conectar_auto.toggled.connect(self._ao_conectar_automaticamente)
+        self._acao_iniciar_windows = QAction("Iniciar com o Windows", menu, checkable=True)
+        self._acao_iniciar_windows.setChecked(inicializacao.iniciar_com_windows_ativo())
+        self._acao_iniciar_windows.setEnabled(sys.platform.startswith("win"))
+        self._acao_iniciar_windows.toggled.connect(self._ao_iniciar_com_windows)
+        menu.addAction(self._acao_conectar_auto)
+        menu.addAction(self._acao_iniciar_windows)
+
+    def _ao_conectar_automaticamente(self, ativo: bool) -> None:
+        self.perfis.definir_conectar_automaticamente(ativo)
+
+    def _ao_iniciar_com_windows(self, ativo: bool) -> None:
+        efetivo = inicializacao.definir_iniciar_com_windows(ativo)
+        if efetivo != ativo:  # falha no registro: volta a opção sem disparar o sinal de novo
+            self._acao_iniciar_windows.blockSignals(True)
+            self._acao_iniciar_windows.setChecked(efetivo)
+            self._acao_iniciar_windows.blockSignals(False)
+
+    def iniciar_minimizado(self) -> None:
+        """Abertura com ``--minimizado``: sem janela na frente; com bandeja, fica só no ícone."""
+        if self.bandeja is None:  # sem bandeja não há como restaurar escondido: fica na barra de tarefas
+            self.showMinimized()
+            return
+        self.hide()
+
+    def reconectar_automatico(self) -> None:
+        """Reconecta ao último IP/host salvo, se a opção "Conectar automaticamente ao abrir" estiver ligada."""
+        if not self.perfis.conectar_automaticamente():
+            return
+        destino = self.perfis.ultimo_destino()
+        if destino is None:
+            return
+        host, porta = destino
+        if host == "127.0.0.1":  # última conexão foi por USB (adb forward)
+            self._conectar_usb()
+            return
+        self._conectar(host, porta, proto.PORTA_VIDEO)
 
     # --------------------------------------------------------------- bandeja
     def _montar_bandeja(self) -> None:
@@ -407,6 +454,9 @@ class JanelaPrincipal(QMainWindow):
         estado = d.get("estado", DESCONECTADO)
         self._conexao_texto = estado
         self.painel_conexao.definir_conexao(estado, d.get("detalhe", ""))
+        if estado == CONECTADO and self._adaptador is not None:
+            cliente = self._adaptador.cliente  # guarda o destino para a conexão automática da próxima abertura
+            self.perfis.definir_ultimo_destino(cliente.host, cliente.porta_controle)
         if estado != CONECTADO:
             self.painel_controles.setEnabled(False)
             self.preview.limpar_imagem(
