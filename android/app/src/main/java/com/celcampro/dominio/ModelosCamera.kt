@@ -174,6 +174,9 @@ data class ParametrosVideo(
     companion object {
         val FPS_PERMITIDOS = listOf(24, 30, 60)
         val BITRATES_KBPS = listOf(2000, 5000, 10000, 18000)
+
+        /** Faixa aceita por `config_bitrate` (ABR). */
+        val FAIXA_BITRATE_ABR_KBPS = 500..50000
     }
 }
 

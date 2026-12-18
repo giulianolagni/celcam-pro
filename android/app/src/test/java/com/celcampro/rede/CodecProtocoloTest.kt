@@ -412,6 +412,21 @@ class CodecProtocoloTest {
     }
 
     @Test
+    fun interpretaConfigBitrate() {
+        assertEquals(ComandoWebcam.ConfigBitrate(3500), comando("""{"tipo":"config_bitrate","bitrate_kbps":3500}"""))
+        for (linha in listOf(
+            """{"tipo":"config_bitrate"}""",
+            """{"tipo":"config_bitrate","bitrate_kbps":"3500"}""",
+            """{"tipo":"config_bitrate","bitrate_kbps":null}""",
+            """{"tipo":"config_bitrate","bitrate_kbps":1.5}""",
+        )) {
+            val r = CodecControle.interpretar(linha) as LeituraControle.Rejeitado
+            assertEquals(linha, CodigoErro.COMANDO_INVALIDO, r.erro.codigo)
+            assertEquals("config_bitrate", r.erro.comando)
+        }
+    }
+
+    @Test
     fun estadoSyncEmiteZoomComFaixaPadraoSemSuporte() {
         val comZoom = estado.copy(zoom = EstadoZoom(atual = 2.5, min = 1.0, max = 3.2999999523))
         val texto = String(CodecControle.linhaEstadoSync(1, comZoom), Charsets.UTF_8)

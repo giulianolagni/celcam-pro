@@ -222,6 +222,26 @@ class MaquinaEstadoWebcamTest {
     }
 
     @Test
+    fun `config_bitrate aplica valor livre da faixa ABR preservando resolucao e fps`() {
+        val antes = estado.video
+        assertNull(maquina.aplicar(ComandoWebcam.ConfigBitrate(3250)))
+        assertEquals(antes.copy(bitrateKbps = 3250), estado.video)
+        assertNull(maquina.aplicar(ComandoWebcam.ConfigBitrate(500)))
+        assertNull(maquina.aplicar(ComandoWebcam.ConfigBitrate(50000)))
+    }
+
+    @Test
+    fun `config_bitrate fora da faixa gera valor_fora_da_faixa e mantem o bitrate`() {
+        maquina.aplicar(ComandoWebcam.ConfigBitrate(4000))
+        for (invalido in listOf(0, 499, 50001, -1)) {
+            val erro = maquina.aplicar(ComandoWebcam.ConfigBitrate(invalido))
+            assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, erro?.codigo)
+            assertEquals("config_bitrate", erro?.comando)
+        }
+        assertEquals(4000, estado.video.bitrateKbps)
+    }
+
+    @Test
     fun `trocar de camera ajusta resolucao e fps para os suportados pela nova lente`() {
         maquina.aplicar(ComandoWebcam.ConfigVideo(3840, 2160, 60))
         maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.TRAS_TELE))

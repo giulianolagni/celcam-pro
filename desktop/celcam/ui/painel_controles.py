@@ -290,6 +290,7 @@ class PainelControles(QWidget):
 
     comando = Signal(dict)
     restaurar_padrao = Signal()
+    abr_alterado = Signal(bool)  # toggle "Qualidade automática (ABR)" (estado local do PC, salvo no perfil)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -400,6 +401,11 @@ class PainelControles(QWidget):
         )
         self.btn_protecao_termica.setChecked(True)
         lay.addWidget(self.btn_protecao_termica)
+        self.btn_abr = QPushButton("Qualidade automática (ABR)")
+        self.btn_abr.setCheckable(True)
+        self.btn_abr.setToolTip("Ajusta bitrate, resolução e FPS sozinho quando a rede ou o Wi-Fi ficam instáveis.")
+        self.btn_abr.toggled.connect(self.abr_alterado)
+        lay.addWidget(self.btn_abr)
         self.combo_resolucao.activated.connect(self._escolheu_resolucao)
         self.combo_fps.activated.connect(
             lambda i: self.comando.emit(proto.cmd_config_video(fps=self.combo_fps.itemData(i)))
@@ -524,6 +530,12 @@ class PainelControles(QWidget):
 
     def definir_dim(self, ligado: bool) -> None:
         self.comando.emit(proto.cmd_config_dim(ligado=ligado))
+
+    def definir_abr(self, ativo: bool) -> None:
+        """Reflete o ABR no toggle sem emitir ``abr_alterado``."""
+        bloqueado = self.btn_abr.blockSignals(True)
+        self.btn_abr.setChecked(bool(ativo))
+        self.btn_abr.blockSignals(bloqueado)
 
     def voltar_af_continuo(self) -> None:
         self.comando.emit(proto.cmd_foco_auto())

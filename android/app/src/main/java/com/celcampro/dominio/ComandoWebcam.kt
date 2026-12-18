@@ -85,6 +85,11 @@ sealed interface ComandoWebcam {
         override val tipo get() = "config_zoom"
     }
 
+    /** Ajuste fino de bitrate (ABR) em kbps, aplicado ao vivo no encoder sem reiniciar a sessão. */
+    data class ConfigBitrate(val bitrateKbps: Int) : ComandoWebcam {
+        override val tipo get() = "config_bitrate"
+    }
+
     /** Liga/desliga a proteção térmica automática (reduz FPS/resolução em alerta crítico). */
     data class ConfigProtecaoTermica(val ativa: Boolean) : ComandoWebcam {
         override val tipo get() = "config_protecao_termica"

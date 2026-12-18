@@ -20,6 +20,7 @@
     { "$ref": "#/$defs/foco_ponto" },
     { "$ref": "#/$defs/foco_auto" },
     { "$ref": "#/$defs/foco_travar" },
+    { "$ref": "#/$defs/config_bitrate" },
     { "$ref": "#/$defs/config_exposicao" },
     { "$ref": "#/$defs/config_zoom" },
     { "$ref": "#/$defs/config_protecao_termica" },
@@ -324,6 +325,15 @@
       "properties": {
         "tipo": { "const": "foco_travar" },
         "travar": { "type": "boolean", "default": true }
+      },
+      "additionalProperties": true
+    },
+    "config_bitrate": {
+      "type": "object",
+      "required": ["tipo", "bitrate_kbps"],
+      "properties": {
+        "tipo": { "const": "config_bitrate" },
+        "bitrate_kbps": { "type": "integer", "minimum": 500, "maximum": 50000 }
       },
       "additionalProperties": true
     },
