@@ -3,7 +3,7 @@
 import os
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 from PySide6.QtWidgets import QApplication
@@ -222,7 +222,7 @@ def test_sem_dlls_embutidas_mantem_banner_tecnico_sem_botao(app, monkeypatch):
 # ------------------------------------------------------------------ Windows 11: mfvcam
 def test_parametros_mfvcam_copiam_para_pasta_legivel_e_registram_de_la():
     p = at.montar_parametros_cmd_mfvcam(
-        Path(r"C:\Users\x\app\_internal\mfvcam\celcam_mfvcam.dll"), Path(r"C:\ProgramData\CelCamPro\mfvcam"), r"C:\Windows"
+        PureWindowsPath(r"C:\Users\x\app\_internal\mfvcam\celcam_mfvcam.dll"), PureWindowsPath(r"C:\ProgramData\CelCamPro\mfvcam"), r"C:\Windows"
     )
     assert p.startswith('/c "') and p.endswith('"')
     assert p.index("copy /y") < p.index("regsvr32.exe")
