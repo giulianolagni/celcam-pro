@@ -1,12 +1,15 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Especificação PyInstaller do CelCam Pro Desktop (Windows, --onedir, sem console).
+"""Especificação PyInstaller do CelCam Pro Desktop (Windows/Linux, --onedir, sem console).
 
 Uso (a partir de ``desktop/``):
     pyinstaller celcam.spec --noconfirm --clean
-Saída: ``desktop/dist/CelCamPro/CelCamPro.exe``.
+Saída: ``desktop/dist/CelCamPro/CelCamPro`` (``.exe`` no Windows).
 """
 
 import os
+import sys
+
+LINUX = sys.platform.startswith("linux")
 
 from PyInstaller.utils.hooks import collect_all, collect_dynamic_libs
 
@@ -21,23 +24,31 @@ for pacote in ("av", "pyvirtualcam", "zeroconf", "numpy"):
 
 binaries += collect_dynamic_libs("av")
 
-# UnityCapture (DirectShow, licença MIT): DLLs 64/32 bits embutidas para a ativação da webcam virtual
-# em 1 clique (celcam/video/ativacao_webcam.py). O cache em desktop/vendor/unitycapture é preenchido
-# pelo scripts/build_release.ps1 (baixa do GitHub se ausente).
-_UNITYCAPTURE = os.path.join(SPECPATH, "vendor", "unitycapture")
-for _nome in ("UnityCaptureFilter64.dll", "UnityCaptureFilter32.dll", "LICENSE-UnityCapture.txt"):
-    _caminho = os.path.join(_UNITYCAPTURE, _nome)
-    if os.path.isfile(_caminho):
-        datas.append((_caminho, "unitycapture"))
+if LINUX:
+    # Linux: instalador da webcam virtual (v4l2loopback) vai junto no pacote.
+    _INSTALADOR = os.path.join(SPECPATH, "..", "scripts", "instalar_webcam_linux.sh")
+    if os.path.isfile(_INSTALADOR):
+        datas.append((_INSTALADOR, "."))
     else:
-        print(f"AVISO: {_caminho} ausente; a webcam virtual 1-clique não estará embutida.")
-
-# Câmera nativa Media Foundation (Windows 11): celcam_mfvcam.dll (scripts/build_mfvcam.ps1 -> vendor/mfvcam).
-_MFVCAM = os.path.join(SPECPATH, "vendor", "mfvcam", "celcam_mfvcam.dll")
-if os.path.isfile(_MFVCAM):
-    datas.append((_MFVCAM, "mfvcam"))
+        print(f"AVISO: {_INSTALADOR} ausente.")
 else:
-    print(f"AVISO: {_MFVCAM} ausente; a câmera nativa Win11 não estará embutida (UnityCapture segue como fallback).")
+    # UnityCapture (DirectShow, licença MIT): DLLs 64/32 bits embutidas para a ativação da webcam virtual
+    # em 1 clique (celcam/video/ativacao_webcam.py). O cache em desktop/vendor/unitycapture é preenchido
+    # pelo scripts/build_release.ps1 (baixa do GitHub se ausente).
+    _UNITYCAPTURE = os.path.join(SPECPATH, "vendor", "unitycapture")
+    for _nome in ("UnityCaptureFilter64.dll", "UnityCaptureFilter32.dll", "LICENSE-UnityCapture.txt"):
+        _caminho = os.path.join(_UNITYCAPTURE, _nome)
+        if os.path.isfile(_caminho):
+            datas.append((_caminho, "unitycapture"))
+        else:
+            print(f"AVISO: {_caminho} ausente; a webcam virtual 1-clique não estará embutida.")
+
+    # Câmera nativa Media Foundation (Windows 11): celcam_mfvcam.dll (scripts/build_mfvcam.ps1 -> vendor/mfvcam).
+    _MFVCAM = os.path.join(SPECPATH, "vendor", "mfvcam", "celcam_mfvcam.dll")
+    if os.path.isfile(_MFVCAM):
+        datas.append((_MFVCAM, "mfvcam"))
+    else:
+        print(f"AVISO: {_MFVCAM} ausente; a câmera nativa Win11 não estará embutida (UnityCapture segue como fallback).")
 
 # PySide6: os hooks do PyInstaller coletam plugins/DLLs dos módulos efetivamente importados.
 hiddenimports += [
