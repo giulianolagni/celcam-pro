@@ -113,6 +113,11 @@
     <string name="dim_timer_desligado">Desligado</string>
     <string name="dim_timer_30">30 s</string>
     <string name="dim_timer_60">60 s</string>
+    <string name="secao_microfone">Microfone</string>
+    <string name="microfone_enviar">Enviar áudio ao PC</string>
+    <string name="microfone_mudo">Mudo</string>
+    <string name="microfone_dica">Áudio mono 48 kHz pela porta 5546. O vídeo funciona sem microfone.</string>
+    <string name="microfone_permissao_negada">Permissão do microfone negada. O vídeo segue normalmente.</string>
     <string name="encerrar_webcam">Encerrar webcam</string>
 
     <!-- Atualização automática -->

@@ -10,6 +10,13 @@
 
     <uses-permission android:name="android.permission.CAMERA" />
 
+    <!-- Áudio do microfone enviado ao PC (opcional, porta 5546): pedida sob demanda ao ativar o
+         microfone nos controles. O vídeo nunca depende dela. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+
     <!-- Rede: servidor TCP (5544/5545) e anúncio mDNS. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -26,6 +33,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
@@ -52,7 +60,7 @@
         <service
             android:name=".servico.WebcamService"
             android:exported="false"
-            android:foregroundServiceType="camera|connectedDevice" />
+            android:foregroundServiceType="camera|connectedDevice|microphone" />
 
         <!-- Entrega o APK baixado (cacheDir/atualizacoes/) ao instalador do sistema. -->
         <provider

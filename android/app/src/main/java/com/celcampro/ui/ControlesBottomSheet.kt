@@ -1,9 +1,13 @@
 package com.celcampro.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -58,6 +62,17 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
 
     /** Obturadores (ns) oferecidos pelo slider da exposição manual: índice do slider -> tempo. */
     private var passosObturador: List<Long> = emptyList()
+
+    /** Permissão do microfone, pedida só ao ativar o áudio (o vídeo nunca depende dela). */
+    private val pedidoMicrofone =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { concedida ->
+            if (concedida) {
+                viewModel.enviar(ComandoWebcam.ConfigAudio(ativo = true))
+            } else {
+                viewModel.avisar(getString(R.string.microfone_permissao_negada))
+            }
+            reaplicarEstado()
+        }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         _binding = SheetControlesBinding.inflate(inflater, container, false)
@@ -154,6 +169,18 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
         switchDim.setOnCheckedChangeListener { _, ligado ->
             if (!aplicandoEstado) viewModel.enviar(ComandoWebcam.ConfigDim(ligado = ligado))
         }
+        switchMicrofone.setOnCheckedChangeListener { _, ligado ->
+            if (aplicandoEstado) return@setOnCheckedChangeListener
+            if (ligado && !temPermissaoMicrofone()) {
+                pedidoMicrofone.launch(Manifest.permission.RECORD_AUDIO)
+                reaplicarEstado() // o interruptor só liga quando o estado confirmar
+            } else {
+                viewModel.enviar(ComandoWebcam.ConfigAudio(ativo = ligado))
+            }
+        }
+        switchMicrofoneMudo.setOnCheckedChangeListener { _, mudo ->
+            if (!aplicandoEstado) viewModel.enviar(ComandoWebcam.ConfigAudio(mudo = mudo))
+        }
         textoVersaoAtual.text = getString(R.string.atualizacao_versao_atual, viewModel.versaoAtual)
         botaoVerificarAtualizacoes.setOnClickListener {
             if (viewModel.estadoAtualizacao.value is EstadoAtualizacao.Pronta) {
@@ -210,9 +237,26 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
             aplicarBalancoBranco(e)
             aplicarExposicaoManual(e)
             aplicarDim(e)
+            aplicarMicrofone(e)
         } finally {
             aplicandoEstado = false
         }
+    }
+
+    /** Reaplica o estado do serviço nos widgets (desfaz um toque que a máquina/permissão não confirmou). */
+    private fun reaplicarEstado() {
+        if (_binding == null) return
+        viewModel.estado.value?.let(::aplicarEstado)
+    }
+
+    private fun temPermissaoMicrofone(): Boolean =
+        ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun aplicarMicrofone(e: EstadoWebcam) = with(binding) {
+        switchMicrofone.isChecked = e.audio.ativo
+        switchMicrofoneMudo.visibility = if (e.audio.ativo) View.VISIBLE else View.GONE
+        switchMicrofoneMudo.isChecked = e.audio.mudo
     }
 
     private fun aplicarCameras(e: EstadoWebcam) {

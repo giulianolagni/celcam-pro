@@ -6,7 +6,10 @@ Servidor real do protocolo v1 (``protocolo/PROTOCOLO.md``), sem precisar de apar
 - porta 5544: vídeo H.264 Annex-B emoldurado, gerado ao vivo com PyAV/libx264
   (Baseline, sem B-frames, zerolatency), com ``SPS/PPS`` antes de cada IDR;
 - porta 5545: controle NDJSON bidirecional; o simulador é a fonte única de verdade e
-  emite ``estado_sync`` completo ao conectar, a cada alteração e periodicamente.
+  emite ``estado_sync`` completo ao conectar, a cada alteração e periodicamente;
+- porta 5546 (opcional): áudio PCM 16-bit LE, 48 kHz, mono, pacotes de 20 ms (1920 bytes) com
+  cabeçalho ``CCAU`` + ``timestamp_us`` + ``tamanho``. Só flui com ``audio.ativo`` (comando
+  ``config_audio``): senoide suave de 440 Hz, ou silêncio com ``audio.mudo``.
 
 Aparelho simulado (Galaxy S24): 3 traseiras (Ultra-Wide 0.6x, Principal 1x, Telefoto 3x)
 com flash de 5 níveis, e 2 frontais (Aberta/Wide e Fechada/Padrão) sem flash.
@@ -20,6 +23,8 @@ Uso::
     python scripts/simulador_celular.py                      # 0.0.0.0:5544/5545, 1080p30
     python scripts/simulador_celular.py --resolucao 1280x720 --rotacao 90
     python scripts/simulador_celular.py --host 127.0.0.1 --porta-video 6544 --porta-controle 6545
+    python scripts/simulador_celular.py --porta-audio 0      # áudio em porta efêmera (testes)
+    python scripts/simulador_celular.py --sem-audio          # sem canal de áudio (servidor antigo)
 
 Depois abra o app desktop (``python -m celcam``) e conecte por IP manual ``127.0.0.1``.
 """
@@ -31,6 +36,7 @@ import copy
 import logging
 import math
 import socket
+import struct
 import sys
 import threading
 import time
@@ -59,6 +65,57 @@ from celcam.rede.protocolo import (  # noqa: E402
 )
 
 log = logging.getLogger("simulador")
+
+# ------------------------------------------------------------- canal de áudio
+# Contrato: protocolo/PROTOCOLO.md, seção 1.1 (porta 5546).
+PORTA_AUDIO = 5546
+MAGIC_AUDIO = b"CCAU"
+TAMANHO_CABECALHO_AUDIO = 16  # magic(4) + timestamp_us int64 BE (8) + tamanho uint32 BE (4)
+TAXA_AUDIO_HZ = 48_000
+CANAIS_AUDIO = 1
+DURACAO_PACOTE_AUDIO_US = 20_000
+AMOSTRAS_PACOTE_AUDIO = TAXA_AUDIO_HZ * DURACAO_PACOTE_AUDIO_US // 1_000_000  # 960
+BYTES_PACOTE_AUDIO = AMOSTRAS_PACOTE_AUDIO * 2 * CANAIS_AUDIO  # 1920
+FREQUENCIA_TESTE_HZ = 440.0
+AMPLITUDE_TESTE = 0.2  # fração do fundo de escala: suave, sem estourar o volume do PC
+TAMANHO_MAXIMO_PAYLOAD_AUDIO = 65_536
+_FORMATO_CABECALHO_AUDIO = struct.Struct(">4sqI")
+assert _FORMATO_CABECALHO_AUDIO.size == TAMANHO_CABECALHO_AUDIO
+
+
+def codificar_pacote_audio(timestamp_us: int, pcm: bytes) -> bytes:
+    """Serializa um pacote de áudio: ``CCAU`` + timestamp_us (BE) + tamanho (BE) + PCM s16le."""
+    n = len(pcm)
+    if not 0 < n <= TAMANHO_MAXIMO_PAYLOAD_AUDIO or n % 2:
+        raise ValueError(f"tamanho de payload de áudio inválido: {n}")
+    return _FORMATO_CABECALHO_AUDIO.pack(MAGIC_AUDIO, timestamp_us, n) + pcm
+
+
+def decodificar_pacotes_audio(dados: bytes) -> tuple[list[tuple[int, bytes]], bytes]:
+    """Extrai pacotes completos de ``dados``. Devolve ``([(timestamp_us, pcm), ...], sobra)``."""
+    pacotes: list[tuple[int, bytes]] = []
+    pos = 0
+    while len(dados) - pos >= TAMANHO_CABECALHO_AUDIO:
+        magic, ts, n = _FORMATO_CABECALHO_AUDIO.unpack_from(dados, pos)
+        if magic != MAGIC_AUDIO:
+            raise ValueError("magic de áudio inválido")
+        if not 0 < n <= TAMANHO_MAXIMO_PAYLOAD_AUDIO or n % 2:
+            raise ValueError(f"tamanho de payload de áudio inválido: {n}")
+        fim = pos + TAMANHO_CABECALHO_AUDIO + n
+        if len(dados) < fim:
+            break
+        pacotes.append((ts, dados[pos + TAMANHO_CABECALHO_AUDIO:fim]))
+        pos = fim
+    return pacotes, dados[pos:]
+
+
+def gerar_pcm_senoide(amostra_inicial: int, amostras: int = AMOSTRAS_PACOTE_AUDIO,
+                      frequencia_hz: float = FREQUENCIA_TESTE_HZ,
+                      amplitude: float = AMPLITUDE_TESTE) -> bytes:
+    """PCM s16le mono de uma senoide com fase contínua a partir de ``amostra_inicial``."""
+    k = np.arange(amostra_inicial, amostra_inicial + amostras, dtype=np.float64)
+    onda = amplitude * 32767.0 * np.sin(2.0 * math.pi * frequencia_hz * k / TAXA_AUDIO_HZ)
+    return np.rint(onda).astype("<i2").tobytes()
 
 KELVIN = {"quente": 3200, "neutra": 5000, "fria": 6500}
 COR_LUZ = {  # cor física aproximada de cada temperatura (RGB)
@@ -164,6 +221,7 @@ class EstadoCelular:
         rotacao_dispositivo: int = 0,
         video: tuple[int, int, int, int] = (1920, 1080, 30, 5000),
         conexao: str = "usb",
+        audio_suportado: bool = False,
     ) -> None:
         self.cameras = catalogo_s24()
         self.camera_ativa = "tras_principal"
@@ -192,6 +250,11 @@ class EstadoCelular:
         self.temperatura_forcada: float | None = None  # testes: simula aquecimento
         self.alerta_termico = "normal"
         self.conexao = conexao
+        # Áudio (porta 5546): sem canal de áudio o bloco `audio` nem sai no estado_sync (servidor antigo).
+        self.audio_suportado = audio_suportado
+        self.audio_ativo = False
+        self.audio_mudo = False
+        self.permissao_microfone = True  # testes: False simula RECORD_AUDIO negada no celular
         self._inicio = time.monotonic()
 
     # --------------------------------------------------------------- consultas
@@ -253,6 +316,20 @@ class EstadoCelular:
 
     def snapshot(self, seq: int) -> dict[str, Any]:
         cam = self.camera()
+        snap = self._snapshot_base(seq, cam)
+        if self.audio_suportado:
+            # Mesma posição do app Android: logo antes de `dispositivo`.
+            dispositivo = snap.pop("dispositivo")
+            snap["audio"] = {
+                "ativo": self.audio_ativo,
+                "mudo": self.audio_mudo,
+                "taxa_hz": TAXA_AUDIO_HZ,
+                "canais": CANAIS_AUDIO,
+            }
+            snap["dispositivo"] = dispositivo
+        return snap
+
+    def _snapshot_base(self, seq: int, cam: dict[str, Any]) -> dict[str, Any]:
         return {
             "tipo": "estado_sync",
             "versao_protocolo": VERSAO_PROTOCOLO,
@@ -624,6 +701,24 @@ class EstadoCelular:
             break
 
 
+    def _cmd_config_audio(self, msg, erro, extras) -> None:
+        """``config_audio {ativo?, mudo?}``: comando parcial, como no app Android."""
+        if not self.audio_suportado:
+            erro("nao_suportado", "este servidor não tem canal de áudio")
+            return
+        mal_tipado = [n for n in ("ativo", "mudo") if n in msg and not isinstance(msg[n], bool)]
+        if mal_tipado:
+            erro("comando_invalido", f"{mal_tipado[0]} deve ser booleano")  # o campo é descartado
+        if isinstance(msg.get("mudo"), bool):
+            self.audio_mudo = msg["mudo"]
+        ativo = msg.get("ativo")
+        if isinstance(ativo, bool):
+            if ativo and not self.permissao_microfone:
+                erro("nao_suportado", "Permissão do microfone não concedida no celular")
+                self.audio_ativo = False
+            else:
+                self.audio_ativo = ativo
+
     def _cmd_config_protecao_termica(self, msg, erro, extras) -> None:
         ativa = msg.get("ativa")
         if not isinstance(ativa, bool):
@@ -978,8 +1073,15 @@ class CodificadorH264:
 class SimuladorCelular:
     """Servidor TCP real do protocolo (vídeo + controle) que simula um Galaxy S24.
 
-    ``porta_video``/``porta_controle`` aceitam ``0`` (porta efêmera); as portas efetivas
-    ficam em ``porta_video``/``porta_controle`` após :meth:`iniciar`.
+    ``porta_video``/``porta_controle``/``porta_audio`` aceitam ``0`` (porta efêmera); as portas
+    efetivas ficam nos mesmos atributos após :meth:`iniciar`.
+
+    ``porta_audio`` é **opcional**: ``None`` (padrão) desliga o canal de áudio, e o ``estado_sync``
+    sai sem o bloco ``audio`` (como um servidor antigo; ``config_audio`` responde ``nao_suportado``).
+    Com uma porta, o simulador envia PCM 48 kHz mono em pacotes de 20 ms enquanto
+    ``audio.ativo`` (ligado por ``config_audio``) e há cliente conectado: senoide de 440 Hz, ou
+    silêncio (zeros) com ``audio.mudo``. Se a porta não abrir, o áudio é desligado com um aviso
+    (o vídeo e o controle não são afetados).
     """
 
     def __init__(
@@ -991,12 +1093,14 @@ class SimuladorCelular:
         video: tuple[int, int, int, int] = (1920, 1080, 30, 5000),
         intervalo_telemetria_s: float = 5.0,
         conexao: str = "usb",
+        porta_audio: int | None = None,
     ) -> None:
         self.host = host
         self.porta_video = porta_video
         self.porta_controle = porta_controle
+        self.porta_audio = porta_audio
         self.intervalo_telemetria_s = intervalo_telemetria_s
-        self.estado = EstadoCelular(rotacao_dispositivo, video, conexao)
+        self.estado = EstadoCelular(rotacao_dispositivo, video, conexao, audio_suportado=porta_audio is not None)
 
         self._parar = threading.Event()
         self._trava = threading.RLock()  # estado + seq
@@ -1006,10 +1110,13 @@ class SimuladorCelular:
         self._srv_controle: socket.socket | None = None
         self._sock_controle: socket.socket | None = None
         self._sock_video: socket.socket | None = None
+        self._srv_audio: socket.socket | None = None
+        self._sock_audio: socket.socket | None = None
         self._idr_pendente = threading.Event()
         self._threads: list[threading.Thread] = []
         self.comandos_recebidos: list[dict[str, Any]] = []
         self.frames_enviados = 0
+        self.pacotes_audio_enviados = 0
 
     # --------------------------------------------------------------- ciclo
     def iniciar(self) -> "SimuladorCelular":
@@ -1017,23 +1124,33 @@ class SimuladorCelular:
         self._srv_controle = self._escutar(self.porta_controle)
         self.porta_video = self._srv_video.getsockname()[1]
         self.porta_controle = self._srv_controle.getsockname()[1]
-        alvos = (
+        alvos = [
             (self._aceitar_controle, "sim-controle"),
             (self._aceitar_video, "sim-aceita-video"),
             (self._laco_video, "sim-video"),
             (self._laco_telemetria, "sim-telemetria"),
-        )
+        ]
+        if self.porta_audio is not None:
+            try:
+                self._srv_audio = self._escutar(self.porta_audio)
+                self.porta_audio = self._srv_audio.getsockname()[1]
+                alvos += [(self._aceitar_audio, "sim-aceita-audio"), (self._laco_audio, "sim-audio")]
+            except OSError as e:  # áudio é opcional: só desliga o canal
+                log.warning("Porta de áudio %s indisponível (%s); áudio desativado", self.porta_audio, e)
+                self.porta_audio = None
+                self.estado.audio_suportado = False
         for alvo, nome in alvos:
             t = threading.Thread(target=alvo, name=nome, daemon=True)
             t.start()
             self._threads.append(t)
-        log.info("Simulador S24 ouvindo: controle %s:%d, vídeo %s:%d",
-                 self.host, self.porta_controle, self.host, self.porta_video)
+        log.info("Simulador S24 ouvindo: controle %s:%d, vídeo %s:%d, áudio %s",
+                 self.host, self.porta_controle, self.host, self.porta_video, self.porta_audio or "desligado")
         return self
 
     def parar(self) -> None:
         self._parar.set()
-        for s in (self._srv_video, self._srv_controle, self._sock_controle, self._sock_video):
+        for s in (self._srv_video, self._srv_controle, self._sock_controle, self._sock_video,
+                  self._srv_audio, self._sock_audio):
             self._fechar(s)
         for t in self._threads:
             if t is not threading.current_thread():
@@ -1208,6 +1325,61 @@ class SimuladorCelular:
             else:
                 proximo = time.monotonic()  # atrasado: não acumula latência
 
+    # --------------------------------------------------------------- áudio
+    def _aceitar_audio(self) -> None:
+        while not self._parar.is_set():
+            sock = self._aceitar(self._srv_audio)  # type: ignore[arg-type]
+            if sock is None:
+                continue
+            sock.settimeout(2.0)
+            with self._trava:
+                self._fechar(self._sock_audio)  # nova conexão substitui a anterior
+                self._sock_audio = sock
+            log.info("Áudio: cliente conectado")
+
+    def _laco_audio(self) -> None:
+        """Um pacote de 20 ms por vez, na cadência do relógio; só com ``audio.ativo`` e cliente."""
+        silencio = bytes(BYTES_PACOTE_AUDIO)
+        amostras = 0  # amostras de senoide já geradas (fase contínua)
+        ts_proximo_us = 0
+        proximo = time.monotonic()
+        t0 = time.monotonic()
+        ocioso = True
+        while not self._parar.is_set():
+            sock = self._sock_audio
+            with self._trava:
+                ativo, mudo = self.estado.audio_ativo, self.estado.audio_mudo
+            if sock is None or not ativo:
+                ocioso = True
+                self._parar.wait(0.01)
+                continue
+            if ocioso:  # recomeço: relógio de reprodução reiniciado a partir de agora, sem rajada
+                ocioso = False
+                proximo = time.monotonic()
+                ts_proximo_us = max(ts_proximo_us, int((proximo - t0) * 1_000_000))
+            if mudo:
+                pcm = silencio
+            else:
+                pcm = gerar_pcm_senoide(amostras)
+                amostras += AMOSTRAS_PACOTE_AUDIO
+            try:
+                sock.sendall(codificar_pacote_audio(ts_proximo_us, pcm))
+            except OSError:
+                with self._trava:
+                    if self._sock_audio is sock:
+                        self._sock_audio = None
+                self._fechar(sock)
+                log.info("Áudio: cliente desconectado")
+                continue
+            self.pacotes_audio_enviados += 1
+            ts_proximo_us += DURACAO_PACOTE_AUDIO_US
+            proximo += DURACAO_PACOTE_AUDIO_US / 1_000_000
+            atraso = proximo - time.monotonic()
+            if atraso > 0:
+                self._parar.wait(atraso)
+            else:
+                proximo = time.monotonic()  # atrasado: não acumula latência
+
 
 # --------------------------------------------------------------------- CLI
 
@@ -1224,6 +1396,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--host", default="0.0.0.0", help="endereço de escuta (padrão 0.0.0.0)")
     ap.add_argument("--porta-video", type=int, default=PORTA_VIDEO)
     ap.add_argument("--porta-controle", type=int, default=PORTA_CONTROLE)
+    ap.add_argument("--porta-audio", type=int, default=PORTA_AUDIO,
+                    help="porta do canal de áudio (padrão 5546; 0 = efêmera)")
+    ap.add_argument("--sem-audio", action="store_true",
+                    help="desliga o canal de áudio (estado_sync sem o bloco 'audio')")
     ap.add_argument("--resolucao", type=_resolucao, default=(1920, 1080), help="ex.: 1280x720")
     ap.add_argument("--fps", type=int, default=30, choices=FPS_VALIDOS)
     ap.add_argument("--bitrate", type=int, default=5000, choices=BITRATES_KBPS, help="kbps")
@@ -1234,13 +1410,15 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.verboso else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
     sim = SimuladorCelular(args.host, args.porta_video, args.porta_controle, args.rotacao,
-                           (*args.resolucao, args.fps, args.bitrate))
+                           (*args.resolucao, args.fps, args.bitrate),
+                           porta_audio=None if args.sem_audio else args.porta_audio)
     try:
         sim.iniciar()
     except OSError as e:
         print(f"Não foi possível abrir as portas: {e}", file=sys.stderr)
         return 1
-    print(f"Simulador S24 no ar: controle {sim.porta_controle}, vídeo {sim.porta_video}. Ctrl+C para sair.")
+    audio = f", áudio {sim.porta_audio}" if sim.porta_audio is not None else ""
+    print(f"Simulador S24 no ar: controle {sim.porta_controle}, vídeo {sim.porta_video}{audio}. Ctrl+C para sair.")
     try:
         while True:
             time.sleep(0.5)

@@ -8,12 +8,14 @@ O **celular é o servidor** e a **fonte única de verdade** do estado. O PC cone
 |---|---|---|
 | Vídeo | `5544` | H.264 Annex-B emoldurado (binário), sentido celular -> PC |
 | Controle | `5545` | NDJSON bidirecional |
+| Áudio | `5546` | PCM 16-bit LE, 48 kHz, mono, emoldurado (binário), sentido celular -> PC. **Opcional** |
 
-- Ambos os sockets usam `TCP_NODELAY` (nos dois lados).
+- Todos os sockets usam `TCP_NODELAY` (nos dois lados).
 - Descoberta Wi-Fi: mDNS/NSD, tipo de serviço `_celcam._tcp.`, porta anunciada `5545` (controle), com atributo TXT `video=5544` e `proto=1`.
-- USB: o PC executa `adb forward tcp:5544 tcp:5544` e `adb forward tcp:5545 tcp:5545` e conecta em `127.0.0.1`.
-- Ordem de conexão do cliente: conectar o controle (5545) e depois o vídeo (5544). Um cliente por vez; uma nova conexão de vídeo ou controle substitui a anterior.
-- Toda a comunicação binária e textual é UTF-8 / big-endian (rede).
+- USB: o PC executa `adb forward tcp:5544 tcp:5544`, `adb forward tcp:5545 tcp:5545` e (se usar áudio) `adb forward tcp:5546 tcp:5546` e conecta em `127.0.0.1`.
+- Ordem de conexão do cliente: conectar o controle (5545) e depois o vídeo (5544) e, opcionalmente, o áudio (5546). Um cliente por canal; uma nova conexão de vídeo, controle ou áudio substitui a anterior.
+- Toda a comunicação binária e textual é UTF-8 / big-endian (rede), **exceto as amostras PCM do payload de áudio, que são little-endian** (formato nativo do Android/PCM_16BIT).
+- O áudio é **opcional e nunca afeta o vídeo**: sem permissão de microfone, com o áudio desativado ou com a porta 5546 indisponível, vídeo e controle seguem normais.
 
 ---
 
@@ -62,6 +64,46 @@ Frame IDR de 3 bytes de payload, timestamp 1 000 000 us, rotação 90:
 
 ---
 
+## 1.1 Canal de áudio (porta 5546)
+
+Fluxo contínuo de pacotes de áudio, celular -> PC, capturado do microfone do celular (`AudioRecord`, fonte `VOICE_COMMUNICATION`). Formato fixo do PCM: **16-bit signed, little-endian, 48 000 Hz, 1 canal (mono)**. Cada pacote carrega **20 ms** de áudio = 960 amostras = **1920 bytes** de payload.
+
+Cada pacote é:
+
+```
+Offset  Tam  Tipo            Campo
+0       4    bytes           magic = 43 43 41 55 ("CCAU", ASCII)
+4       8    int64 BE        timestamp_us
+12      4    uint32 BE       tamanho_payload (bytes de PCM, sem contar o cabeçalho)
+16      N    bytes           payload (PCM s16le; N = tamanho_payload)
+```
+
+Cabeçalho = **16 bytes** fixos. Tamanho total do pacote = `16 + tamanho_payload` (pacote padrão: 16 + 1920 = **1936 bytes**).
+
+### Campos
+- `magic`: sempre `0x43 0x43 0x41 0x55`. Outro valor = erro de protocolo (fechar a conexão de áudio).
+- `timestamp_us`: microssegundos do **início** das amostras do pacote, relógio monotônico do celular (base arbitrária, apenas crescente). Os timestamps de pacotes consecutivos diferem de `tamanho_payload / 2 / 48000` s (20 000 us nos pacotes padrão).
+- `tamanho_payload`: `0 < N <= 65 536` e **par** (amostras de 2 bytes). Fora disso = erro de protocolo. O servidor atual sempre envia `1920`; o cliente deve aceitar qualquer `N` válido.
+
+### Regras
+1. O áudio só flui com `estado_sync.audio.ativo = true`. Com `ativo = false` o servidor não envia pacotes (a conexão pode ficar aberta e ociosa).
+2. Com `audio.mudo = true` (e `ativo = true`) o servidor continua enviando pacotes de **silêncio** (PCM zerado, mesma cadência de 20 ms) e libera o microfone, para o cliente manter o relógio de reprodução.
+3. Quando o cliente é lento, o servidor descarta os pacotes **mais antigos** da fila (limite ~0,5 s) em vez de acumular latência.
+4. O cliente deve acumular bytes e fazer o parse de forma robusta a fragmentação TCP.
+5. Não há mensagens do cliente para o servidor neste canal.
+
+### Exemplo (hexadecimal)
+Pacote com 4 bytes de PCM (2 amostras), timestamp 1 000 000 us:
+
+```
+43 43 41 55                      magic = "CCAU"
+00 00 00 00 00 0F 42 40          timestamp_us = 1000000
+00 00 00 04                      tamanho_payload = 4
+00 00 FF 7F                      PCM s16le: amostras 0 e 32767
+```
+
+---
+
 ## 2. Canal de controle (porta 5545)
 
 - Codificação: **NDJSON**. Cada mensagem é um objeto JSON em **uma única linha** UTF-8 terminada em `\n`. O JSON não pode conter `\n` literal (use serialização compacta). `\r\n` deve ser tolerado na leitura.
@@ -98,6 +140,7 @@ Campos:
 | `zoom` | objeto | `{atual: number, min: number, max: number}` — zoom contínuo da câmera ativa (`CONTROL_ZOOM_RATIO` na API 30+, `SCALER_CROP_REGION` na API 26–29), em razão (`1.0` = sem zoom digital adicional sobre a lente). **Opcional na leitura**: ausente/malformado = `1.0..1.0` (sem suporte); `min == max` significa que a câmera ativa **não suporta** zoom contínuo. Reseta para `1.0` ao trocar/inverter câmera (o zoom nativo da lente fica em `Camera.zoom`) |
 | `balanco_branco` | objeto | `{modo: "auto"\|"travado"\|"manual", kelvin: int, min_kelvin: int, max_kelvin: int, suportado_manual: bool}` — balanço de branco da câmera ativa. `"travado"` = AWB lock (`CONTROL_AWB_LOCK`), disponível em qualquer câmera; `"manual"` = `CONTROL_AWB_MODE_OFF` + `COLOR_CORRECTION_MODE_TRANSFORM_MATRIX` com ganhos derivados de `kelvin` (temperatura de cor da luz da cena; faixa padrão `2500..10000`, referência de ajuste e não medida colorimétrica). `kelvin` é o último valor manual escolhido (só tem efeito em `"manual"`). `suportado_manual = false` (sem `MANUAL_POST_PROCESSING`) vem com `kelvin = min_kelvin = max_kelvin = 0`. Reseta para `"auto"` ao trocar/inverter câmera (o `kelvin` é lembrado). **Opcional na leitura**: ausente = sem suporte; o servidor atual **sempre** emite |
 | `exposicao_manual` | objeto | `{ae_travado: bool, modo: "auto"\|"manual", iso: int, min_iso: int, max_iso: int, obturador_ns: int, min_obturador_ns: int, max_obturador_ns: int, suportado_manual: bool}` — exposição manual da câmera ativa (independente de `exposicao`, a compensação de EV, que só atua no AE automático). `ae_travado` = AE lock (`CONTROL_AE_LOCK`), disponível em qualquer câmera e só válido com `modo = "auto"`. `modo = "manual"` = `CONTROL_AE_MODE_OFF` + `SENSOR_SENSITIVITY` (`iso`) + `SENSOR_EXPOSURE_TIME` (`obturador_ns`, em nanossegundos; ex.: `1/60 s` = `16666667`). `max_obturador_ns` é limitado à duração do quadro do FPS efetivo (`1e9 / video.fps`) para não derrubar o FPS e é reajustado quando o FPS muda. `iso`/`obturador_ns` são os últimos valores manuais (só têm efeito em `"manual"`). `suportado_manual = false` (sem `MANUAL_SENSOR`) vem com ISO e obturador zerados. Reseta para `modo = "auto"` e `ae_travado = false` ao trocar/inverter câmera (`iso` e `obturador_ns` são lembrados, ajustados à faixa). **Opcional na leitura**: ausente = sem suporte; o servidor atual **sempre** emite |
+| `audio` | objeto | `{ativo: bool, mudo: bool, taxa_hz: int, canais: int}` — captura do microfone do celular enviada pelo canal de áudio (porta 5546, seção 1.1). `ativo` = captura e envio ligados; `mudo` = envia silêncio (microfone liberado); `taxa_hz` = `48000` e `canais` = `1` (formato fixo do PCM). Padrão: `ativo = false`, `mudo = false`. Só vai a `ativo = true` com a permissão `RECORD_AUDIO` concedida no celular. **Opcional na leitura**: ausente = servidor sem suporte a áudio |
 | `dispositivo` | objeto | `{bateria_pct: int 0..100, carregando: bool, temperatura_c: number, conexao: "usb"\|"wifi"\|"desconhecida", alerta_termico?: "normal"\|"quente"\|"critico", protecao_termica?: bool}`. `alerta_termico` avisa superaquecimento do celular (histerese no servidor: `quente` >= 42 °C, `critico` >= 45 °C, volta a `normal` só abaixo de 40 °C). Com `protecao_termica` ligada (padrão `true`), o servidor reduz o FPS (15, ou o menor suportado) e a resolução em um degrau enquanto o alerta for `critico` e restaura o vídeo original ao voltar a `normal`. Os dois campos são **opcionais na leitura** (servidor antigo) |
 
 Objeto `Camera`:
@@ -138,6 +181,7 @@ Exemplo (Galaxy S24, câmera principal ativa; quebrado em linhas aqui só para l
  "zoom":{"atual":1.0,"min":1.0,"max":8.0},
  "balanco_branco":{"modo":"auto","kelvin":5000,"min_kelvin":2500,"max_kelvin":10000,"suportado_manual":true},
  "exposicao_manual":{"ae_travado":false,"modo":"auto","iso":400,"min_iso":50,"max_iso":3200,"obturador_ns":16666667,"min_obturador_ns":62500,"max_obturador_ns":33333333,"suportado_manual":true},
+ "audio":{"ativo":false,"mudo":false,"taxa_hz":48000,"canais":1},
  "dispositivo":{"bateria_pct":87,"carregando":true,"temperatura_c":33.5,"conexao":"usb"}}
 ```
 
@@ -186,6 +230,7 @@ Referencial de coordenadas de `foco_ponto` e `evento_foco`: imagem **como o usu�
 | `config_balanco_branco` | `modo` (`"auto"`\|`"travado"`\|`"manual"`, obrigatório), `kelvin` (int, opcional) | Define o balanço de branco. `"travado"` congela o AWB atual (AWB lock); `"manual"` usa `kelvin` na faixa `balanco_branco.min_kelvin..max_kelvin`. `kelvin` pode vir com qualquer `modo` (é lembrado) |
 | `config_exposicao_manual` | `ae_travado` (bool), `modo` (`"auto"`\|`"manual"`), `iso` (int), `obturador_ns` (int, nanossegundos) — todos opcionais | Comando parcial. `modo: "manual"` solta o AE lock; `ae_travado: true` só vale com o modo resultante `"auto"`. `iso` e `obturador_ns` são guardados e só têm efeito em `"manual"`; as faixas vêm de `exposicao_manual.min_iso..max_iso` e `min_obturador_ns..max_obturador_ns` |
 | `config_protecao_termica` | `ativa` (bool, obrigatório) | Liga/desliga a proteção térmica automática (`dispositivo.protecao_termica`); `dispositivo.alerta_termico` continua sendo informado com a proteção desligada |
+| `config_audio` | `ativo` (bool), `mudo` (bool) — ambos opcionais | Comando parcial. `ativo` liga/desliga a captura do microfone e o envio pelo canal de áudio (5546); `mudo` envia silêncio e libera o microfone, sem derrubar o canal. `mudo` é lembrado com `ativo = false`. Ligar o áudio exige a permissão `RECORD_AUDIO` já concedida no celular (o PC não consegue pedi-la): sem ela o servidor mantém `ativo = false` e responde `erro` `nao_suportado` |
 | `ping` | `t` (int, opcional) | Resposta: `pong` |
 
 Exemplos (cada um em uma linha, terminado por `\n`):
@@ -212,6 +257,8 @@ Exemplos (cada um em uma linha, terminado por `\n`):
 {"tipo":"config_exposicao_manual","modo":"manual","iso":400,"obturador_ns":16666667}
 {"tipo":"config_exposicao_manual","ae_travado":true}
 {"tipo":"config_protecao_termica","ativa":false}
+{"tipo":"config_audio","ativo":true}
+{"tipo":"config_audio","mudo":true}
 {"tipo":"ping","t":1700000000123}
 ```
 
@@ -223,6 +270,7 @@ Exemplos (cada um em uma linha, terminado por `\n`):
 - `config_zoom` em câmera sem zoom contínuo (`zoom.min == zoom.max`): `erro` `nao_suportado` (checado antes da faixa). `zoom` fora de `min..max`: `erro` `valor_fora_da_faixa` (o zoom atual é mantido). `zoom` ausente, não numérico ou não finito: `erro` `comando_invalido`. Em todos os casos o servidor também emite `estado_sync`.
 - `config_balanco_branco`: o campo obrigatório `modo` ausente é `erro` `comando_invalido` e com valor desconhecido (ou não string) é `erro` `valor_fora_da_faixa`; nos dois casos o comando é descartado. Em seguida, `modo: "manual"` ou qualquer `kelvin` em câmera sem balanço manual (`suportado_manual = false`): `erro` `nao_suportado` (checado antes da faixa; o `"travado"` e o `"auto"` sem `kelvin` valem em qualquer câmera). `kelvin` fora de `min_kelvin..max_kelvin`: `erro` `valor_fora_da_faixa` (o `kelvin` atual é mantido, o `modo` é aplicado). `kelvin` que não é inteiro (ex.: `4500.5`, texto): `erro` `comando_invalido` (o campo é descartado, o `modo` é aplicado). Em todos os casos o servidor também emite `estado_sync`.
 - `config_exposicao_manual`: `modo: "manual"`, `iso` ou `obturador_ns` em câmera sem exposição manual (`suportado_manual = false`): `erro` `nao_suportado` e **nada** é aplicado (checado antes da faixa; `ae_travado` isolado vale em qualquer câmera). `iso`/`obturador_ns` fora das faixas de `exposicao_manual`: `erro` `valor_fora_da_faixa` (o valor atual é mantido; os demais campos do comando são aplicados). `ae_travado: true` com o modo resultante `"manual"`: `erro` `comando_invalido` (o lock não é aplicado). Campo de tipo errado (ex.: `iso: 1.5`, `obturador_ns: "rapido"`, `ae_travado: "sim"`): `erro` `comando_invalido` (o campo é descartado, os demais são aplicados); `modo` desconhecido: `erro` `valor_fora_da_faixa`. Em todos os casos o servidor também emite `estado_sync`.
+- `config_audio`: campo de tipo errado (ex.: `ativo: "sim"`, `mudo: 1`): `erro` `comando_invalido` (o campo é descartado, o outro é aplicado). `ativo: true` sem a permissão `RECORD_AUDIO` no celular, ou quando o sistema recusa abrir o microfone: `erro` `nao_suportado` e `audio.ativo` volta/permanece `false`; a captura nunca derruba vídeo nem controle. Servidor sem suporte a áudio (sem o bloco `audio` no `estado_sync`): `erro` `nao_suportado`. Em todos os casos o servidor também emite `estado_sync`.
 - `config_ring_light` só tem efeito visual no celular; `ligado:true` pode ser aceito com qualquer câmera, mas a UI do app o oferece com a frontal.
 
 ### 2.4 Resumo de prioridades (regras de domínio)

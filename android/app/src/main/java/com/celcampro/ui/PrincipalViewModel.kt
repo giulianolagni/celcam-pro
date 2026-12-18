@@ -140,6 +140,11 @@ class PrincipalViewModel(aplicacao: Application) : AndroidViewModel(aplicacao) {
         maquina.aplicar(comando)?.let { _mensagens.tryEmit(it.mensagem) }
     }
 
+    /** Mostra um aviso curto na tela principal (ex.: permissão negada). */
+    fun avisar(texto: String) {
+        _mensagens.tryEmit(texto)
+    }
+
     fun encerrarWebcam() {
         WebcamService.parar(getApplication())
     }

@@ -671,6 +671,47 @@
             android:layout_marginTop="@dimen/espaco_16"
             android:layout_marginBottom="@dimen/espaco_16" />
 
+        <!-- Microfone (áudio enviado ao PC pela porta 5546) -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textAppearance="@style/TextAppearance.CelCamPro.Secao"
+                android:text="@string/secao_microfone" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/switchMicrofone"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/altura_alvo_toque"
+                android:text="@string/microfone_enviar" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/switchMicrofoneMudo"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/altura_alvo_toque"
+                android:text="@string/microfone_mudo"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/textoMicrofoneDica"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/espaco_4"
+                android:textAppearance="@style/TextAppearance.CelCamPro.MetricaSecundaria"
+                android:text="@string/microfone_dica" />
+        </LinearLayout>
+
+        <View
+            style="@style/Widget.CelCamPro.Divisor"
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/borda_fina"
+            android:layout_marginTop="@dimen/espaco_16"
+            android:layout_marginBottom="@dimen/espaco_16" />
+
         <!-- Atualizações -->
         <LinearLayout
             android:layout_width="match_parent"
