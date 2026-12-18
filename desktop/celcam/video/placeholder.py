@@ -11,6 +11,8 @@ import numpy as np
 
 TITULO = "CelCam Pro"
 SUBTITULO = "Sem sinal - aguardando celular"
+TITULO_PAUSA = "CAMERA PAUSADA"  # fonte 5x7 sem acentos: "Câmera pausada" vira "CAMERA PAUSADA"
+SUBTITULO_PAUSA = "VOLTO JA"  # "Volto já" sem acento pela mesma razão
 
 # Glifos 5x7 (linhas de cima para baixo; '#' = pixel aceso).
 _GLIFOS: dict[str, tuple[str, ...]] = {
@@ -22,6 +24,7 @@ _GLIFOS: dict[str, tuple[str, ...]] = {
     "E": ("#####", "#    ", "#    ", "#### ", "#    ", "#    ", "#####"),
     "G": (" ####", "#    ", "#    ", "# ###", "#   #", "#   #", " ####"),
     "I": ("#####", "  #  ", "  #  ", "  #  ", "  #  ", "  #  ", "#####"),
+    "J": ("    #", "    #", "    #", "    #", "#   #", "#   #", " ### "),
     "L": ("#    ", "#    ", "#    ", "#    ", "#    ", "#    ", "#####"),
     "M": ("#   #", "## ##", "# # #", "# # #", "#   #", "#   #", "#   #"),
     "N": ("#   #", "##  #", "# # #", "#  ##", "#   #", "#   #", "#   #"),
@@ -29,7 +32,9 @@ _GLIFOS: dict[str, tuple[str, ...]] = {
     "P": ("#### ", "#   #", "#   #", "#### ", "#    ", "#    ", "#    "),
     "R": ("#### ", "#   #", "#   #", "#### ", "# #  ", "#  # ", "#   #"),
     "S": (" ####", "#    ", "#    ", " ### ", "    #", "    #", "#### "),
+    "T": ("#####", "  #  ", "  #  ", "  #  ", "  #  ", "  #  ", "  #  "),
     "U": ("#   #", "#   #", "#   #", "#   #", "#   #", "#   #", " ### "),
+    "V": ("#   #", "#   #", "#   #", "#   #", "#   #", " # # ", "  #  "),
 }
 
 
@@ -51,15 +56,15 @@ def _escala_para(texto: str, largura: int, fracao_largura: float, max_altura: in
     return max(1, min(escala, max_altura // 7))
 
 
-def gerar_frame_sem_sinal(largura: int, altura: int) -> np.ndarray:
+def _gerar_frame_texto(largura: int, altura: int, titulo: str, subtitulo: str) -> np.ndarray:
     """RGB uint8 (altura x largura x 3): fundo preto, título e subtítulo centralizados."""
     largura, altura = max(1, int(largura)), max(1, int(altura))
     img = np.zeros((altura, largura, 3), dtype=np.uint8)
 
-    esc_t = _escala_para(TITULO, largura, 0.5, altura // 5)
-    esc_s = _escala_para(SUBTITULO, largura, 0.7, altura // 10)
-    m_t = _mascara_texto(TITULO, esc_t)
-    m_s = _mascara_texto(SUBTITULO, esc_s)
+    esc_t = _escala_para(titulo, largura, 0.5, altura // 5)
+    esc_s = _escala_para(subtitulo, largura, 0.7, altura // 10)
+    m_t = _mascara_texto(titulo, esc_t)
+    m_s = _mascara_texto(subtitulo, esc_s)
 
     espaco = 4 * esc_s
     total = m_t.shape[0] + espaco + m_s.shape[0]
@@ -73,3 +78,13 @@ def gerar_frame_sem_sinal(largura: int, altura: int) -> np.ndarray:
             img[y : y + rh, x : x + rw][recorte] = cor
         y += h + espaco
     return img
+
+
+def gerar_frame_sem_sinal(largura: int, altura: int) -> np.ndarray:
+    """RGB uint8 (altura x largura x 3): "sem sinal" enquanto o celular não envia vídeo."""
+    return _gerar_frame_texto(largura, altura, TITULO, SUBTITULO)
+
+
+def gerar_frame_pausa(largura: int, altura: int) -> np.ndarray:
+    """RGB uint8 (altura x largura x 3): "Câmera pausada / Volto já" (modo privacidade)."""
+    return _gerar_frame_texto(largura, altura, TITULO_PAUSA, SUBTITULO_PAUSA)

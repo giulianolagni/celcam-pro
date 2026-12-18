@@ -72,6 +72,18 @@ def test_comando_inclui_minimizado_e_modo_congelado():
     assert inicializacao.comando_inicializacao("C:/CelCam.exe", frozen=True) == '"C:/CelCam.exe" --minimizado'
 
 
+def test_congelado_usa_executavel_entre_aspas_com_espacos(monkeypatch):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", r"C:\Program Files\CelCam Pro\CelCam Pro.exe")
+    assert inicializacao.comando_inicializacao() == r'"C:\Program Files\CelCam Pro\CelCam Pro.exe" --minimizado'
+
+
+def test_fonte_nao_congelada_usa_modulo_celcam(monkeypatch):
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setattr(sys, "executable", r"C:\Python311\python.exe")
+    assert inicializacao.comando_inicializacao() == r'"C:\Python311\python.exe" -m celcam --minimizado'
+
+
 def test_fora_do_windows_e_no_op_seguro(monkeypatch):
     monkeypatch.setattr(inicializacao, "_winreg", lambda: None)
     assert inicializacao.iniciar_com_windows_ativo() is False

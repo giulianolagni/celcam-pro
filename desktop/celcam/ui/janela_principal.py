@@ -150,6 +150,8 @@ class JanelaPrincipal(QMainWindow):
         self._abr_ativo = False
         self._porta_audio = proto.PORTA_AUDIO
         self._perfil_reaplicado = False  # só captura/salva depois de reaplicar o perfil da sessão
+        self._pausado = False  # modo privacidade "Volto já" (vale para todas as conexões)
+        self._acao_pausar: QAction | None = None  # criada na bandeja, se ela existir
 
         self.processador = ProcessadorFrame(largura_saida, altura_saida)
         self.webcam: WebcamVirtual | None = WebcamVirtual() if usar_webcam else None
@@ -223,6 +225,11 @@ class JanelaPrincipal(QMainWindow):
         lay_termico.addWidget(self.lbl_banner_termico, 1)
         self.banner_termico.hide()
         esquerda.addWidget(self.banner_termico)
+        self.btn_pausar = QPushButton("Pausar vídeo")
+        self.btn_pausar.setCheckable(True)
+        self.btn_pausar.setToolTip("Modo privacidade: mostra \"Câmera pausada\" na webcam virtual e no preview.")
+        self.btn_pausar.toggled.connect(self.definir_pausado)
+        esquerda.addWidget(self.btn_pausar, 0, Qt.AlignmentFlag.AlignLeft)
         self.preview = PreviewWidget()
         esquerda.addWidget(self.preview, 1)
         raiz.addLayout(esquerda, 1)
@@ -340,9 +347,13 @@ class JanelaPrincipal(QMainWindow):
         menu = QMenu(self)
         self._acao_abrir = QAction("Abrir CelCam Pro", menu)
         self._acao_abrir.triggered.connect(self.restaurar_da_bandeja)
+        self._acao_pausar = QAction("Pausar vídeo", menu, checkable=True)
+        self._acao_pausar.setChecked(self._pausado)
+        self._acao_pausar.toggled.connect(self.definir_pausado)
         self._acao_sair = QAction("Sair", menu)
         self._acao_sair.triggered.connect(self.sair)
         menu.addAction(self._acao_abrir)
+        menu.addAction(self._acao_pausar)
         menu.addSeparator()
         menu.addAction(self._acao_sair)
         bandeja.setContextMenu(menu)
@@ -354,6 +365,17 @@ class JanelaPrincipal(QMainWindow):
     def _ao_bandeja_ativada(self, motivo: QSystemTrayIcon.ActivationReason) -> None:
         if motivo in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
             self.restaurar_da_bandeja()
+
+    def definir_pausado(self, ativo: bool) -> None:
+        """Modo privacidade: botão do preview e ação da bandeja sempre refletem o mesmo estado."""
+        self._pausado = ativo
+        for controle in (self.btn_pausar, self._acao_pausar):
+            if controle is not None and controle.isChecked() != ativo:
+                controle.blockSignals(True)
+                controle.setChecked(ativo)
+                controle.blockSignals(False)
+        if self._adaptador is not None:
+            self._adaptador.pipeline.definir_pausado(ativo)
 
     def restaurar_da_bandeja(self) -> None:
         self.showNormal()
@@ -412,7 +434,10 @@ class JanelaPrincipal(QMainWindow):
     ) -> None:
         self._encerrar_adaptador()
         cliente = ClienteCelCam(host, porta_controle, porta_video, pin=pin or self.perfis.pin_host(host))
-        pipeline = PipelineVideo(self.processador, self.webcam)
+        pipeline = PipelineVideo(
+            self.processador, self.webcam, largura_saida=self.largura_saida, altura_saida=self.altura_saida
+        )
+        pipeline.definir_pausado(self._pausado)  # a pausa persiste entre conexões
         adaptador = AdaptadorCliente(cliente, pipeline, self)
         adaptador.conexao.connect(self._ao_conexao)
         adaptador.estado_sync.connect(self._ao_estado_sync)
