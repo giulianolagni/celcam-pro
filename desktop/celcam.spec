@@ -15,14 +15,15 @@ from PyInstaller.utils.hooks import collect_all, collect_dynamic_libs
 
 datas, binaries, hiddenimports = [], [], []
 
-# av (PyAV) traz as DLLs do FFmpeg; pyvirtualcam, zeroconf e numpy têm extensões nativas.
-for pacote in ("av", "pyvirtualcam", "zeroconf", "numpy"):
+# av (PyAV) traz as DLLs do FFmpeg; pyvirtualcam, zeroconf, numpy e sounddevice (PortAudio) têm extensões nativas.
+for pacote in ("av", "pyvirtualcam", "zeroconf", "numpy", "sounddevice", "_sounddevice_data"):
     d, b, h = collect_all(pacote)
     datas += d
     binaries += b
     hiddenimports += h
 
 binaries += collect_dynamic_libs("av")
+binaries += collect_dynamic_libs("sounddevice")  # PortAudio (ignorado se ausente no sistema)
 
 if LINUX:
     # Linux: instalador da webcam virtual (v4l2loopback) vai junto no pacote.

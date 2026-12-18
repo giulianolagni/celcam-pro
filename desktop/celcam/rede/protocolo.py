@@ -17,6 +17,7 @@ from typing import Any
 
 PORTA_VIDEO = 5544
 PORTA_CONTROLE = 5545
+PORTA_AUDIO = 5546
 SERVICO_MDNS = "_celcam._tcp.local."
 VERSAO_PROTOCOLO = 1
 
@@ -486,3 +487,90 @@ def formatar_kelvin(kelvin: int) -> str:
 
 def cmd_ping(t: int | None = None) -> dict[str, Any]:
     return _sem_nulos("ping", t=t)
+
+
+# -------------------------------------------------------------------- áudio
+# Porta 5546: ``[4B "CCAU"][8B timestamp_us int64][4B tamanho uint32]`` + PCM s16le 48 kHz mono.
+MAGIC_AUDIO = b"CCAU"
+TAMANHO_CABECALHO_AUDIO = 16
+TAMANHO_MAXIMO_PAYLOAD_AUDIO = 65_536
+TAXA_AUDIO_HZ = 48_000
+CANAIS_AUDIO = 1
+
+_FORMATO_CABECALHO_AUDIO = struct.Struct(">4sqI")
+assert _FORMATO_CABECALHO_AUDIO.size == TAMANHO_CABECALHO_AUDIO
+
+
+@dataclass(frozen=True)
+class PacoteAudio:
+    timestamp_us: int
+    pcm: bytes  # s16le, 48 kHz, mono
+
+
+def codificar_pacote_audio(pacote: PacoteAudio) -> bytes:
+    n = len(pacote.pcm)
+    if not 0 < n <= TAMANHO_MAXIMO_PAYLOAD_AUDIO or n % 2:
+        raise ErroProtocolo(f"tamanho de payload de áudio inválido: {n}")
+    return _FORMATO_CABECALHO_AUDIO.pack(MAGIC_AUDIO, pacote.timestamp_us, n) + pacote.pcm
+
+
+class DecodificadorAudio:
+    """Acumula bytes do socket de áudio e extrai pacotes completos (tolera fragmentação TCP).
+
+    Magic errado ou tamanho inválido (zero, ímpar, > 64 KiB) levantam ``ErroProtocolo``:
+    o receptor deve fechar a conexão e reconectar.
+    """
+
+    def __init__(self) -> None:
+        self._buffer = bytearray()
+
+    @property
+    def bytes_pendentes(self) -> int:
+        return len(self._buffer)
+
+    def alimentar(self, dados: bytes) -> list[PacoteAudio]:
+        self._buffer.extend(dados)
+        pacotes: list[PacoteAudio] = []
+        while len(self._buffer) >= TAMANHO_CABECALHO_AUDIO:
+            magic, ts, n = _FORMATO_CABECALHO_AUDIO.unpack_from(self._buffer, 0)
+            if magic != MAGIC_AUDIO:
+                raise ErroProtocolo("magic de áudio inválido")
+            if not 0 < n <= TAMANHO_MAXIMO_PAYLOAD_AUDIO or n % 2:
+                raise ErroProtocolo(f"tamanho_payload de áudio inválido: {n}")
+            total = TAMANHO_CABECALHO_AUDIO + n
+            if len(self._buffer) < total:
+                break
+            pacotes.append(PacoteAudio(ts, bytes(self._buffer[TAMANHO_CABECALHO_AUDIO:total])))
+            del self._buffer[:total]
+        return pacotes
+
+    def reiniciar(self) -> None:
+        self._buffer.clear()
+
+
+def cmd_config_audio(ativo: bool | None = None, mudo: bool | None = None) -> dict[str, Any]:
+    """Comando parcial: só os campos informados são enviados."""
+    return _sem_nulos("config_audio", ativo=ativo, mudo=mudo)
+
+
+@dataclass(frozen=True)
+class AudioEstado:
+    suportado: bool = False
+    ativo: bool = False
+    mudo: bool = False
+    taxa_hz: int = TAXA_AUDIO_HZ
+    canais: int = CANAIS_AUDIO
+
+
+def ler_audio(estado: dict[str, Any] | None) -> AudioEstado:
+    """Bloco ``audio`` do ``estado_sync``; ausente/inválido (servidor antigo) vira ``suportado=False``."""
+    bloco = (estado or {}).get("audio")
+    if not isinstance(bloco, dict):
+        return AudioEstado()
+    return AudioEstado(
+        suportado=True,
+        ativo=bloco.get("ativo") is True,
+        mudo=bloco.get("mudo") is True,
+        taxa_hz=_inteiro(bloco.get("taxa_hz"), TAXA_AUDIO_HZ) or TAXA_AUDIO_HZ,
+        canais=_inteiro(bloco.get("canais"), CANAIS_AUDIO) or CANAIS_AUDIO,
+    )

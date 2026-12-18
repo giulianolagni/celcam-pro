@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..atualizacao import atualizador as upd
+from ..audio.controlador import ControladorAudio
 from ..perfil import RepositorioPerfis
 from ..rede import protocolo as proto
 from ..rede.abr import ControladorABR, alvo_de_estado
@@ -142,7 +143,9 @@ class JanelaPrincipal(QMainWindow):
         self._fps_webcam = _FPS_WEBCAM_PADRAO
         self.perfis = perfis or RepositorioPerfis()
         self.abr = ControladorABR()
+        self.audio = ControladorAudio()
         self._abr_ativo = False
+        self._porta_audio = proto.PORTA_AUDIO
         self._perfil_reaplicado = False  # só captura/salva depois de reaplicar o perfil da sessão
 
         self.processador = ProcessadorFrame(largura_saida, altura_saida)
@@ -179,6 +182,10 @@ class JanelaPrincipal(QMainWindow):
         self._timer_telemetria.setInterval(1000)
         self._timer_telemetria.timeout.connect(self._atualizar_telemetria)
         self._timer_telemetria.start()
+        self._timer_audio = QTimer(self)
+        self._timer_audio.setInterval(150)
+        self._timer_audio.timeout.connect(self._atualizar_nivel_audio)
+        self._timer_audio.start()
         self._atualizar_telemetria()
 
     # ------------------------------------------------------------ construção
@@ -256,6 +263,8 @@ class JanelaPrincipal(QMainWindow):
         self.painel_conexao.desconectar.connect(self.desconectar)
         self.painel_controles.comando.connect(self._ao_comando_usuario)
         self.painel_controles.abr_alterado.connect(self._ao_abr_alterado)
+        self.painel_controles.audio_dispositivo_alterado.connect(self._ao_audio_dispositivo)
+        self._atualizar_saidas_audio()
         self.painel_controles.restaurar_padrao.connect(self.restaurar_padrao)
         self.preview.foco_solicitado.connect(lambda x, y: self.enviar_comando(proto.cmd_foco_ponto(x, y)))
         self.preview.foco_auto_solicitado.connect(self.painel_controles.voltar_af_continuo)
@@ -349,7 +358,7 @@ class JanelaPrincipal(QMainWindow):
         self._usb_pendente = False
         self._conectar(dispositivo.host, dispositivo.porta_controle, dispositivo.porta_video)
 
-    def _conectar(self, host: str, porta_controle: int, porta_video: int) -> None:
+    def _conectar(self, host: str, porta_controle: int, porta_video: int, porta_audio: int = proto.PORTA_AUDIO) -> None:
         self._encerrar_adaptador()
         cliente = ClienteCelCam(host, porta_controle, porta_video)
         pipeline = PipelineVideo(self.processador, self.webcam)
@@ -361,6 +370,7 @@ class JanelaPrincipal(QMainWindow):
         adaptador.video.connect(self._ao_video)
         adaptador.frame_disponivel.connect(self._mostrar_frame)
         self._adaptador = adaptador
+        self._porta_audio = porta_audio
         self._perfil_reaplicado = False
         self.abr.reiniciar()
         self.preview.limpar_imagem("Conectando…", f"{host}:{porta_controle}")
@@ -381,6 +391,7 @@ class JanelaPrincipal(QMainWindow):
         self._atualizar_telemetria()
 
     def _encerrar_adaptador(self) -> None:
+        self.audio.parar()
         if self._adaptador is not None:
             self._adaptador.blockSignals(True)  # eventos tardios do cliente antigo são ignorados
             self._adaptador.encerrar()
@@ -402,6 +413,7 @@ class JanelaPrincipal(QMainWindow):
         self._tratar_perfil(estado)
         self._definir_banner_termico(estado)
         self.painel_controles.aplicar_estado(estado)
+        self._tratar_audio(estado)
         self.abr.definir_alvo(alvo_de_estado(estado))  # ignorado enquanto degradado
         self.preview.definir_grid(estado.get("grid", "desligado"))
         self.preview.definir_enquadramento((estado.get("orientacao") or {}).get("enquadramento", "fit"))
@@ -420,10 +432,47 @@ class JanelaPrincipal(QMainWindow):
                     self.enviar_comando(cmd)
                 self._abr_ativo = self.perfis.abr_ativo(estado)
                 self.painel_controles.definir_abr(self._abr_ativo)
+                self.audio.selecionar(self.perfis.dispositivo_audio(estado))
+                self._atualizar_saidas_audio()
             elif not (self._abr_ativo and self.abr.degradado):  # não grava a qualidade degradada pelo ABR
                 self.perfis.salvar_estado(estado)
         except Exception:  # noqa: BLE001 - perfil nunca derruba a UI
             log.exception("Falha ao tratar o perfil salvo")
+
+    # ------------------------------------------------------------------ áudio
+    def _atualizar_saidas_audio(self) -> None:
+        try:
+            saidas = self.audio.atualizar_saidas()
+            selecionada = self.audio.preferido or self.perfis.dispositivo_audio(self._estado)
+            self.painel_controles.definir_saidas_audio([(d.nome, d.virtual) for d in saidas], selecionada, self.audio.dica)
+        except Exception:  # noqa: BLE001 - áudio nunca derruba a UI
+            log.exception("Falha ao listar saídas de áudio")
+
+    def _ao_audio_dispositivo(self, nome: str) -> None:
+        self.audio.selecionar(nome or None)
+        self.perfis.definir_dispositivo_audio(self._estado, nome or None)
+
+    def _tratar_audio(self, estado: dict) -> None:
+        """Liga/desliga o receptor de áudio (porta 5546) conforme ``audio.ativo`` do ``estado_sync``."""
+        try:
+            audio = proto.ler_audio(estado)
+            if audio.suportado and audio.ativo:
+                if not self.audio.ativo and self._adaptador is not None:
+                    self.audio.iniciar(self._adaptador.cliente.host, self._porta_audio)
+            else:
+                self.audio.parar()
+                self.painel_controles.definir_nivel_audio(0.0, "Desligado" if audio.suportado else self._texto_sem_audio())
+        except Exception:  # noqa: BLE001
+            log.exception("Falha ao tratar o áudio")
+
+    @staticmethod
+    def _texto_sem_audio() -> str:
+        return "Este celular não tem canal de áudio (atualize o app)."
+
+    def _atualizar_nivel_audio(self) -> None:
+        if self.audio.ativo and proto.ler_audio(self._estado).suportado:
+            nivel = 0.0 if proto.ler_audio(self._estado).mudo else self.audio.nivel
+            self.painel_controles.definir_nivel_audio(nivel, self.audio.status)
 
     def _ao_comando_usuario(self, comando: dict) -> None:
         """Comando vindo dos controles: ajuste manual de vídeo vira o novo alvo do ABR."""
@@ -609,6 +658,7 @@ class JanelaPrincipal(QMainWindow):
         if not self._encerrando:
             self._encerrando = True
             self._timer_telemetria.stop()
+            self._timer_audio.stop()
             self._encerrar_adaptador()
             if self._servicos is not None:
                 self._servicos.parar()

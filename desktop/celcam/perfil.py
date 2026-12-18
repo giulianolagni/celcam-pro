@@ -84,6 +84,10 @@ def extrair_preferencias(estado: dict) -> dict[str, Any]:
     enq = (estado.get("orientacao") or {}).get("enquadramento")
     if enq:
         p["enquadramento"] = enq
+    audio = proto.ler_audio(estado)
+    if audio.suportado:  # servidor sem canal de áudio: nada a salvar
+        p["audio_ativo"] = audio.ativo
+        p["audio_mudo"] = audio.mudo
     return p
 
 
@@ -176,11 +180,20 @@ def _comandos(alvo: dict[str, Any], estado: dict) -> list[dict[str, Any]]:
         cmds.append(proto.cmd_alternar_grid(modo=alvo["grid"]))
     if difere("enquadramento") and alvo["enquadramento"] in ("fit", "fill"):
         cmds.append(proto.cmd_config_orientacao(enquadramento=alvo["enquadramento"]))
+    if "audio_ativo" in atual:
+        ativo = alvo["audio_ativo"] if isinstance(alvo.get("audio_ativo"), bool) else None
+        mudo = alvo["audio_mudo"] if isinstance(alvo.get("audio_mudo"), bool) else None
+        if ativo == atual["audio_ativo"]:
+            ativo = None
+        if mudo == atual["audio_mudo"]:
+            mudo = None
+        if ativo is not None or mudo is not None:
+            cmds.append(proto.cmd_config_audio(ativo=ativo, mudo=mudo))
     return cmds
 
 
 # Preferências do PC que não existem no estado_sync (preservadas por salvar_estado).
-CHAVES_LOCAIS = ("abr_ativo",)
+CHAVES_LOCAIS = ("abr_ativo", "audio_dispositivo")
 
 PREFERENCIAS_PADRAO: dict[str, Any] = {
     "ev": 0,
@@ -194,6 +207,8 @@ PREFERENCIAS_PADRAO: dict[str, Any] = {
     "espelho_v": False,
     "grid": "desligado",
     "enquadramento": "fit",
+    "audio_ativo": False,
+    "audio_mudo": False,
 }
 
 
@@ -259,6 +274,20 @@ class RepositorioPerfis:
         chave = chave_dispositivo(estado)
         prefs = self.carregar(chave)
         prefs["abr_ativo"] = bool(ativo)
+        return self.salvar(chave, prefs)
+
+    def dispositivo_audio(self, estado: dict | None) -> str | None:
+        """Nome da saída de áudio escolhida no PC para este aparelho (``None`` = automático)."""
+        valor = self.carregar(chave_dispositivo(estado)).get("audio_dispositivo")
+        return valor if isinstance(valor, str) and valor else None
+
+    def definir_dispositivo_audio(self, estado: dict | None, nome: str | None) -> bool:
+        chave = chave_dispositivo(estado)
+        prefs = self.carregar(chave)
+        if nome:
+            prefs["audio_dispositivo"] = nome
+        else:
+            prefs.pop("audio_dispositivo", None)
         return self.salvar(chave, prefs)
 
     def comandos_reaplicacao(self, estado: dict) -> list[dict[str, Any]]:
