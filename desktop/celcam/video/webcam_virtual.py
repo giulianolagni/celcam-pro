@@ -108,6 +108,7 @@ class WebcamVirtual:
         self._relogio = relogio
         self._ultimo_real: float | None = None
         self._placeholder: np.ndarray | None = None
+        self._quadro_ocioso: np.ndarray | None = None
         self._trava_envio = threading.Lock()
         self._evento_placeholder: threading.Event | None = None
         self._thread_placeholder: threading.Thread | None = None
@@ -181,6 +182,10 @@ class WebcamVirtual:
         self._ultimo_real = self._relogio()
         return self._enviar_bruto(imagem)
 
+    def definir_quadro_ocioso(self, imagem: np.ndarray | None) -> None:
+        """Substitui o "sem sinal" enquanto ocioso (ex.: frame de pausa). ``None`` restaura."""
+        self._quadro_ocioso = imagem
+
     def enviar_placeholder_se_ocioso(self) -> bool:
         """Envia o frame "sem sinal" se não há frame real há ``timeout_sem_sinal_s``.
 
@@ -193,6 +198,9 @@ class WebcamVirtual:
         if ultimo is not None and self._relogio() - ultimo < self._timeout_sem_sinal_s:
             return False
         largura, altura, _ = self._dims
+        ocioso = self._quadro_ocioso
+        if ocioso is not None and ocioso.shape[:2] == (altura, largura):
+            return self._enviar_bruto(ocioso)
         if self._placeholder is None or self._placeholder.shape[:2] != (altura, largura):
             self._placeholder = gerar_frame_sem_sinal(largura, altura)
         return self._enviar_bruto(self._placeholder)
