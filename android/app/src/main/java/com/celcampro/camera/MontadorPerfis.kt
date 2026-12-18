@@ -44,6 +44,14 @@ data class DadosLente(
     val minEv: Int = 0,
     val maxEv: Int = 0,
     val passoEv: Double = 0.0,
+    /** `MANUAL_POST_PROCESSING` + `CONTROL_AWB_AVAILABLE_MODES` com OFF: Kelvin manual. */
+    val suportaBalancoManual: Boolean = false,
+    /** `MANUAL_SENSOR`: `SENSOR_INFO_SENSITIVITY_RANGE` (ISO) e `SENSOR_INFO_EXPOSURE_TIME_RANGE` (ns); 0 = ausente. */
+    val minIso: Int = 0,
+    val maxIso: Int = 0,
+    val minObturadorNs: Long = 0,
+    val maxObturadorNs: Long = 0,
+    val suportaExposicaoManual: Boolean = false,
 ) {
     val temFaixaZoom: Boolean get() = zoomMinimo != null && zoomMaximo != null
 
@@ -314,6 +322,13 @@ object MontadorPerfis {
             minEv = camera.minEv,
             maxEv = camera.maxEv,
             passoEv = camera.passoEv,
+            // Balanço de branco e exposição manual também valem para a câmera aberta (lógica).
+            suportaBalancoManual = camera.suportaBalancoManual,
+            suportaExposicaoManual = camera.suportaExposicaoManual,
+            minIso = camera.minIso,
+            maxIso = camera.maxIso,
+            minObturadorNs = camera.minObturadorNs,
+            maxObturadorNs = camera.maxObturadorNs,
             zoomMaximoUsuario = ZoomCamera.maximoUsuario(
                 camera.zoomMaximoAlcancavel,
                 if (camera.temFaixaZoom) zoom else zoom.coerceAtLeast(1f),
@@ -347,6 +362,24 @@ object MontadorPerfis {
         faixas.firstOrNull { it.minimo == fps && it.maximo == fps }
             ?: faixas.filter { it.maximo == fps }.maxByOrNull { it.minimo }
             ?: faixas.filter { fps in it }.minByOrNull { it.maximo - it.minimo }
+
+    /** Balanço de branco manual: precisa de `MANUAL_POST_PROCESSING` e de `CONTROL_AWB_MODE_OFF` disponível. */
+    fun balancoManualSuportado(manualPosProcessamento: Boolean, awbOffDisponivel: Boolean): Boolean =
+        manualPosProcessamento && awbOffDisponivel
+
+    /**
+     * ISO/obturador manuais: precisam de `MANUAL_SENSOR` e de faixas de ISO e de exposição válidas
+     * (positivas e com máximo > mínimo); faixa ausente ou degenerada = sem suporte.
+     */
+    fun exposicaoManualSuportada(
+        manualSensor: Boolean,
+        isoMin: Int?,
+        isoMax: Int?,
+        obturadorMinNs: Long?,
+        obturadorMaxNs: Long?,
+    ): Boolean = manualSensor &&
+        isoMin != null && isoMax != null && isoMin > 0 && isoMax > isoMin &&
+        obturadorMinNs != null && obturadorMaxNs != null && obturadorMinNs > 0 && obturadorMaxNs > obturadorMinNs
 
     /**
      * Nível máximo de força do flash (torch) controlável durante a sessão.

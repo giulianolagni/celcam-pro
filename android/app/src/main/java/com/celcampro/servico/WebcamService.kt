@@ -299,6 +299,8 @@ class WebcamService : Service() {
         motor.configurarFlash(estado.flash.ligado, estado.flash.nivel)
         motor.configurarExposicao(estado.exposicao.ev)
         motor.configurarZoom(estado.zoom.atual.toFloat())
+        motor.configurarBalancoBranco(estado.balancoBranco)
+        motor.configurarExposicaoManual(estado.exposicaoManual)
     }
 
     private fun novoCodificador() = CodificadorVideo(
@@ -343,6 +345,8 @@ class WebcamService : Service() {
         if (trocouCamera || n.flash != a.flash) motor.configurarFlash(n.flash.ligado, n.flash.nivel)
         if (trocouCamera || n.exposicao.ev != a.exposicao.ev) motor.configurarExposicao(n.exposicao.ev)
         if (trocouCamera || n.zoom.atual != a.zoom.atual) motor.configurarZoom(n.zoom.atual.toFloat())
+        if (trocouCamera || n.balancoBranco != a.balancoBranco) motor.configurarBalancoBranco(n.balancoBranco)
+        if (trocouCamera || n.exposicaoManual != a.exposicaoManual) motor.configurarExposicaoManual(n.exposicaoManual)
         if (n.foco != a.foco) aplicarFoco(motor, a, n)
     }
 

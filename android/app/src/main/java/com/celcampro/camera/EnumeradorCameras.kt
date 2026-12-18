@@ -2,6 +2,7 @@ package com.celcampro.camera
 
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.media.MediaCodec
 import android.os.Build
 import android.util.Log
@@ -56,6 +57,21 @@ class EnumeradorCameras(private val gerenciador: CameraManager) {
         val passoEv = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toDouble() ?: 0.0
         // Sem faixa ou sem passo válido: compensação indisponível (min == max == 0).
         val evValido = faixaEv != null && faixaEv.upper > faixaEv.lower && passoEv > 0.0
+        val capacidades = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.toList().orEmpty()
+        val faixaIso = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+        val faixaObturador = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+        val balancoManual = MontadorPerfis.balancoManualSuportado(
+            manualPosProcessamento = CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING in capacidades,
+            awbOffDisponivel = c.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)
+                ?.contains(CaptureRequest.CONTROL_AWB_MODE_OFF) == true,
+        )
+        val exposicaoManual = MontadorPerfis.exposicaoManualSuportada(
+            manualSensor = CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in capacidades,
+            isoMin = faixaIso?.lower,
+            isoMax = faixaIso?.upper,
+            obturadorMinNs = faixaObturador?.lower,
+            obturadorMaxNs = faixaObturador?.upper,
+        )
 
         return DadosLente(
             id = id,
@@ -88,6 +104,12 @@ class EnumeradorCameras(private val gerenciador: CameraManager) {
             minEv = if (evValido) faixaEv.lower else 0,
             maxEv = if (evValido) faixaEv.upper else 0,
             passoEv = if (evValido) passoEv else 0.0,
+            suportaBalancoManual = balancoManual,
+            suportaExposicaoManual = exposicaoManual,
+            minIso = if (exposicaoManual) faixaIso!!.lower else 0,
+            maxIso = if (exposicaoManual) faixaIso!!.upper else 0,
+            minObturadorNs = if (exposicaoManual) faixaObturador!!.lower else 0L,
+            maxObturadorNs = if (exposicaoManual) faixaObturador!!.upper else 0L,
         )
     }
 

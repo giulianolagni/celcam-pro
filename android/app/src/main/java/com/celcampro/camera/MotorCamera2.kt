@@ -11,8 +11,10 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.ColorSpaceTransform
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.camera2.params.SessionConfiguration
 import android.os.Build
 import android.os.Handler
@@ -20,8 +22,14 @@ import android.os.HandlerThread
 import android.util.Log
 import android.util.Range
 import android.view.Surface
+import com.celcampro.dominio.ConversorKelvin
+import com.celcampro.dominio.EstadoBalancoBranco
 import com.celcampro.dominio.EstadoEspelho
+import com.celcampro.dominio.EstadoExposicaoManual
+import com.celcampro.dominio.ExposicaoManualCamera
 import com.celcampro.dominio.FaixaFps
+import com.celcampro.dominio.ModoBalancoBranco
+import com.celcampro.dominio.ModoExposicaoManual
 import com.celcampro.dominio.PerfilCamera
 import com.celcampro.dominio.Resolucao
 import com.celcampro.dominio.ResultadoFoco
@@ -98,6 +106,15 @@ class MotorCamera2(contexto: Context) {
     private var regiao: MeteringRectangle? = null
     private var aeTravado = false
 
+    // Controles Pro: AWB lock/Kelvin e AE lock/ISO/obturador (o lock do AE do usuário vive em
+    // `exposicaoManual.aeTravado`, separado de `aeTravado` do foco, que o toque na tela reinicia).
+    private var balanco = EstadoBalancoBranco()
+    private var exposicaoManual = EstadoExposicaoManual()
+
+    /** Última matriz de cor (CCM) que o AWB automático usou; reaproveitada no balanço manual. */
+    @Volatile
+    private var ultimaTransformacaoCor: ColorSpaceTransform? = null
+
     // Acompanhamento do resultado do AF por ponto.
     @Volatile
     private var aguardandoFoco = false
@@ -126,6 +143,10 @@ class MotorCamera2(contexto: Context) {
         // A máquina de estado volta a compensação para 0 ao trocar de lente.
         ev = 0
         zoomUsuario = 1f
+        // Balanço de branco e exposição manual também voltam ao auto (a máquina de estado faz o mesmo).
+        balanco = EstadoBalancoBranco()
+        exposicaoManual = EstadoExposicaoManual()
+        ultimaTransformacaoCor = null
         if (sessaoAtual != null && novo.mesmaSessaoQue(atual)) {
             perfil = novo
             resetarFoco()
@@ -191,6 +212,28 @@ class MotorCamera2(contexto: Context) {
      */
     suspend fun configurarExposicao(novoEv: Int) = executar {
         ev = novoEv
+        atualizarRepeticao()
+    }
+
+    // ---------------------------------------------------------------- balanço de branco e exposição manual
+
+    /**
+     * Aplica o balanço de branco no `RepeatingRequest`: `CONTROL_AWB_LOCK` (travado) ou, no
+     * manual, `CONTROL_AWB_MODE_OFF` + `COLOR_CORRECTION_MODE_TRANSFORM_MATRIX` com os ganhos de
+     * [ConversorKelvin]. O manual só vale se o perfil o suporta (`MANUAL_POST_PROCESSING`).
+     */
+    suspend fun configurarBalancoBranco(novo: EstadoBalancoBranco) = executar {
+        balanco = novo
+        atualizarRepeticao()
+    }
+
+    /**
+     * Aplica o AE lock (`CONTROL_AE_LOCK`) ou, no manual, `CONTROL_AE_MODE_OFF` +
+     * `SENSOR_SENSITIVITY` + `SENSOR_EXPOSURE_TIME` (+ `SENSOR_FRAME_DURATION` para manter o FPS).
+     * O manual só vale se o perfil o suporta (`MANUAL_SENSOR`).
+     */
+    suspend fun configurarExposicaoManual(novo: EstadoExposicaoManual) = executar {
+        exposicaoManual = novo
         atualizarRepeticao()
     }
 
@@ -464,9 +507,41 @@ class MotorCamera2(contexto: Context) {
                 }
             }
         }
-        b.set(CaptureRequest.CONTROL_AE_LOCK, aeTravado)
+        aplicarControlesPro(b, c, p)
         if (gatilhoAf != null) b.set(CaptureRequest.CONTROL_AF_TRIGGER, gatilhoAf)
         return b.build()
+    }
+
+    /**
+     * AE lock (do foco travado ou do usuário), exposição manual e balanço de branco. No manual o AE
+     * fica em `OFF`: o FPS passa a depender de `SENSOR_FRAME_DURATION` (o `AE_TARGET_FPS_RANGE` é
+     * ignorado) e o obturador nunca excede a duração do quadro, para não derrubar o stream.
+     */
+    private fun aplicarControlesPro(b: CaptureRequest.Builder, c: CameraCharacteristics, p: PerfilCamera) {
+        val manual = exposicaoManual
+        if (manual.modo == ModoExposicaoManual.MANUAL && p.suportaExposicaoManual) {
+            val quadroNs = ExposicaoManualCamera.duracaoQuadroNs(fps)
+            val obturadorNs = manual.obturadorNs.coerceIn(p.minObturadorNs, maxOf(p.minObturadorNs, minOf(p.maxObturadorNs, quadroNs)))
+            b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, manual.iso.coerceIn(p.minIso, p.maxIso))
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, obturadorNs)
+            b.set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(quadroNs, obturadorNs))
+            b.set(CaptureRequest.CONTROL_AE_LOCK, false)
+        } else {
+            b.set(CaptureRequest.CONTROL_AE_LOCK, aeTravado || manual.aeTravado)
+        }
+
+        when (balanco.modo) {
+            ModoBalancoBranco.AUTO -> Unit
+            ModoBalancoBranco.TRAVADO -> b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+            ModoBalancoBranco.MANUAL -> if (p.suportaBalancoManual) {
+                val g = ConversorKelvin.paraGanhos(balanco.kelvin)
+                b.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
+                b.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
+                b.set(CaptureRequest.COLOR_CORRECTION_GAINS, RggbChannelVector(g.vermelho, g.verdePar, g.verdeImpar, g.azul))
+                b.set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, ultimaTransformacaoCor ?: TRANSFORMACAO_IDENTIDADE)
+            }
+        }
     }
 
     /** Região de corte efetiva (recorte central `array / razão do zoom`) no sistema do array ativo. */
@@ -507,6 +582,10 @@ class MotorCamera2(contexto: Context) {
 
     private val callbackCaptura = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            // Guarda a matriz de cor do AWB automático para o balanço manual reaproveitar.
+            if (request.get(CaptureRequest.CONTROL_AWB_MODE) != CaptureRequest.CONTROL_AWB_MODE_OFF) {
+                result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.let { ultimaTransformacaoCor = it }
+            }
             if (!aguardandoFoco) return
             quadrosAguardandoFoco++
             val resultado = when (result.get(CaptureResult.CONTROL_AF_STATE)) {
@@ -526,5 +605,10 @@ class MotorCamera2(contexto: Context) {
 
         /** ~3 s a 30 fps sem travar o AF = falhou. */
         const val LIMITE_QUADROS_FOCO = 90
+
+        /** Matriz de cor identidade (9 racionais num/den), usada até o AWB automático informar a sua. */
+        val TRANSFORMACAO_IDENTIDADE = ColorSpaceTransform(
+            intArrayOf(1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1),
+        )
     }
 }

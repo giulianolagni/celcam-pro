@@ -97,6 +97,17 @@
     <string name="zoom_titulo">Zoom</string>
     <string name="zoom_reset">1.0x</string>
     <string name="zoom_reset_descricao">Voltar o zoom para 1.0x</string>
+    <string name="balanco_titulo">Balanço de branco</string>
+    <string name="balanco_auto">Auto</string>
+    <string name="balanco_travar">Travar</string>
+    <string name="balanco_manual">Manual</string>
+    <string name="kelvin_valor">%1$d K</string>
+    <string name="exposicao_manual_titulo">Exposição manual</string>
+    <string name="exposicao_manual_auto">Auto</string>
+    <string name="exposicao_manual_travar_ae">Travar AE</string>
+    <string name="exposicao_manual_manual">Manual</string>
+    <string name="iso_titulo">ISO</string>
+    <string name="obturador_titulo">Obturador</string>
     <string name="dim_ligado">Dim Screen ligado</string>
     <string name="dim_timer">Escurecer sozinho após inatividade</string>
     <string name="dim_timer_desligado">Desligado</string>

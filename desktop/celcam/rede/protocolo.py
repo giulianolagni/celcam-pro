@@ -340,5 +340,149 @@ def formatar_zoom(zoom: float) -> str:
     return f"{zoom:.1f}x"
 
 
+# ----------------------------------------- balanço de branco e exposição manual
+
+MODOS_BALANCO_BRANCO = ("auto", "travado", "manual")
+MODOS_EXPOSICAO_MANUAL = ("auto", "manual")
+#: Obturadores "de fotografia" (ns), do mais rápido ao mais lento, oferecidos nos sliders.
+OBTURADORES_PADRAO_NS: tuple[int, ...] = tuple(1_000_000_000 // d for d in (
+    8000, 4000, 2000, 1000, 500, 250, 125, 100, 60, 50, 30, 25, 15, 10, 8, 4, 2, 1,
+))
+
+
+def cmd_config_balanco_branco(modo: str, kelvin: int | None = None) -> dict[str, Any]:
+    """Balanço de branco: ``modo`` ``auto``/``travado``/``manual``; ``kelvin`` (opcional) para o manual."""
+    if modo not in MODOS_BALANCO_BRANCO:
+        raise ValueError(f"modo de balanço de branco inválido: {modo}")
+    return _sem_nulos("config_balanco_branco", modo=modo, kelvin=None if kelvin is None else int(kelvin))
+
+
+def cmd_config_exposicao_manual(
+    ae_travado: bool | None = None,
+    modo: str | None = None,
+    iso: int | None = None,
+    obturador_ns: int | None = None,
+) -> dict[str, Any]:
+    """Exposição manual (comando parcial): AE lock, modo ``auto``/``manual``, ISO e obturador em ns."""
+    if modo is not None and modo not in MODOS_EXPOSICAO_MANUAL:
+        raise ValueError(f"modo de exposição manual inválido: {modo}")
+    return _sem_nulos(
+        "config_exposicao_manual",
+        ae_travado=None if ae_travado is None else bool(ae_travado),
+        modo=modo,
+        iso=None if iso is None else int(iso),
+        obturador_ns=None if obturador_ns is None else int(obturador_ns),
+    )
+
+
+@dataclass(frozen=True)
+class BalancoBranco:
+    modo: str = "auto"
+    kelvin: int = 0
+    min_kelvin: int = 0
+    max_kelvin: int = 0
+    suportado_manual: bool = False
+
+    @property
+    def manual_disponivel(self) -> bool:
+        return self.suportado_manual and self.max_kelvin > self.min_kelvin
+
+
+@dataclass(frozen=True)
+class ExposicaoManual:
+    ae_travado: bool = False
+    modo: str = "auto"
+    iso: int = 0
+    min_iso: int = 0
+    max_iso: int = 0
+    obturador_ns: int = 0
+    min_obturador_ns: int = 0
+    max_obturador_ns: int = 0
+    suportado_manual: bool = False
+
+    @property
+    def manual_disponivel(self) -> bool:
+        return (
+            self.suportado_manual
+            and self.max_iso > self.min_iso
+            and self.max_obturador_ns > self.min_obturador_ns
+        )
+
+
+def ler_balanco_branco(estado: dict[str, Any] | None) -> BalancoBranco:
+    """Extrai ``balanco_branco`` do ``estado_sync``; ausente/malformado vira ``auto`` sem suporte manual."""
+    bruto = (estado or {}).get("balanco_branco")
+    if not isinstance(bruto, dict):
+        return BalancoBranco()
+    modo = bruto.get("modo")
+    modo = modo if modo in MODOS_BALANCO_BRANCO else "auto"
+    minimo, maximo = _inteiro(bruto.get("min_kelvin")), _inteiro(bruto.get("max_kelvin"))
+    suportado = bruto.get("suportado_manual") is True and maximo > minimo > 0
+    if not suportado:
+        return BalancoBranco(modo="travado" if modo == "travado" else "auto")
+    kelvin = min(maximo, max(minimo, _inteiro(bruto.get("kelvin"), minimo)))
+    return BalancoBranco(modo=modo, kelvin=kelvin, min_kelvin=minimo, max_kelvin=maximo, suportado_manual=True)
+
+
+def ler_exposicao_manual(estado: dict[str, Any] | None) -> ExposicaoManual:
+    """Extrai ``exposicao_manual`` do ``estado_sync``; ausente/malformado vira ``auto`` sem suporte manual."""
+    bruto = (estado or {}).get("exposicao_manual")
+    if not isinstance(bruto, dict):
+        return ExposicaoManual()
+    travado = bruto.get("ae_travado") is True
+    modo = bruto.get("modo")
+    modo = modo if modo in MODOS_EXPOSICAO_MANUAL else "auto"
+    iso_min, iso_max = _inteiro(bruto.get("min_iso")), _inteiro(bruto.get("max_iso"))
+    obt_min, obt_max = _inteiro(bruto.get("min_obturador_ns")), _inteiro(bruto.get("max_obturador_ns"))
+    suportado = bruto.get("suportado_manual") is True and iso_max > iso_min > 0 and obt_max > obt_min > 0
+    if not suportado:
+        return ExposicaoManual(ae_travado=travado)
+    return ExposicaoManual(
+        ae_travado=travado,
+        modo=modo,
+        iso=min(iso_max, max(iso_min, _inteiro(bruto.get("iso"), iso_min))),
+        min_iso=iso_min,
+        max_iso=iso_max,
+        obturador_ns=min(obt_max, max(obt_min, _inteiro(bruto.get("obturador_ns"), obt_min))),
+        min_obturador_ns=obt_min,
+        max_obturador_ns=obt_max,
+        suportado_manual=True,
+    )
+
+
+def passos_obturador(minimo_ns: int, maximo_ns: int) -> list[int]:
+    """Obturadores padrão dentro de ``minimo_ns..maximo_ns`` (se nenhum couber, os próprios limites)."""
+    if maximo_ns <= 0 or maximo_ns < minimo_ns:
+        return []
+    dentro = [ns for ns in OBTURADORES_PADRAO_NS if minimo_ns <= ns <= maximo_ns]
+    return dentro or sorted({minimo_ns, maximo_ns})
+
+
+def indice_obturador_mais_proximo(passos: list[int], obturador_ns: int) -> int:
+    """Índice do passo mais próximo de ``obturador_ns`` em escala logarítmica (0 se não há passos)."""
+    if not passos:
+        return 0
+    alvo = math.log(max(1, obturador_ns))
+    return min(range(len(passos)), key=lambda i: abs(math.log(passos[i]) - alvo))
+
+
+def formatar_obturador(ns: int) -> str:
+    """Rótulo ``1/60s`` (até 1/2 s, denominador arredondado) ou ``0.8s``/``2s`` acima disso."""
+    if ns <= 0:
+        return "—"
+    segundos = ns / 1_000_000_000
+    if segundos > 0.5 + 1e-6:
+        return f"{segundos:.0f}s" if segundos >= 1 and segundos == round(segundos) else f"{segundos:.1f}s"
+    return f"1/{round(1 / segundos)}s"
+
+
+def formatar_iso(iso: int) -> str:
+    return f"ISO {iso}"
+
+
+def formatar_kelvin(kelvin: int) -> str:
+    return f"{kelvin} K"
+
+
 def cmd_ping(t: int | None = None) -> dict[str, Any]:
     return _sem_nulos("ping", t=t)
