@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 
 VERSAO_PERFIL = 1
 CHAVE_PADRAO = "padrao"
+CHAVE_APP = "_app"  # preferências globais do PC (conexão automática, último destino)
 _GRIDS = ("desligado", "tercos", "mira_tercos")
 
 
@@ -300,6 +301,33 @@ class RepositorioPerfis:
         if not pin:
             return self.remover(chave)
         return self.salvar(chave, {"pin": pin})
+
+    # --- preferências globais do aplicativo (não são por aparelho)
+    def conectar_automaticamente(self) -> bool:
+        """Opção "Conectar automaticamente ao abrir" (padrão: desligada)."""
+        return bool(self.carregar(CHAVE_APP).get("conectar_automatico", False))
+
+    def definir_conectar_automaticamente(self, ativo: bool) -> bool:
+        prefs = self.carregar(CHAVE_APP)
+        prefs["conectar_automatico"] = bool(ativo)
+        return self.salvar(CHAVE_APP, prefs)
+
+    def ultimo_destino(self) -> tuple[str, int] | None:
+        """Último IP/host e porta de controle conectados com sucesso (``None`` se nunca conectou)."""
+        prefs = self.carregar(CHAVE_APP)
+        host, porta = prefs.get("ultimo_host"), prefs.get("ultima_porta")
+        if not isinstance(host, str) or not host.strip() or not isinstance(porta, int):
+            return None
+        return host.strip(), porta
+
+    def definir_ultimo_destino(self, host: str, porta: int) -> bool:
+        if not host:
+            return False
+        prefs = self.carregar(CHAVE_APP)
+        if prefs.get("ultimo_host") == host and prefs.get("ultima_porta") == porta:
+            return True
+        prefs["ultimo_host"], prefs["ultima_porta"] = host, int(porta)
+        return self.salvar(CHAVE_APP, prefs)
 
     def comandos_reaplicacao(self, estado: dict) -> list[dict[str, Any]]:
         perfil = self.carregar(chave_dispositivo(estado))
