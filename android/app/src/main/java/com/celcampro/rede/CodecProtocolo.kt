@@ -6,6 +6,8 @@ import com.celcampro.dominio.EixoEspelho
 import com.celcampro.dominio.Enquadramento
 import com.celcampro.dominio.ErroComando
 import com.celcampro.dominio.EstadoWebcam
+import com.celcampro.dominio.ModoBalancoBranco
+import com.celcampro.dominio.ModoExposicaoManual
 import com.celcampro.dominio.ModoGrid
 import com.celcampro.dominio.ModoOrientacao
 import com.celcampro.dominio.OrigemFoco
@@ -261,6 +263,16 @@ object CodecControle {
             "foco_travar" -> ComandoWebcam.FocoTravar(l.boolOpc("travar") ?: true)
             "config_exposicao" -> ComandoWebcam.ConfigExposicao(l.intObrigatorio("ev"))
             "config_zoom" -> ComandoWebcam.ConfigZoom(l.numeroObrigatorio("zoom"))
+            "config_balanco_branco" -> ComandoWebcam.ConfigBalancoBranco(
+                modo = l.enumObrigatorio("modo", { ModoBalancoBranco.deValor(it) }),
+                kelvin = l.intOpc("kelvin"),
+            )
+            "config_exposicao_manual" -> ComandoWebcam.ConfigExposicaoManual(
+                aeTravado = l.boolOpc("ae_travado"),
+                modo = l.enumOpc("modo", { ModoExposicaoManual.deValor(it) }),
+                iso = l.intOpc("iso"),
+                obturadorNs = l.longOpc("obturador_ns"),
+            )
             else -> throw CampoInvalido(CodigoErro.COMANDO_INVALIDO, "tipo de comando desconhecido: $tipo")
         }
         return LeituraControle.Comando(comando, l.aviso)
@@ -443,6 +455,24 @@ object CodecControle {
             "atual" to arredondar4Casas(e.zoom.atual),
             "min" to arredondar4Casas(e.zoom.min),
             "max" to arredondar4Casas(e.zoom.max),
+        ),
+        "balanco_branco" to linkedMapOf(
+            "modo" to e.balancoBranco.modo.valor,
+            "kelvin" to e.balancoBranco.kelvin,
+            "min_kelvin" to e.balancoBranco.minKelvin,
+            "max_kelvin" to e.balancoBranco.maxKelvin,
+            "suportado_manual" to e.balancoBranco.suportadoManual,
+        ),
+        "exposicao_manual" to linkedMapOf(
+            "ae_travado" to e.exposicaoManual.aeTravado,
+            "modo" to e.exposicaoManual.modo.valor,
+            "iso" to e.exposicaoManual.iso,
+            "min_iso" to e.exposicaoManual.minIso,
+            "max_iso" to e.exposicaoManual.maxIso,
+            "obturador_ns" to e.exposicaoManual.obturadorNs,
+            "min_obturador_ns" to e.exposicaoManual.minObturadorNs,
+            "max_obturador_ns" to e.exposicaoManual.maxObturadorNs,
+            "suportado_manual" to e.exposicaoManual.suportadoManual,
         ),
         "dispositivo" to linkedMapOf(
             "bateria_pct" to e.dispositivo.bateriaPct.coerceIn(0, 100),

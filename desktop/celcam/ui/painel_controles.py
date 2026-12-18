@@ -181,6 +181,18 @@ def _selecionar(combo: QComboBox, dado: object, texto: str | None = None) -> Non
     combo.setCurrentIndex(i)
 
 
+def _definir_opcoes(combo: QComboBox, opcoes: list[tuple[str, object]]) -> None:
+    """Troca os itens do combo só quando mudam (não fecha o menu aberto a cada ``estado_sync``)."""
+    atuais = [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count())]
+    if atuais == opcoes:
+        return
+    combo.blockSignals(True)
+    combo.clear()
+    for texto, dado in opcoes:
+        combo.addItem(texto, dado)
+    combo.blockSignals(False)
+
+
 # ---------------------------------------------------------------- conexão
 class PainelConexao(QWidget):
     conectar_usb = Signal()
@@ -307,6 +319,8 @@ class PainelControles(QWidget):
             self._card_foco(),
             self._card_exposicao(),
             self._card_zoom(),
+            self._card_balanco_branco(),
+            self._card_exposicao_manual(),
             self._card_perfil(),
         ):
             raiz.addWidget(card)
@@ -494,6 +508,58 @@ class PainelControles(QWidget):
         lay.addWidget(self.lbl_zoom)
         return card
 
+    def _card_balanco_branco(self) -> QFrame:
+        card, lay = criar_card("Balanço de branco")
+        self._balanco = proto.BalancoBranco()
+        self.combo_balanco = _combo()
+        self.combo_balanco.activated.connect(self._escolheu_balanco)
+        self.slider_kelvin = SliderRotulado(0, 0)
+        self.slider_kelvin.valor.setMinimumWidth(72)
+        self.slider_kelvin.definir_formatador(proto.formatar_kelvin)
+        self.slider_kelvin.valor_confirmado.connect(
+            lambda k: self.comando.emit(proto.cmd_config_balanco_branco("manual", k))
+        )
+        linha = QHBoxLayout()
+        linha.addWidget(rotulo_secundario("Modo"), 1)
+        linha.addWidget(self.combo_balanco, 2)
+        lay.addLayout(linha)
+        lay.addWidget(rotulo_secundario("Temperatura (Kelvin)"))
+        lay.addWidget(self.slider_kelvin)
+        self.lbl_balanco = rotulo_secundario("")
+        lay.addWidget(self.lbl_balanco)
+        return card
+
+    def _card_exposicao_manual(self) -> QFrame:
+        card, lay = criar_card("Exposição manual")
+        self._exposicao_manual = proto.ExposicaoManual()
+        self._passos_obturador: list[int] = []
+        self.combo_exposicao_manual = _combo()
+        self.combo_exposicao_manual.activated.connect(self._escolheu_exposicao_manual)
+        self.slider_iso = SliderRotulado(0, 0)
+        self.slider_iso.valor.setMinimumWidth(80)
+        self.slider_iso.definir_formatador(proto.formatar_iso)
+        self.slider_iso.valor_confirmado.connect(
+            lambda n: self.comando.emit(proto.cmd_config_exposicao_manual(iso=n))
+        )
+        # O obturador é um índice nos passos padrão (1/8000 … 1/30 s) dentro da faixa do sensor.
+        self.slider_obturador = SliderRotulado(0, 0)
+        self.slider_obturador.valor.setMinimumWidth(80)
+        self.slider_obturador.definir_formatador(
+            lambda i: proto.formatar_obturador(self._passos_obturador[i]) if 0 <= i < len(self._passos_obturador) else "—"
+        )
+        self.slider_obturador.valor_confirmado.connect(self._enviou_obturador)
+        linha = QHBoxLayout()
+        linha.addWidget(rotulo_secundario("Modo"), 1)
+        linha.addWidget(self.combo_exposicao_manual, 2)
+        lay.addLayout(linha)
+        lay.addWidget(rotulo_secundario("ISO"))
+        lay.addWidget(self.slider_iso)
+        lay.addWidget(rotulo_secundario("Obturador"))
+        lay.addWidget(self.slider_obturador)
+        self.lbl_exposicao_manual = rotulo_secundario("")
+        lay.addWidget(self.lbl_exposicao_manual)
+        return card
+
     def _card_perfil(self) -> QFrame:
         card, lay = criar_card("Perfil")
         lay.addWidget(rotulo_secundario("As preferências são salvas e reaplicadas ao reconectar este celular."))
@@ -535,6 +601,29 @@ class PainelControles(QWidget):
     def _pediu_travar(self, marcado: bool) -> None:
         self._refletir_foco()
         self.comando.emit(proto.cmd_foco_travar(marcado))
+
+    def _escolheu_balanco(self, indice: int) -> None:
+        modo = self.combo_balanco.itemData(indice)
+        self._refletir_balanco_branco(self._estado)  # volta ao estado real; o celular confirma
+        if modo == "manual":
+            # o Kelvin do slider (último valor conhecido) entra junto, de forma atômica
+            self.comando.emit(proto.cmd_config_balanco_branco("manual", self._balanco.kelvin))
+        elif modo:
+            self.comando.emit(proto.cmd_config_balanco_branco(modo))
+
+    def _escolheu_exposicao_manual(self, indice: int) -> None:
+        opcao = self.combo_exposicao_manual.itemData(indice)
+        self._refletir_exposicao_manual(self._estado)
+        if opcao == "manual":
+            self.comando.emit(proto.cmd_config_exposicao_manual(modo="manual"))
+        elif opcao == "travar_ae":
+            self.comando.emit(proto.cmd_config_exposicao_manual(ae_travado=True, modo="auto"))
+        elif opcao == "auto":
+            self.comando.emit(proto.cmd_config_exposicao_manual(ae_travado=False, modo="auto"))
+
+    def _enviou_obturador(self, indice: int) -> None:
+        if 0 <= indice < len(self._passos_obturador):
+            self.comando.emit(proto.cmd_config_exposicao_manual(obturador_ns=self._passos_obturador[indice]))
 
     def _escolheu_camera(self, item: QListWidgetItem) -> None:
         cam_id = item.data(Qt.ItemDataRole.UserRole)
@@ -594,6 +683,8 @@ class PainelControles(QWidget):
         self._refletir_foco()
         self._refletir_exposicao(estado)
         self._refletir_zoom(estado)
+        self._refletir_balanco_branco(estado)
+        self._refletir_exposicao_manual(estado)
         self.btn_protecao_termica.setChecked(proto.ler_protecao_termica(estado))
 
     def _refletir_exposicao(self, estado: dict) -> None:
@@ -613,6 +704,41 @@ class PainelControles(QWidget):
         self.slider_zoom.setEnabled(z.suportado)
         self.btn_zoom_reset.setEnabled(z.suportado and abs(z.atual - 1.0) > 1e-6)
         self.lbl_zoom.setText("" if z.suportado else "A câmera ativa não suporta zoom contínuo.")
+
+    def _refletir_balanco_branco(self, estado: dict) -> None:
+        wb = proto.ler_balanco_branco(estado)
+        self._balanco = wb
+        opcoes: list[tuple[str, object]] = [("Auto", "auto"), ("Travado (AWB lock)", "travado")]
+        if wb.manual_disponivel:
+            opcoes.append(("Manual (Kelvin)", "manual"))
+        _definir_opcoes(self.combo_balanco, opcoes)
+        _selecionar(self.combo_balanco, wb.modo)
+        if wb.manual_disponivel:
+            self.slider_kelvin.definir_faixa(wb.min_kelvin, wb.max_kelvin)
+            self.slider_kelvin.definir_valor(wb.kelvin)
+        self.slider_kelvin.setEnabled(wb.manual_disponivel and wb.modo == "manual")
+        self.lbl_balanco.setText("" if wb.manual_disponivel else "A câmera ativa não suporta balanço de branco manual.")
+
+    def _refletir_exposicao_manual(self, estado: dict) -> None:
+        exp = proto.ler_exposicao_manual(estado)
+        self._exposicao_manual = exp
+        opcoes: list[tuple[str, object]] = [("Auto", "auto"), ("Travar AE", "travar_ae")]
+        if exp.manual_disponivel:
+            opcoes.append(("Manual (ISO / obturador)", "manual"))
+        _definir_opcoes(self.combo_exposicao_manual, opcoes)
+        _selecionar(self.combo_exposicao_manual, "manual" if exp.modo == "manual" else ("travar_ae" if exp.ae_travado else "auto"))
+        manual = exp.manual_disponivel and exp.modo == "manual"
+        if exp.manual_disponivel:
+            self.slider_iso.definir_faixa(exp.min_iso, exp.max_iso)
+            self.slider_iso.definir_valor(exp.iso)
+            self._passos_obturador = proto.passos_obturador(exp.min_obturador_ns, exp.max_obturador_ns)
+            self.slider_obturador.definir_faixa(0, max(0, len(self._passos_obturador) - 1))
+            self.slider_obturador.definir_valor(proto.indice_obturador_mais_proximo(self._passos_obturador, exp.obturador_ns))
+        self.slider_iso.setEnabled(manual)
+        self.slider_obturador.setEnabled(manual and len(self._passos_obturador) > 1)
+        self.lbl_exposicao_manual.setText(
+            "" if exp.manual_disponivel else "A câmera ativa não suporta ISO/obturador manuais (só o AE lock)."
+        )
 
     def _atualizar_cameras(self, cameras: list[dict]) -> None:
         ids = [c.get("id", "") for c in cameras]
