@@ -34,6 +34,7 @@ class PreviewWidget(QWidget):
         self._alt_img = 0
         self._enquadramento = FIT
         self._grid = GRID_DESLIGADO
+        self._hud: list[str] = []
         self._mensagem = "Sem sinal de vídeo"
         self._detalhe = "Conecte o celular por USB ou Wi-Fi"
 
@@ -74,6 +75,17 @@ class PreviewWidget(QWidget):
         if modo != self._grid:
             self._grid = modo
             self.update()
+
+    def definir_hud(self, linhas: list[str] | None) -> None:
+        """HUD de estatísticas: só no preview (como o grid), nunca no frame da webcam."""
+        linhas = list(linhas or [])
+        if linhas != self._hud:
+            self._hud = linhas
+            self.update()
+
+    @property
+    def hud(self) -> list[str]:
+        return self._hud
 
     @property
     def grid(self) -> str:
@@ -152,6 +164,23 @@ class PreviewWidget(QWidget):
             self._pintar_grid(p, QRectF(vis.x, vis.y, vis.largura, vis.altura))
         if self._anel_pos is not None:
             self._pintar_anel(p, params)
+        if self._hud:
+            vis = geometria.retangulo_visivel(*params)
+            self._pintar_hud(p, vis.x, vis.y)
+
+    def _pintar_hud(self, p: QPainter, x: float, y: float) -> None:
+        p.setFont(tema.fonte_tabular(9))
+        metrica = p.fontMetrics()
+        margem, altura_linha = 8, metrica.height()
+        largura = max(metrica.horizontalAdvance(linha) for linha in self._hud) + 2 * margem
+        caixa = QRectF(x + margem, y + margem, largura, altura_linha * len(self._hud) + 2 * margem)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 150))
+        p.drawRoundedRect(caixa, 8, 8)
+        p.setPen(QColor(tema.TEXTO))
+        for i, linha in enumerate(self._hud):
+            base = caixa.top() + margem + i * altura_linha + metrica.ascent()
+            p.drawText(QPointF(caixa.left() + margem, base), linha)
 
     def _pintar_vazio(self, p: QPainter) -> None:
         p.setPen(QColor(tema.TEXTO))

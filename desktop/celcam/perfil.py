@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import sys
 from pathlib import Path
@@ -194,7 +195,11 @@ def _comandos(alvo: dict[str, Any], estado: dict) -> list[dict[str, Any]]:
 
 
 # Preferências do PC que não existem no estado_sync (preservadas por salvar_estado).
-CHAVES_LOCAIS = ("abr_ativo", "audio_dispositivo")
+CHAVES_LOCAIS = ("abr_ativo", "audio_dispositivo", "audio_ganho", "audio_noise_gate", "audio_atraso_ms")
+GANHO_AUDIO_PADRAO = 100  # em %
+GANHO_AUDIO_MAXIMO = 200
+ATRASO_AUDIO_MAXIMO_MS = 500
+ATRASO_AUDIO_PASSO_MS = 10
 
 PREFERENCIAS_PADRAO: dict[str, Any] = {
     "ev": 0,
@@ -210,6 +215,8 @@ PREFERENCIAS_PADRAO: dict[str, Any] = {
     "enquadramento": "fit",
     "audio_ativo": False,
     "audio_mudo": False,
+    "audio_ganho": GANHO_AUDIO_PADRAO,
+    "audio_noise_gate": False,
 }
 
 
@@ -304,6 +311,45 @@ class RepositorioPerfis:
             prefs.pop("audio_dispositivo", None)
         return self.salvar(chave, prefs)
 
+    def ganho_audio(self, estado: dict | None) -> int:
+        """Ganho do áudio no PC em % (0 a 200); ausente ou inválido vira 100."""
+        valor = self.carregar(chave_dispositivo(estado)).get("audio_ganho")
+        if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+            return GANHO_AUDIO_PADRAO
+        if isinstance(valor, float) and not math.isfinite(valor):
+            return GANHO_AUDIO_PADRAO
+        return _limitar(valor, 0, GANHO_AUDIO_MAXIMO)
+
+    def definir_ganho_audio(self, estado: dict | None, pct: int) -> bool:
+        chave = chave_dispositivo(estado)
+        prefs = self.carregar(chave)
+        prefs["audio_ganho"] = _limitar(pct, 0, GANHO_AUDIO_MAXIMO)
+        return self.salvar(chave, prefs)
+
+    def noise_gate_audio(self, estado: dict | None) -> bool:
+        """Toggle do Noise Gate no PC; ausente ou inválido vira desligado."""
+        return self.carregar(chave_dispositivo(estado)).get("audio_noise_gate") is True
+
+    def definir_noise_gate_audio(self, estado: dict | None, ativo: bool) -> bool:
+        chave = chave_dispositivo(estado)
+        prefs = self.carregar(chave)
+        prefs["audio_noise_gate"] = bool(ativo)
+        return self.salvar(chave, prefs)
+
+    def atraso_audio(self, estado: dict | None) -> int:
+        """Atraso do áudio no PC em ms (0 a 500, passos de 10); ausente ou inválido vira 0."""
+        valor = self.carregar(chave_dispositivo(estado)).get("audio_atraso_ms")
+        if isinstance(valor, bool) or not isinstance(valor, (int, float)) or not math.isfinite(valor):
+            return 0
+        valor = min(ATRASO_AUDIO_MAXIMO_MS, max(0, int(round(valor))))
+        return int(round(valor / ATRASO_AUDIO_PASSO_MS)) * ATRASO_AUDIO_PASSO_MS
+
+    def definir_atraso_audio(self, estado: dict | None, ms: int) -> bool:
+        chave = chave_dispositivo(estado)
+        prefs = self.carregar(chave)
+        prefs["audio_atraso_ms"] = min(ATRASO_AUDIO_MAXIMO_MS, max(0, int(ms)))
+        return self.salvar(chave, prefs)
+
     def pin_host(self, host: str) -> str:
         """PIN salvo para o celular de IP ``host`` (vazio se não houver)."""
         valor = self.carregar(f"ip:{host}").get("pin")
@@ -357,6 +403,15 @@ class RepositorioPerfis:
     def definir_atalhos_globais(self, ativo: bool) -> bool:
         prefs = self.carregar(CHAVE_APP)
         prefs["atalhos_globais"] = bool(ativo)
+        return self.salvar(CHAVE_APP, prefs)
+
+    def mostrar_hud(self) -> bool:
+        """Opção "Mostrar estatísticas sobre o preview" (padrão: desligada)."""
+        return bool(self.carregar(CHAVE_APP).get("mostrar_hud", False))
+
+    def definir_mostrar_hud(self, ativo: bool) -> bool:
+        prefs = self.carregar(CHAVE_APP)
+        prefs["mostrar_hud"] = bool(ativo)
         return self.salvar(CHAVE_APP, prefs)
 
     def ultimo_destino(self) -> tuple[str, int] | None:

@@ -49,6 +49,34 @@ class ControladorAudio:
         return self.reprodutor.nivel if self._receptor is not None else 0.0
 
     @property
+    def nivel_rms(self) -> float:
+        return self.reprodutor.nivel_rms if self._receptor is not None else 0.0
+
+    @property
+    def ganho(self) -> float:
+        return self.reprodutor.ganho
+
+    @ganho.setter
+    def ganho(self, valor: float) -> None:
+        self.reprodutor.ganho = valor
+
+    @property
+    def atraso_ms(self) -> int:
+        return self.reprodutor.atraso_ms
+
+    @atraso_ms.setter
+    def atraso_ms(self, valor: int) -> None:
+        self.reprodutor.atraso_ms = valor
+
+    @property
+    def noise_gate(self) -> bool:
+        return self.reprodutor.noise_gate
+
+    @noise_gate.setter
+    def noise_gate(self, ativo: bool) -> None:
+        self.reprodutor.noise_gate = ativo
+
+    @property
     def status(self) -> str:
         """Texto curto para a UI: ``desligado`` | ``sem sounddevice`` | ``conectando`` | ``recebendo`` | erro."""
         if self._receptor is None:
@@ -94,5 +122,7 @@ class ControladorAudio:
 
     def _ao_status(self, conectado: bool, _detalhe: str) -> None:
         self._conectado = conectado
-        if not conectado:
+        if conectado:
+            self.reprodutor.reiniciar_filtros()  # o receptor reconecta sozinho, sem passar por parar()
+        else:
             self.reprodutor.escrever(bytes(2))  # zera o nível exibido

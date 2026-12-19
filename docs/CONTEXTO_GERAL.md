@@ -1,6 +1,13 @@
 # CelCam Pro — Contexto Geral
 
-Versão atual: desktop 1.6.1; Android 1.6.0 (versionCode 9). Branch de trabalho: `feat/v1.6.1-captura-cenas-atalhos`.
+Versão atual: desktop 1.6.2; Android 1.6.0 (versionCode 9). Branch principal: `main`.
+
+## Áudio e telemetria (v1.6.2, só Desktop)
+
+- Card Áudio: medidor VU, ganho 0–200%, Noise Gate (`audio/filtros.py`) e atraso A/V de 0–500 ms, salvos por aparelho.
+- `rede/metricas.py`: FPS, bitrate, quadros descartados e diagnóstico rápido da rede (mostrado uma vez na barra de status). A latência é o RTT do canal de controle.
+- HUD sobre o preview (nunca vai para a webcam virtual), em "Opções", desligado por padrão (`mostrar_hud`).
+- Testes: desktop 439 passando. Pendente validação física no S24 + Windows 11.
 
 ## Captura, cenas e atalhos (v1.6.1, só Desktop)
 
