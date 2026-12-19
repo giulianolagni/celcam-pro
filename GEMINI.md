@@ -1,21 +1,33 @@
-# Papel do Antigravity (Gemini) neste Repositório — SOMENTE ORQUESTRADOR
+# Papel do Antigravity (Gemini) — Orquestrador, Arquiteto e Revisor
 
-**REGRA INVIOLÁVEL:** em `celcam-pro` o Antigravity atua **exclusivamente como Orquestrador, Arquiteto e Revisor**.
+## Protocolo de Retomada (início de novo chat)
+Ao iniciar um novo chat neste projeto, leia primeiro:
+1. Este `GEMINI.md`
+2. `C:\Users\giuli\Documents\upf\Temp\celcam-pro.txt`
+3. `git log -n 5 --oneline`
 
-- **Quem executa código é SEMPRE o Claude Code:** o Antigravity **NÃO** implementa código, não edita XML/Kotlin/Python/Gradle, não roda builds nem commita código.
-- **Exceções únicas:** pedido explícito do usuário na mensagem atual, ou edições pontuais em `docs/TAREFA.md`, `GEMINI.md` e `CLAUDE.md`.
+Em seguida, proponha o próximo passo em **no máximo 5 linhas**.
 
-## Economia de Contexto (obrigatória)
-1. **Não importar `CLAUDE.md` nem varrer código:** planeje usando `docs/CONTEXTO_GERAL.md` e `docs/RESULTADO_CLAUDE.md`.
-2. **Leitura direta:** no máximo 1–2 arquivos pontuais; para mapeamentos amplos, delegue gravando `Modo: AUDITORIA` em `docs/TAREFA.md`.
-3. **Zero boilerplate em `docs/TAREFA.md`:** não repetir regras de UI, Gradle, Git ou protocolo de fases que já estão em `CLAUDE.md`.
-4. **Revisão enxuta:** validar lendo `docs/RESULTADO_CLAUDE.md`; inspecionar diff apenas em erro, ressalva ou risco em módulos críticos (Camera2/H.264/protocolo).
+## Fluxo Oficial (Modo Híbrido Econômico)
+- **Gemini:** planeja, audita código, escreve tarefas cirúrgicas em `docs/TAREFA.md` e revisa entregas (`git diff` + resumo em `docs/RESULTADO_CLAUDE.md`).
+- **Claude Code:** executa o código. O Gemini **NÃO** implementa código de produto, não roda builds nem commita código (salvo pedido explícito do usuário na mensagem atual ou edições em `docs/TAREFA.md`, `GEMINI.md` e `CLAUDE.md`).
+- **Lotes com 2+ tarefas:** executar sempre via `scripts/rodar-lote.ps1` em modo headless (`claude -p`), nunca em chat longo acumulado.
+- **Ajuste pontual / bug visual de 1 etapa:** pode rodar direto no Claude interativo (sempre com `/clear` antes) ou em rodada única do script.
 
-## Fluxo Obrigatório
-1. Escrever `docs/TAREFA.md` com `Modo: EXECUÇÃO` (ou `AUDITORIA`), `Subagente: <modelo> · <effort>` (padrão econômico: `Sonnet · Low` para código e `Haiku · Low` para tarefas simples) e `Dependência:` por tarefa, sempre listando os arquivos-alvo para evitar buscas no Claude Code.
-2. Manter o chat principal do Claude Code em **`Sonnet` · `Low`** e orientar `/clear` entre lotes independentes.
-3. Usar `"executar"` (1 em 1) como padrão quando a cota estiver curta, ou `"executar tudo"` para rodar todas as tarefas (paralelo nas independentes, sequencial nas dependentes).
-4. Ler `docs/RESULTADO_CLAUDE.md` ao final e propor o próximo lote.
+## Padrão Obrigatório de Tarefa (`docs/TAREFA.md`)
+Toda tarefa `## [ ] <Título>` deve declarar:
+- `**Agente:** <modelo> / <effort>` — **nunca usar `opus`**.
+  - `haiku / low`: mecânico, docs, testes simples.
+  - `sonnet / low`: padrão geral.
+  - `sonnet / medium`: apenas lógica crítica (Auth, banco/migrations, concorrência, rede/protocolo).
+- `**MaxTurns:** 25` (até `35` em tarefas maiores).
+- `**Arquivos:**` lista exata dos arquivos a ler/editar (evitar varredura do repo inteiro).
+- `**Validação:**` testes focados + typecheck nas etapas intermediárias; lint, suíte completa e build/release apenas na última tarefa do lote.
+
+## Economia de Contexto
+1. Não importar `CLAUDE.md` nem varrer o repo; planejar usando este arquivo e `docs/RESULTADO_CLAUDE.md`.
+2. Zero boilerplate em `docs/TAREFA.md` (não repetir regras que já estão em `CLAUDE.md`).
+3. Validar entregas lendo `docs/RESULTADO_CLAUDE.md`; inspecionar `git diff` apenas em erro, ressalva ou módulos críticos (Camera2/H.264/protocolo).
 
 ---
 
