@@ -395,6 +395,7 @@ class PainelControles(QWidget):
     excluir_cena = Signal(str)
     abr_alterado = Signal(bool)  # toggle "Qualidade automática (ABR)" (estado local do PC, salvo no perfil)
     audio_dispositivo_alterado = Signal(str)  # nome da saída de áudio escolhida ("" = automático)
+    audio_ganho_alterado = Signal(int)  # ganho do áudio no PC, em %
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -564,6 +565,11 @@ class PainelControles(QWidget):
         linha_nivel.addWidget(self.barra_audio, 1)
         linha_nivel.addWidget(self.lbl_audio_nivel)
         lay.addLayout(linha_nivel)
+        lay.addWidget(rotulo_secundario("Ganho"))
+        self.slider_audio_ganho = SliderRotulado(0, 200, "%")
+        self.slider_audio_ganho.definir_valor(100)
+        self.slider_audio_ganho.valor_confirmado.connect(self.audio_ganho_alterado)
+        lay.addWidget(self.slider_audio_ganho)
         self.lbl_audio_status = rotulo_secundario("")
         self.lbl_audio_dica = rotulo_secundario("")
         self.lbl_audio_dica.hide()
@@ -790,10 +796,16 @@ class PainelControles(QWidget):
         self.lbl_audio_dica.setText(dica)
         self.lbl_audio_dica.setVisible(bool(dica))
 
-    def definir_nivel_audio(self, nivel: float, status: str = "") -> None:
-        """Nível de pico (0 a 1) e texto de status do áudio recebido."""
+    def definir_ganho_audio(self, pct: int) -> None:
+        """Reflete o ganho salvo sem emitir ``audio_ganho_alterado``."""
+        self.slider_audio_ganho._timer.stop()  # descarta um ajuste pendente do aparelho anterior
+        self.slider_audio_ganho.definir_valor(pct)
+
+    def definir_nivel_audio(self, nivel: float, status: str = "", rms: float | None = None) -> None:
+        """Pico (0 a 1) no texto, RMS na barra VU (sem ``rms``, usa o pico) e status do áudio."""
         nivel = min(1.0, max(0.0, nivel))
-        self.barra_audio.setValue(round(nivel * 100))
+        barra = nivel if rms is None else min(1.0, max(0.0, rms))
+        self.barra_audio.setValue(round(barra * 100))
         self.lbl_audio_nivel.setText(f"{round(nivel * 100)}%" if status == "recebendo" else "—")
         self.lbl_audio_status.setText(status)
 

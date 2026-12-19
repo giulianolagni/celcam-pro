@@ -49,6 +49,18 @@ class ControladorAudio:
         return self.reprodutor.nivel if self._receptor is not None else 0.0
 
     @property
+    def nivel_rms(self) -> float:
+        return self.reprodutor.nivel_rms if self._receptor is not None else 0.0
+
+    @property
+    def ganho(self) -> float:
+        return self.reprodutor.ganho
+
+    @ganho.setter
+    def ganho(self, valor: float) -> None:
+        self.reprodutor.ganho = valor
+
+    @property
     def status(self) -> str:
         """Texto curto para a UI: ``desligado`` | ``sem sounddevice`` | ``conectando`` | ``recebendo`` | erro."""
         if self._receptor is None:

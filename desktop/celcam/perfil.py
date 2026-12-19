@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import sys
 from pathlib import Path
@@ -194,7 +195,9 @@ def _comandos(alvo: dict[str, Any], estado: dict) -> list[dict[str, Any]]:
 
 
 # Preferências do PC que não existem no estado_sync (preservadas por salvar_estado).
-CHAVES_LOCAIS = ("abr_ativo", "audio_dispositivo")
+CHAVES_LOCAIS = ("abr_ativo", "audio_dispositivo", "audio_ganho")
+GANHO_AUDIO_PADRAO = 100  # em %
+GANHO_AUDIO_MAXIMO = 200
 
 PREFERENCIAS_PADRAO: dict[str, Any] = {
     "ev": 0,
@@ -210,6 +213,7 @@ PREFERENCIAS_PADRAO: dict[str, Any] = {
     "enquadramento": "fit",
     "audio_ativo": False,
     "audio_mudo": False,
+    "audio_ganho": GANHO_AUDIO_PADRAO,
 }
 
 
@@ -302,6 +306,21 @@ class RepositorioPerfis:
             prefs["audio_dispositivo"] = nome
         else:
             prefs.pop("audio_dispositivo", None)
+        return self.salvar(chave, prefs)
+
+    def ganho_audio(self, estado: dict | None) -> int:
+        """Ganho do áudio no PC em % (0 a 200); ausente ou inválido vira 100."""
+        valor = self.carregar(chave_dispositivo(estado)).get("audio_ganho")
+        if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+            return GANHO_AUDIO_PADRAO
+        if isinstance(valor, float) and not math.isfinite(valor):
+            return GANHO_AUDIO_PADRAO
+        return _limitar(valor, 0, GANHO_AUDIO_MAXIMO)
+
+    def definir_ganho_audio(self, estado: dict | None, pct: int) -> bool:
+        chave = chave_dispositivo(estado)
+        prefs = self.carregar(chave)
+        prefs["audio_ganho"] = _limitar(pct, 0, GANHO_AUDIO_MAXIMO)
         return self.salvar(chave, prefs)
 
     def pin_host(self, host: str) -> str:
