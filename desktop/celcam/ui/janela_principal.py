@@ -193,7 +193,7 @@ class JanelaPrincipal(QMainWindow):
         self._timer_telemetria.timeout.connect(self._atualizar_telemetria)
         self._timer_telemetria.start()
         self._timer_audio = QTimer(self)
-        self._timer_audio.setInterval(150)
+        self._timer_audio.setInterval(33)  # medidor VU a ~30 Hz
         self._timer_audio.timeout.connect(self._atualizar_nivel_audio)
         self._timer_audio.start()
         self._timer_gravacao = QTimer(self)
@@ -287,6 +287,7 @@ class JanelaPrincipal(QMainWindow):
         self.painel_controles.comando.connect(self._ao_comando_usuario)
         self.painel_controles.abr_alterado.connect(self._ao_abr_alterado)
         self.painel_controles.audio_dispositivo_alterado.connect(self._ao_audio_dispositivo)
+        self.painel_controles.audio_ganho_alterado.connect(self._ao_audio_ganho)
         self._atualizar_saidas_audio()
         self.painel_controles.restaurar_padrao.connect(self.restaurar_padrao)
         self.painel_controles.aplicar_cena.connect(self.aplicar_cena)
@@ -655,6 +656,7 @@ class JanelaPrincipal(QMainWindow):
                 self._abr_ativo = self.perfis.abr_ativo(estado)
                 self.painel_controles.definir_abr(self._abr_ativo)
                 self.audio.selecionar(self.perfis.dispositivo_audio(estado))
+                self._aplicar_ganho_audio(self.perfis.ganho_audio(estado))
                 self._atualizar_saidas_audio()
             elif not (self._abr_ativo and self.abr.degradado):  # não grava a qualidade degradada pelo ABR
                 self.perfis.salvar_estado(estado)
@@ -673,6 +675,14 @@ class JanelaPrincipal(QMainWindow):
     def _ao_audio_dispositivo(self, nome: str) -> None:
         self.audio.selecionar(nome or None)
         self.perfis.definir_dispositivo_audio(self._estado, nome or None)
+
+    def _aplicar_ganho_audio(self, pct: int) -> None:
+        self.audio.ganho = pct / 100
+        self.painel_controles.definir_ganho_audio(pct)
+
+    def _ao_audio_ganho(self, pct: int) -> None:
+        self.audio.ganho = pct / 100
+        self.perfis.definir_ganho_audio(self._estado, pct)
 
     def _tratar_audio(self, estado: dict) -> None:
         """Liga/desliga o receptor de áudio (porta 5546) conforme ``audio.ativo`` do ``estado_sync``."""
@@ -693,8 +703,10 @@ class JanelaPrincipal(QMainWindow):
 
     def _atualizar_nivel_audio(self) -> None:
         if self.audio.ativo and proto.ler_audio(self._estado).suportado:
-            nivel = 0.0 if proto.ler_audio(self._estado).mudo else self.audio.nivel
-            self.painel_controles.definir_nivel_audio(nivel, self.audio.status)
+            mudo = proto.ler_audio(self._estado).mudo
+            nivel = 0.0 if mudo else self.audio.nivel
+            rms = 0.0 if mudo else self.audio.nivel_rms
+            self.painel_controles.definir_nivel_audio(nivel, self.audio.status, rms)
 
     def _ao_comando_usuario(self, comando: dict) -> None:
         """Comando vindo dos controles: ajuste manual de vídeo vira o novo alvo do ABR."""
@@ -736,6 +748,7 @@ class JanelaPrincipal(QMainWindow):
             self._ao_abr_alterado(False)
         for cmd in self.perfis.comandos_restaurar_padrao(self._estado):
             self.enviar_comando(cmd)
+        self._aplicar_ganho_audio(100)
 
     # ------------------------------------------------------------------ cenas
     def _atualizar_cenas(self, selecionada: str = "") -> None:

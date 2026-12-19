@@ -31,6 +31,25 @@ def nivel_pico(pcm: bytes) -> float:
     return min(1.0, float(np.abs(amostras.astype(np.int32)).max()) / 32768.0)
 
 
+GANHO_MAXIMO = 2.0
+
+
+def aplicar_ganho(amostras: np.ndarray, ganho: float) -> np.ndarray:
+    """Ganho em float com saturação na faixa do s16le (sem estouro circular)."""
+    ampliadas = amostras.astype(np.float32) * ganho
+    return np.clip(ampliadas, -32768, 32767).astype("<i2")
+
+
+def medir_niveis(amostras: np.ndarray) -> tuple[float, float]:
+    """``(rms, pico)`` normalizados (0.0 a 1.0) de amostras s16."""
+    if amostras.size == 0:
+        return 0.0, 0.0
+    x = amostras.astype(np.float64)
+    rms = float(np.sqrt(np.mean(x * x))) / 32768.0
+    pico = float(np.abs(x).max()) / 32768.0
+    return min(1.0, rms), min(1.0, pico)
+
+
 class ReprodutorAudio:
     def __init__(self, sd: Any | None = None) -> None:
         self._sd = sd if sd is not None else importar_sounddevice()
@@ -38,6 +57,8 @@ class ReprodutorAudio:
         self._buffer = bytearray()
         self._trava = threading.Lock()
         self._nivel = 0.0
+        self._nivel_rms = 0.0
+        self._ganho = 1.0  # não é zerado em parar(): vale entre conexões
         self.erro = ""
 
     @property
@@ -51,6 +72,19 @@ class ReprodutorAudio:
     @property
     def nivel(self) -> float:
         return self._nivel
+
+    @property
+    def nivel_rms(self) -> float:
+        return self._nivel_rms
+
+    @property
+    def ganho(self) -> float:
+        """Fator de ganho (0.0 a 2.0; 1.0 = original)."""
+        return self._ganho
+
+    @ganho.setter
+    def ganho(self, valor: float) -> None:
+        self._ganho = min(GANHO_MAXIMO, max(0.0, float(valor)))
 
     def iniciar(self, dispositivo: DispositivoSaida | None = None) -> bool:
         """Abre a saída. ``False`` (sem exceção) se indisponível; o motivo fica em ``erro``."""
@@ -86,10 +120,20 @@ class ReprodutorAudio:
         with self._trava:
             self._buffer.clear()
         self._nivel = 0.0
+        self._nivel_rms = 0.0
+
+    def _processar(self, pcm: bytes) -> bytes:
+        """Ponto único de processamento: bloco -> [noise gate] -> ganho -> [atraso] -> saída."""
+        amostras = np.frombuffer(pcm, dtype="<i2", count=len(pcm) // 2)
+        # [noise gate futuro]
+        amostras = aplicar_ganho(amostras, self._ganho)
+        # [atraso futuro]
+        self._nivel_rms, self._nivel = medir_niveis(amostras)
+        return amostras.tobytes()
 
     def escrever(self, pcm: bytes) -> None:
-        """Enfileira PCM para tocar (chamado pela thread de rede) e atualiza o nível."""
-        self._nivel = nivel_pico(pcm)
+        """Processa e enfileira PCM (chamado pela thread de rede); atualiza os níveis."""
+        pcm = self._processar(pcm)
         if self._stream is None:
             return
         with self._trava:

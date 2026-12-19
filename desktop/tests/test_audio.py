@@ -144,6 +144,35 @@ def test_nivel_pico():
     assert nivel_pico(np.array([32767, -100], dtype="<i2").tobytes()) == pytest.approx(1.0, abs=1e-3)
 
 
+@pytest.mark.parametrize(
+    "ganho, esperado",
+    [
+        (0.0, [0, 0, 0, 0]),
+        (0.5, [500, -500, 15000, -16384]),
+        (1.0, [1000, -1000, 30000, -32768]),
+        (2.0, [2000, -2000, 32767, -32768]),  # satura, sem estouro circular
+    ],
+)
+def test_ganho_aplicado_na_saida(ganho, esperado):
+    r = ReprodutorAudio(SimpleNamespace())
+    r._stream = object()
+    r.ganho = ganho
+    r.escrever(np.array([1000, -1000, 30000, -32768], dtype="<i2").tobytes())
+    saida = bytearray(8)
+    r._callback(saida, 4, None, None)
+    assert np.frombuffer(bytes(saida), dtype="<i2").tolist() == esperado
+
+
+def test_niveis_rms_e_pico():
+    r = ReprodutorAudio(SimpleNamespace())
+    onda = (16384 * np.sin(2 * np.pi * np.arange(960) / 48)).astype("<i2")
+    r.escrever(onda.tobytes())
+    assert r.nivel == pytest.approx(0.5, abs=1e-3)
+    assert r.nivel_rms == pytest.approx(0.5 / np.sqrt(2), abs=1e-3)
+    r.escrever(b"")
+    assert r.nivel == 0.0 and r.nivel_rms == 0.0
+
+
 # ------------------------------------------------------------------ perfil
 def _estado_audio(**audio):
     bloco = {"ativo": False, "mudo": False, "taxa_hz": 48000, "canais": 1}
@@ -179,6 +208,41 @@ def test_perfil_dispositivo_de_audio_sobrevive_a_salvar_estado(tmp_path):
     assert repo.dispositivo_audio(est) == "CABLE Input"
     repo.definir_dispositivo_audio(est, None)
     assert repo.dispositivo_audio(est) is None
+
+
+@pytest.mark.parametrize(
+    "bruto, esperado",
+    [('"abc"', 100), ("true", 100), ("NaN", 100), ("Infinity", 100), ("null", 100), ("-5", 0), ("999", 200), ("150", 150)],
+)
+def test_perfil_limita_ganho_no_carregamento(tmp_path, bruto, esperado):
+    (tmp_path / "perfil.json").write_text(
+        '{"versao": 1, "perfis": {"S24": {"audio_ganho": %s}}}' % bruto, encoding="utf-8"
+    )
+    assert RepositorioPerfis(tmp_path).ganho_audio(_estado_audio()) == esperado
+
+
+def test_perfil_ganho_sobrevive_a_salvar_estado_e_volta_ao_restaurar(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    est = _estado_audio()
+    assert repo.ganho_audio(est) == 100
+    repo.definir_ganho_audio(est, 160)
+    repo.salvar_estado(est)
+    assert repo.ganho_audio(est) == 160
+    repo.comandos_restaurar_padrao(est)
+    assert repo.ganho_audio(est) == 100
+
+
+def test_painel_ganho_emite_so_por_acao_do_usuario(app):
+    from celcam.ui.painel_controles import PainelControles
+
+    p = PainelControles()
+    ganhos = []
+    p.audio_ganho_alterado.connect(ganhos.append)
+    p.definir_ganho_audio(150)
+    assert p.slider_audio_ganho.valor.text() == "150%" and not p.slider_audio_ganho._timer.isActive()
+    p.slider_audio_ganho.slider.setValue(70)
+    p.slider_audio_ganho._timer.timeout.emit()
+    assert ganhos == [70]
 
 
 # ------------------------------------------------------------------- ponte
