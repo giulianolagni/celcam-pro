@@ -289,6 +289,7 @@ class JanelaPrincipal(QMainWindow):
         self.painel_controles.audio_dispositivo_alterado.connect(self._ao_audio_dispositivo)
         self.painel_controles.audio_ganho_alterado.connect(self._ao_audio_ganho)
         self.painel_controles.audio_noise_gate_alterado.connect(self._ao_audio_noise_gate)
+        self.painel_controles.audio_atraso_alterado.connect(self._ao_audio_atraso)
         self._atualizar_saidas_audio()
         self.painel_controles.restaurar_padrao.connect(self.restaurar_padrao)
         self.painel_controles.aplicar_cena.connect(self.aplicar_cena)
@@ -659,6 +660,7 @@ class JanelaPrincipal(QMainWindow):
                 self.audio.selecionar(self.perfis.dispositivo_audio(estado))
                 self._aplicar_ganho_audio(self.perfis.ganho_audio(estado))
                 self._aplicar_noise_gate(self.perfis.noise_gate_audio(estado))
+                self._aplicar_atraso_audio(self.perfis.atraso_audio(estado))
                 self._atualizar_saidas_audio()
             elif not (self._abr_ativo and self.abr.degradado):  # não grava a qualidade degradada pelo ABR
                 self.perfis.salvar_estado(estado)
@@ -693,6 +695,14 @@ class JanelaPrincipal(QMainWindow):
     def _ao_audio_noise_gate(self, ativo: bool) -> None:
         self.audio.noise_gate = ativo
         self.perfis.definir_noise_gate_audio(self._estado, ativo)
+
+    def _aplicar_atraso_audio(self, ms: int) -> None:
+        self.audio.atraso_ms = ms
+        self.painel_controles.definir_atraso_audio(self.audio.atraso_ms)
+
+    def _ao_audio_atraso(self, ms: int) -> None:
+        self.audio.atraso_ms = ms
+        self.perfis.definir_atraso_audio(self._estado, self.audio.atraso_ms)
 
     def _tratar_audio(self, estado: dict) -> None:
         """Liga/desliga o receptor de áudio (porta 5546) conforme ``audio.ativo`` do ``estado_sync``."""
@@ -760,6 +770,7 @@ class JanelaPrincipal(QMainWindow):
             self.enviar_comando(cmd)
         self._aplicar_ganho_audio(100)
         self._aplicar_noise_gate(False)
+        self._aplicar_atraso_audio(0)
 
     # ------------------------------------------------------------------ cenas
     def _atualizar_cenas(self, selecionada: str = "") -> None:

@@ -174,6 +174,42 @@ def test_niveis_rms_e_pico():
     assert r.nivel == 0.0 and r.nivel_rms == 0.0
 
 
+# ---------------------------------------------------------- atraso A/V
+def test_atraso_retem_pcm_pelo_tempo_configurado():
+    r = ReprodutorAudio(SimpleNamespace())
+    r.atraso_ms = 100  # 100 ms = 9600 bytes a 48 kHz mono s16le
+    bloco_a = np.full(4800, 1000, dtype="<i2").tobytes()
+    bloco_b = np.full(4800, -1000, dtype="<i2").tobytes()
+    assert r._processar(bloco_a) == b""  # ainda dentro da janela de atraso
+    assert r._processar(bloco_b) == bloco_a  # sai exatamente o bloco de 100 ms atrás
+
+
+def test_atraso_normaliza_para_passos_de_10_ms_entre_0_e_500():
+    r = ReprodutorAudio(SimpleNamespace())
+    esperados = {503: 500, 14: 10, 15: 20, -5: 0, 999: 500, 0: 0}
+    for entrada, saida in esperados.items():
+        r.atraso_ms = entrada
+        assert r.atraso_ms == saida, entrada
+
+
+def test_atraso_reduzido_libera_excedente_e_parar_zera_fila():
+    r = ReprodutorAudio(SimpleNamespace())
+    r.atraso_ms = 100
+    r._processar(np.full(9600, 500, dtype="<i2").tobytes())  # 200 ms de entrada: 100 ms retidos
+    r.atraso_ms = 0
+    assert len(r._processar(b"")) == 9600  # reduzir o atraso libera o que estava retido
+    r.atraso_ms = 100
+    r._processar(np.full(4800, 7, dtype="<i2").tobytes())
+    r.parar()
+    assert r._processar(b"") == b""  # parar esvazia a fila (sem eco de conexão anterior)
+
+
+def test_atraso_zero_e_bit_a_bit():
+    r = ReprodutorAudio(SimpleNamespace())
+    pcm = np.random.default_rng(3).integers(-32768, 32768, 960).astype("<i2").tobytes()
+    assert r.atraso_ms == 0 and r._processar(pcm) == pcm
+
+
 # -------------------------------------------------------------- noise gate
 def _tom(amplitude, n=9600):
     return (amplitude * np.sin(2 * np.pi * np.arange(n) / 48)).astype("<i2")
@@ -322,6 +358,31 @@ def test_painel_ganho_emite_so_por_acao_do_usuario(app):
     p.slider_audio_ganho.slider.setValue(70)
     p.slider_audio_ganho._timer.timeout.emit()
     assert ganhos == [70]
+
+
+def test_perfil_atraso_audio_padrao_limita_persiste_e_sobrevive_a_salvar_estado(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    est = _estado_audio()
+    assert repo.atraso_audio(est) == 0
+    repo.definir_atraso_audio(est, 230)
+    repo.salvar_estado(est)
+    assert repo.atraso_audio(est) == 230
+    for bruto, esperado in (('"x"', 0), ("true", 0), ("999", 500), ("233", 230), ("-4", 0)):
+        (tmp_path / "perfil.json").write_text('{"versao": 1, "perfis": {"S24": {"audio_atraso_ms": %s}}}' % bruto, encoding="utf-8")
+        assert repo.atraso_audio(est) == esperado, bruto
+
+
+def test_painel_atraso_reflete_salvo_e_emite_so_por_acao_do_usuario(app):
+    from celcam.ui.painel_controles import PainelControles
+
+    p = PainelControles()
+    atrasos = []
+    p.audio_atraso_alterado.connect(atrasos.append)
+    p.definir_atraso_audio(150)
+    assert p.slider_audio_atraso.valor.text() == "150 ms" and not p.slider_audio_atraso._timer.isActive()
+    p.slider_audio_atraso.slider.setValue(20)
+    p.slider_audio_atraso._timer.timeout.emit()
+    assert atrasos == [200]
 
 
 # ------------------------------------------------------------------- ponte

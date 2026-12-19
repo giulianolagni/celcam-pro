@@ -45,6 +45,7 @@ _BITRATES_KBPS = (2000, 5000, 10000, 18000)
 _TIMERS_DIM = {0: "Sem timer", 30: "30 s", 60: "60 s"}
 _ATRASO_SLIDER_MS = 70
 _PASSOS_ZOOM = 10  # o slider de zoom é inteiro, em décimos de x
+_PASSO_ATRASO_MS = 10  # o atraso do áudio é um slider de 0 a 50 (passos de 10 ms)
 
 
 # --------------------------------------------------------------------- helpers
@@ -398,6 +399,7 @@ class PainelControles(QWidget):
     audio_dispositivo_alterado = Signal(str)  # nome da saída de áudio escolhida ("" = automático)
     audio_ganho_alterado = Signal(int)  # ganho do áudio no PC, em %
     audio_noise_gate_alterado = Signal(bool)  # redução de ruído no PC (salva no perfil)
+    audio_atraso_alterado = Signal(int)  # atraso do áudio em ms (0 a 500, passos de 10)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -576,6 +578,12 @@ class PainelControles(QWidget):
         self.chk_noise_gate.setToolTip("Silencia o ruído de fundo quando ninguém está falando.")
         self.chk_noise_gate.toggled.connect(self.audio_noise_gate_alterado)
         lay.addWidget(self.chk_noise_gate)
+        lay.addWidget(rotulo_secundario("Atraso (sincronia A/V)"))
+        # Slider em passos de 10 ms (0 a 50 = 0 a 500 ms); o valor real é multiplicado por 10 ao emitir.
+        self.slider_audio_atraso = SliderRotulado(0, 500 // _PASSO_ATRASO_MS)
+        self.slider_audio_atraso.definir_formatador(lambda v: f"{v * _PASSO_ATRASO_MS} ms")
+        self.slider_audio_atraso.valor_confirmado.connect(lambda n: self.audio_atraso_alterado.emit(n * _PASSO_ATRASO_MS))
+        lay.addWidget(self.slider_audio_atraso)
         self.lbl_audio_status = rotulo_secundario("")
         self.lbl_audio_dica = rotulo_secundario("")
         self.lbl_audio_dica.hide()
@@ -806,6 +814,11 @@ class PainelControles(QWidget):
         """Reflete o ganho salvo sem emitir ``audio_ganho_alterado``."""
         self.slider_audio_ganho._timer.stop()  # descarta um ajuste pendente do aparelho anterior
         self.slider_audio_ganho.definir_valor(pct)
+
+    def definir_atraso_audio(self, ms: int) -> None:
+        """Reflete o atraso salvo sem emitir ``audio_atraso_alterado``."""
+        self.slider_audio_atraso._timer.stop()  # descarta um ajuste pendente do aparelho anterior
+        self.slider_audio_atraso.definir_valor(max(0, min(500, int(ms))) // _PASSO_ATRASO_MS)
 
     def definir_noise_gate_audio(self, ativo: bool) -> None:
         """Reflete a opção salva sem emitir ``audio_noise_gate_alterado``."""
