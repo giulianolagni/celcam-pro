@@ -18,9 +18,11 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QProgressBar,
     QPushButton,
     QSlider,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -328,12 +330,69 @@ class PainelConexao(QWidget):
         self.conectar_wifi.emit(d)
 
 
+# ----------------------------------------------------------------- captura
+class PainelCaptura(QWidget):
+    """Gravação local e foto. Estado do próprio PC (não passa pelo ``estado_sync``)."""
+
+    gravacao_alterada = Signal(bool)
+    foto_solicitada = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        raiz = QVBoxLayout(self)
+        raiz.setContentsMargins(0, 0, 0, 0)
+        card, lay = criar_card("Captura")
+        linha = QHBoxLayout()
+        self.btn_gravar = QPushButton("Gravar")
+        self.btn_gravar.setCheckable(True)
+        self.btn_gravar.setToolTip("Grava em MP4 o mesmo vídeo enviado à webcam virtual (sem o grid).")
+        self.btn_gravar.toggled.connect(self.gravacao_alterada)
+        self.btn_foto = QPushButton("Foto")
+        self.btn_foto.setToolTip("Salva o frame atual em PNG")
+        self.btn_foto.clicked.connect(lambda _=False: self.foto_solicitada.emit())
+        self.lbl_tempo = rotulo_numero("00:00")
+        linha.addWidget(self.btn_gravar, 1)
+        linha.addWidget(self.btn_foto, 1)
+        linha.addWidget(self.lbl_tempo)
+        lay.addLayout(linha)
+        self.lbl_status = rotulo_secundario("")
+        self.lbl_status.hide()
+        lay.addWidget(self.lbl_status)
+        raiz.addWidget(card)
+        self.definir_disponivel(False)
+
+    def definir_disponivel(self, disponivel: bool) -> None:
+        """Sem conexão não há frame novo; uma gravação em andamento ainda pode ser parada."""
+        self.btn_gravar.setEnabled(disponivel or self.btn_gravar.isChecked())
+        self.btn_foto.setEnabled(disponivel)
+
+    def definir_gravando(self, ativo: bool) -> None:
+        """Reflete o estado no botão sem emitir ``gravacao_alterada``."""
+        bloqueado = self.btn_gravar.blockSignals(True)
+        self.btn_gravar.setChecked(ativo)
+        self.btn_gravar.blockSignals(bloqueado)
+        self.btn_gravar.setText("Parar" if ativo else "Gravar")
+
+    def definir_tempo(self, segundos: float) -> None:
+        total = int(segundos)
+        horas, resto = divmod(total, 3600)
+        texto = f"{resto // 60:02d}:{resto % 60:02d}"
+        self.lbl_tempo.setText(f"{horas}:{texto}" if horas else texto)
+
+    def definir_status(self, texto: str) -> None:
+        self.lbl_status.setText(texto)
+        self.lbl_status.setVisible(bool(texto))
+
+
 # --------------------------------------------------------------- controles
 class PainelControles(QWidget):
     """Controles da câmera. Emite comandos em ``comando`` e reflete ``estado_sync``."""
 
     comando = Signal(dict)
     restaurar_padrao = Signal()
+    aplicar_cena = Signal(str)  # nome da cena selecionada
+    salvar_cena = Signal(str)  # cena selecionada ("" = nenhuma): sugestão para o nome
+    excluir_cena = Signal(str)
     abr_alterado = Signal(bool)  # toggle "Qualidade automática (ABR)" (estado local do PC, salvo no perfil)
     audio_dispositivo_alterado = Signal(str)  # nome da saída de áudio escolhida ("" = automático)
 
@@ -356,6 +415,7 @@ class PainelControles(QWidget):
             self._card_zoom(),
             self._card_balanco_branco(),
             self._card_exposicao_manual(),
+            self._card_cenas(),
             self._card_perfil(),
         ):
             raiz.addWidget(card)
@@ -641,6 +701,46 @@ class PainelControles(QWidget):
         self.lbl_exposicao_manual = rotulo_secundario("")
         lay.addWidget(self.lbl_exposicao_manual)
         return card
+
+    def _card_cenas(self) -> QFrame:
+        card, lay = criar_card("Cenas")
+        self.combo_cenas = _combo()
+        self.btn_menu_cenas = QToolButton()
+        self.btn_menu_cenas.setText("⋮")
+        self.btn_menu_cenas.setToolTip("Mais ações da cena")
+        self.btn_menu_cenas.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self.btn_menu_cenas)
+        self.acao_excluir_cena = menu.addAction("Excluir cena")
+        self.acao_excluir_cena.triggered.connect(lambda _=False: self.excluir_cena.emit(self.cena_selecionada()))
+        self.btn_menu_cenas.setMenu(menu)
+        linha = QHBoxLayout()
+        linha.addWidget(self.combo_cenas, 1)
+        linha.addWidget(self.btn_menu_cenas)
+        lay.addLayout(linha)
+        self.btn_aplicar_cena = QPushButton("Aplicar")
+        self.btn_aplicar_cena.clicked.connect(lambda _=False: self.aplicar_cena.emit(self.cena_selecionada()))
+        self.btn_salvar_cena = QPushButton("Salvar")
+        self.btn_salvar_cena.setToolTip("Salva os ajustes atuais como cena (o mesmo nome sobrescreve)")
+        self.btn_salvar_cena.clicked.connect(lambda _=False: self.salvar_cena.emit(self.cena_selecionada()))
+        linha_acoes = QHBoxLayout()
+        linha_acoes.addWidget(self.btn_aplicar_cena)
+        linha_acoes.addWidget(self.btn_salvar_cena)
+        lay.addLayout(linha_acoes)
+        self.definir_cenas([])
+        return card
+
+    def cena_selecionada(self) -> str:
+        return self.combo_cenas.currentData() or ""
+
+    def definir_cenas(self, nomes: list[str], selecionada: str = "") -> None:
+        """Repovoa o seletor de cenas; mantém a seleção se ``selecionada`` não for informada."""
+        alvo = selecionada or self.cena_selecionada()
+        _definir_opcoes(self.combo_cenas, [(n, n) for n in nomes])
+        bloqueado = self.combo_cenas.blockSignals(True)
+        self.combo_cenas.setCurrentIndex(max(self.combo_cenas.findData(alvo), 0 if nomes else -1))
+        self.combo_cenas.blockSignals(bloqueado)
+        self.btn_aplicar_cena.setEnabled(bool(nomes))
+        self.btn_menu_cenas.setEnabled(bool(nomes))
 
     def _card_perfil(self) -> QFrame:
         card, lay = criar_card("Perfil")

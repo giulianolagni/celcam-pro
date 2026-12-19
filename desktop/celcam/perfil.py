@@ -214,21 +214,28 @@ PREFERENCIAS_PADRAO: dict[str, Any] = {
 
 
 class RepositorioPerfis:
-    """Persistência em ``perfil.json`` (``{"versao": 1, "perfis": {chave: {...}}}``)."""
+    """Persistência em ``perfil.json`` (``{"versao": 1, "perfis": {chave: {...}}, "cenas": {nome: {...}}}``).
+
+    ``perfis`` guarda o perfil automático por aparelho; ``cenas``, os perfis nomeados pelo usuário
+    (valem para qualquer aparelho). Arquivos antigos, sem ``cenas``, continuam válidos.
+    """
 
     def __init__(self, diretorio: Path | None = None) -> None:
         self.diretorio = Path(diretorio) if diretorio is not None else diretorio_dados()
         self.arquivo = self.diretorio / "perfil.json"
 
-    def _ler(self) -> dict[str, dict[str, Any]]:
+    def _ler_secao(self, secao: str) -> dict[str, dict[str, Any]]:
         try:
             dados = json.loads(self.arquivo.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
-        perfis = dados.get("perfis") if isinstance(dados, dict) else None
-        if not isinstance(perfis, dict):
+        itens = dados.get(secao) if isinstance(dados, dict) else None
+        if not isinstance(itens, dict):
             return {}
-        return {k: v for k, v in perfis.items() if isinstance(k, str) and isinstance(v, dict)}
+        return {k: v for k, v in itens.items() if isinstance(k, str) and isinstance(v, dict)}
+
+    def _ler(self) -> dict[str, dict[str, Any]]:
+        return self._ler_secao("perfis")
 
     def carregar(self, chave: str) -> dict[str, Any]:
         return dict(self._ler().get(chave, {}))
@@ -246,11 +253,17 @@ class RepositorioPerfis:
             return True
         return self._gravar(perfis)
 
-    def _gravar(self, perfis: dict[str, dict[str, Any]]) -> bool:
+    def _gravar(
+        self, perfis: dict[str, dict[str, Any]], cenas: dict[str, dict[str, Any]] | None = None
+    ) -> bool:
+        """Grava o documento; sem ``cenas``, preserva as que já estão no disco."""
+        if cenas is None:
+            cenas = self._ler_secao("cenas")
+        documento = {"versao": VERSAO_PERFIL, "perfis": perfis, "cenas": cenas}
         try:
             self.diretorio.mkdir(parents=True, exist_ok=True)
             tmp = self.arquivo.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps({"versao": VERSAO_PERFIL, "perfis": perfis}, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.write_text(json.dumps(documento, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(self.arquivo)
             return True
         except OSError:
@@ -302,6 +315,31 @@ class RepositorioPerfis:
             return self.remover(chave)
         return self.salvar(chave, {"pin": pin})
 
+    # --- cenas (perfis nomeados); não interferem no perfil automático
+    def listar_cenas(self) -> list[str]:
+        return sorted(self._ler_secao("cenas"), key=str.casefold)
+
+    def salvar_cena(self, nome: str, estado: dict) -> bool:
+        """Salva o estado atual como cena ``nome`` (sobrescreve); nome ou estado vazio é rejeitado."""
+        nome = nome.strip()
+        prefs = extrair_preferencias(estado)
+        if not nome or not prefs:
+            return False
+        cenas = self._ler_secao("cenas")
+        cenas[nome] = prefs
+        return self._gravar(self._ler(), cenas)
+
+    def excluir_cena(self, nome: str) -> bool:
+        cenas = self._ler_secao("cenas")
+        if cenas.pop(nome, None) is None:
+            return False
+        return self._gravar(self._ler(), cenas)
+
+    def comandos_aplicar_cena(self, nome: str, estado: dict) -> list[dict[str, Any]]:
+        """Mesmo gerador de comandos da reaplicação do perfil automático."""
+        cena = self._ler_secao("cenas").get(nome)
+        return _comandos(cena, estado) if cena else []
+
     # --- preferências globais do aplicativo (não são por aparelho)
     def conectar_automaticamente(self) -> bool:
         """Opção "Conectar automaticamente ao abrir" (padrão: desligada)."""
@@ -310,6 +348,15 @@ class RepositorioPerfis:
     def definir_conectar_automaticamente(self, ativo: bool) -> bool:
         prefs = self.carregar(CHAVE_APP)
         prefs["conectar_automatico"] = bool(ativo)
+        return self.salvar(CHAVE_APP, prefs)
+
+    def atalhos_globais(self) -> bool:
+        """Opção "Atalhos globais (Ctrl+Alt)" (padrão: ligada)."""
+        return bool(self.carregar(CHAVE_APP).get("atalhos_globais", True))
+
+    def definir_atalhos_globais(self, ativo: bool) -> bool:
+        prefs = self.carregar(CHAVE_APP)
+        prefs["atalhos_globais"] = bool(ativo)
         return self.salvar(CHAVE_APP, prefs)
 
     def ultimo_destino(self) -> tuple[str, int] | None:
