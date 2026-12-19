@@ -61,6 +61,14 @@ class ControladorAudio:
         self.reprodutor.ganho = valor
 
     @property
+    def atraso_ms(self) -> int:
+        return self.reprodutor.atraso_ms
+
+    @atraso_ms.setter
+    def atraso_ms(self, valor: int) -> None:
+        self.reprodutor.atraso_ms = valor
+
+    @property
     def noise_gate(self) -> bool:
         return self.reprodutor.noise_gate
 

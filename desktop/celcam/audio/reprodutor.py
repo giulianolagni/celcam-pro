@@ -33,6 +33,14 @@ def nivel_pico(pcm: bytes) -> float:
 
 
 GANHO_MAXIMO = 2.0
+ATRASO_MAXIMO_MS = 500
+PASSO_ATRASO_MS = 10
+
+
+def _normalizar_atraso(ms: int) -> int:
+    """Atraso em ms limitado a 0..500 e arredondado para passos de 10 ms."""
+    ms = min(ATRASO_MAXIMO_MS, max(0, int(round(float(ms)))))
+    return int(round(ms / PASSO_ATRASO_MS)) * PASSO_ATRASO_MS
 
 
 def aplicar_ganho(amostras: np.ndarray, ganho: float) -> np.ndarray:
@@ -61,6 +69,8 @@ class ReprodutorAudio:
         self._nivel_rms = 0.0
         self._ganho = 1.0  # não é zerado em parar(): vale entre conexões
         self._gate: NoiseGate | None = None  # None = desligado; a opção vale entre conexões
+        self._atraso_ms = 0  # compensação A/V; vale entre conexões
+        self._fila_atraso = bytearray()  # PCM retido para atrasar o áudio (só thread de rede)
         self.erro = ""
 
     @property
@@ -75,6 +85,15 @@ class ReprodutorAudio:
     def reiniciar_filtros(self) -> None:
         if self._gate is not None:
             self._gate = NoiseGate()
+
+    @property
+    def atraso_ms(self) -> int:
+        """Atraso do áudio para sincronia com o vídeo (0 a 500 ms, passos de 10 ms)."""
+        return self._atraso_ms
+
+    @atraso_ms.setter
+    def atraso_ms(self, valor: int) -> None:
+        self._atraso_ms = _normalizar_atraso(valor)
 
     @property
     def disponivel(self) -> bool:
@@ -134,25 +153,37 @@ class ReprodutorAudio:
                 log.debug("Falha ao fechar a saída de áudio", exc_info=True)
         with self._trava:
             self._buffer.clear()
+        self._fila_atraso = bytearray()
         self._nivel = 0.0
         self._nivel_rms = 0.0
         self.reiniciar_filtros()
 
+    def _aplicar_atraso(self, pcm: bytes) -> bytes:
+        """Retém PCM até somar ``atraso_ms``; quando o atraso diminui, libera o excedente de imediato."""
+        self._fila_atraso.extend(pcm)
+        alvo = self._atraso_ms * _BYTES_POR_MS
+        liberar = len(self._fila_atraso) - alvo
+        if liberar <= 0:
+            return b""
+        liberar -= liberar % 2  # sempre em amostras inteiras (s16le)
+        saida = bytes(self._fila_atraso[:liberar])
+        del self._fila_atraso[:liberar]
+        return saida
+
     def _processar(self, pcm: bytes) -> bytes:
-        """Ponto único de processamento: bloco -> [noise gate] -> ganho -> [atraso] -> saída."""
+        """Ponto único de processamento: bloco -> [noise gate] -> ganho -> níveis -> [atraso] -> saída."""
         amostras = np.frombuffer(pcm, dtype="<i2", count=len(pcm) // 2)
         gate = self._gate  # leitura única: a UI pode trocar a qualquer momento
         if gate is not None:
             amostras = gate.processar(amostras)
         amostras = aplicar_ganho(amostras, self._ganho)
-        # [atraso futuro]
-        self._nivel_rms, self._nivel = medir_niveis(amostras)
-        return amostras.tobytes()
+        self._nivel_rms, self._nivel = medir_niveis(amostras)  # VU responde sem o atraso
+        return self._aplicar_atraso(amostras.tobytes())
 
     def escrever(self, pcm: bytes) -> None:
         """Processa e enfileira PCM (chamado pela thread de rede); atualiza os níveis."""
         pcm = self._processar(pcm)
-        if self._stream is None:
+        if self._stream is None or not pcm:
             return
         with self._trava:
             self._buffer.extend(pcm)

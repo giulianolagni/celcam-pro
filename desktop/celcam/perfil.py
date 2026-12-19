@@ -195,9 +195,11 @@ def _comandos(alvo: dict[str, Any], estado: dict) -> list[dict[str, Any]]:
 
 
 # Preferências do PC que não existem no estado_sync (preservadas por salvar_estado).
-CHAVES_LOCAIS = ("abr_ativo", "audio_dispositivo", "audio_ganho", "audio_noise_gate")
+CHAVES_LOCAIS = ("abr_ativo", "audio_dispositivo", "audio_ganho", "audio_noise_gate", "audio_atraso_ms")
 GANHO_AUDIO_PADRAO = 100  # em %
 GANHO_AUDIO_MAXIMO = 200
+ATRASO_AUDIO_MAXIMO_MS = 500
+ATRASO_AUDIO_PASSO_MS = 10
 
 PREFERENCIAS_PADRAO: dict[str, Any] = {
     "ev": 0,
@@ -332,6 +334,20 @@ class RepositorioPerfis:
         chave = chave_dispositivo(estado)
         prefs = self.carregar(chave)
         prefs["audio_noise_gate"] = bool(ativo)
+        return self.salvar(chave, prefs)
+
+    def atraso_audio(self, estado: dict | None) -> int:
+        """Atraso do áudio no PC em ms (0 a 500, passos de 10); ausente ou inválido vira 0."""
+        valor = self.carregar(chave_dispositivo(estado)).get("audio_atraso_ms")
+        if isinstance(valor, bool) or not isinstance(valor, (int, float)) or not math.isfinite(valor):
+            return 0
+        valor = min(ATRASO_AUDIO_MAXIMO_MS, max(0, int(round(valor))))
+        return int(round(valor / ATRASO_AUDIO_PASSO_MS)) * ATRASO_AUDIO_PASSO_MS
+
+    def definir_atraso_audio(self, estado: dict | None, ms: int) -> bool:
+        chave = chave_dispositivo(estado)
+        prefs = self.carregar(chave)
+        prefs["audio_atraso_ms"] = min(ATRASO_AUDIO_MAXIMO_MS, max(0, int(ms)))
         return self.salvar(chave, prefs)
 
     def pin_host(self, host: str) -> str:
