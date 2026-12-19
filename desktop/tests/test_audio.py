@@ -13,6 +13,7 @@ import pytest
 import simulador_celular as sim
 from celcam.audio import dispositivos as disp
 from celcam.audio.controlador import ControladorAudio
+from celcam.audio.filtros import NoiseGate
 from celcam.audio.reprodutor import ReprodutorAudio, nivel_pico
 from celcam.perfil import RepositorioPerfis
 from celcam.rede import protocolo as proto
@@ -144,6 +145,123 @@ def test_nivel_pico():
     assert nivel_pico(np.array([32767, -100], dtype="<i2").tobytes()) == pytest.approx(1.0, abs=1e-3)
 
 
+@pytest.mark.parametrize(
+    "ganho, esperado",
+    [
+        (0.0, [0, 0, 0, 0]),
+        (0.5, [500, -500, 15000, -16384]),
+        (1.0, [1000, -1000, 30000, -32768]),
+        (2.0, [2000, -2000, 32767, -32768]),  # satura, sem estouro circular
+    ],
+)
+def test_ganho_aplicado_na_saida(ganho, esperado):
+    r = ReprodutorAudio(SimpleNamespace())
+    r._stream = object()
+    r.ganho = ganho
+    r.escrever(np.array([1000, -1000, 30000, -32768], dtype="<i2").tobytes())
+    saida = bytearray(8)
+    r._callback(saida, 4, None, None)
+    assert np.frombuffer(bytes(saida), dtype="<i2").tolist() == esperado
+
+
+def test_niveis_rms_e_pico():
+    r = ReprodutorAudio(SimpleNamespace())
+    onda = (16384 * np.sin(2 * np.pi * np.arange(960) / 48)).astype("<i2")
+    r.escrever(onda.tobytes())
+    assert r.nivel == pytest.approx(0.5, abs=1e-3)
+    assert r.nivel_rms == pytest.approx(0.5 / np.sqrt(2), abs=1e-3)
+    r.escrever(b"")
+    assert r.nivel == 0.0 and r.nivel_rms == 0.0
+
+
+# ---------------------------------------------------------- atraso A/V
+def test_atraso_retem_pcm_pelo_tempo_configurado():
+    r = ReprodutorAudio(SimpleNamespace())
+    r.atraso_ms = 100  # 100 ms = 9600 bytes a 48 kHz mono s16le
+    bloco_a = np.full(4800, 1000, dtype="<i2").tobytes()
+    bloco_b = np.full(4800, -1000, dtype="<i2").tobytes()
+    assert r._processar(bloco_a) == b""  # ainda dentro da janela de atraso
+    assert r._processar(bloco_b) == bloco_a  # sai exatamente o bloco de 100 ms atrás
+
+
+def test_atraso_normaliza_para_passos_de_10_ms_entre_0_e_500():
+    r = ReprodutorAudio(SimpleNamespace())
+    esperados = {503: 500, 14: 10, 15: 20, -5: 0, 999: 500, 0: 0}
+    for entrada, saida in esperados.items():
+        r.atraso_ms = entrada
+        assert r.atraso_ms == saida, entrada
+
+
+def test_atraso_reduzido_libera_excedente_e_parar_zera_fila():
+    r = ReprodutorAudio(SimpleNamespace())
+    r.atraso_ms = 100
+    r._processar(np.full(9600, 500, dtype="<i2").tobytes())  # 200 ms de entrada: 100 ms retidos
+    r.atraso_ms = 0
+    assert len(r._processar(b"")) == 9600  # reduzir o atraso libera o que estava retido
+    r.atraso_ms = 100
+    r._processar(np.full(4800, 7, dtype="<i2").tobytes())
+    r.parar()
+    assert r._processar(b"") == b""  # parar esvazia a fila (sem eco de conexão anterior)
+
+
+def test_atraso_zero_e_bit_a_bit():
+    r = ReprodutorAudio(SimpleNamespace())
+    pcm = np.random.default_rng(3).integers(-32768, 32768, 960).astype("<i2").tobytes()
+    assert r.atraso_ms == 0 and r._processar(pcm) == pcm
+
+
+# -------------------------------------------------------------- noise gate
+def _tom(amplitude, n=9600):
+    return (amplitude * np.sin(2 * np.pi * np.arange(n) / 48)).astype("<i2")
+
+
+def test_gate_atenua_ruido_abaixo_do_limiar_e_deixa_passar_sinal():
+    ruido = np.random.default_rng(1).integers(-40, 41, 9600).astype("<i2")  # ~ -62 dBFS
+    assert not NoiseGate().processar(ruido).any()
+    tom = _tom(8000)
+    saida = NoiseGate().processar(tom)
+    assert np.array_equal(saida[960:], tom[960:]) and saida.dtype == tom.dtype
+    assert abs(int(saida[13])) < abs(int(tom[13]))  # ataque em rampa
+
+
+def test_gate_sem_descontinuidade_na_fronteira_de_blocos():
+    sinal = np.concatenate([_tom(8000), _tom(40, 24000), _tom(8000)])
+    inteiro = NoiseGate().processar(sinal)
+    gate = NoiseGate()
+    cortes = [0, 7, 340, 1300, 9601, 15000, 33599, sinal.size]
+    fatiado = np.concatenate([gate.processar(sinal[a:b]) for a, b in zip(cortes, cortes[1:])])
+    assert np.array_equal(inteiro, fatiado)
+    assert np.abs(np.diff(NoiseGate().processar(np.full(24000, 8000, dtype="<i2")).astype(int))).max() <= 40
+
+
+def test_gate_estereo_intercalado_usa_o_mesmo_ganho_nos_dois_canais():
+    quadros = np.column_stack([_tom(8000, 960), np.full(960, 30, dtype="<i2")]).reshape(-1)
+    saida = NoiseGate(canais=2).processar(quadros).reshape(-1, 2)
+    assert np.all(saida[480:, 1] == 30)  # canal fraco segue aberto junto com o forte
+
+
+def test_reprodutor_gate_desligado_e_bit_a_bit_e_zera_estado():
+    r = ReprodutorAudio(SimpleNamespace())
+    pcm = np.random.default_rng(2).integers(-32768, 32768, 960).astype("<i2").tobytes()
+    assert r.noise_gate is False and r._processar(pcm) == pcm
+    ruido = _tom(40, 960).tobytes()
+    aberto = _tom(8000, 960).tobytes()
+    r.noise_gate = True
+    for zerar in (r.parar, r.reiniciar_filtros, lambda: (setattr(r, "noise_gate", False), setattr(r, "noise_gate", True))):
+        r._processar(aberto)
+        assert any(r._processar(ruido))  # sustentação mantém aberto
+        zerar()
+        assert not any(r._processar(ruido)) and r.nivel == 0.0 and r.noise_gate
+
+
+def test_controlador_zera_gate_ao_reconectar():
+    c = ControladorAudio(reprodutor=ReprodutorAudio(SimpleNamespace()))
+    c.noise_gate = True
+    c.reprodutor._processar(_tom(8000, 960).tobytes())
+    c._ao_status(True, "")
+    assert not any(c.reprodutor._processar(_tom(40, 960).tobytes()))
+
+
 # ------------------------------------------------------------------ perfil
 def _estado_audio(**audio):
     bloco = {"ativo": False, "mudo": False, "taxa_hz": 48000, "canais": 1}
@@ -179,6 +297,92 @@ def test_perfil_dispositivo_de_audio_sobrevive_a_salvar_estado(tmp_path):
     assert repo.dispositivo_audio(est) == "CABLE Input"
     repo.definir_dispositivo_audio(est, None)
     assert repo.dispositivo_audio(est) is None
+
+
+@pytest.mark.parametrize(
+    "bruto, esperado",
+    [('"abc"', 100), ("true", 100), ("NaN", 100), ("Infinity", 100), ("null", 100), ("-5", 0), ("999", 200), ("150", 150)],
+)
+def test_perfil_limita_ganho_no_carregamento(tmp_path, bruto, esperado):
+    (tmp_path / "perfil.json").write_text(
+        '{"versao": 1, "perfis": {"S24": {"audio_ganho": %s}}}' % bruto, encoding="utf-8"
+    )
+    assert RepositorioPerfis(tmp_path).ganho_audio(_estado_audio()) == esperado
+
+
+def test_perfil_ganho_sobrevive_a_salvar_estado_e_volta_ao_restaurar(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    est = _estado_audio()
+    assert repo.ganho_audio(est) == 100
+    repo.definir_ganho_audio(est, 160)
+    repo.salvar_estado(est)
+    assert repo.ganho_audio(est) == 160
+    repo.comandos_restaurar_padrao(est)
+    assert repo.ganho_audio(est) == 100
+
+
+def test_perfil_noise_gate_padrao_desligado_persiste_e_restaura(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    est = _estado_audio()
+    (tmp_path / "perfil.json").write_text('{"versao": 1, "perfis": {"S24": {"audio_ganho": 120}}}', encoding="utf-8")
+    assert repo.noise_gate_audio(est) is False  # perfil antigo
+    repo.definir_noise_gate_audio(est, True)
+    repo.salvar_estado(est)
+    assert repo.noise_gate_audio(est) is True
+    repo.comandos_restaurar_padrao(est)
+    assert repo.noise_gate_audio(est) is False
+
+
+def test_painel_noise_gate_emite_so_por_acao_do_usuario(app):
+    from celcam.ui.painel_controles import PainelControles
+
+    p = PainelControles()
+    emitidos = []
+    p.audio_noise_gate_alterado.connect(emitidos.append)
+    assert not p.chk_noise_gate.isChecked()
+    p.definir_noise_gate_audio(True)
+    assert p.chk_noise_gate.isChecked() and emitidos == []
+    p.setEnabled(True)  # o painel nasce desabilitado até a conexão
+    p.chk_noise_gate.click()
+    assert emitidos == [False]
+
+
+def test_painel_ganho_emite_so_por_acao_do_usuario(app):
+    from celcam.ui.painel_controles import PainelControles
+
+    p = PainelControles()
+    ganhos = []
+    p.audio_ganho_alterado.connect(ganhos.append)
+    p.definir_ganho_audio(150)
+    assert p.slider_audio_ganho.valor.text() == "150%" and not p.slider_audio_ganho._timer.isActive()
+    p.slider_audio_ganho.slider.setValue(70)
+    p.slider_audio_ganho._timer.timeout.emit()
+    assert ganhos == [70]
+
+
+def test_perfil_atraso_audio_padrao_limita_persiste_e_sobrevive_a_salvar_estado(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    est = _estado_audio()
+    assert repo.atraso_audio(est) == 0
+    repo.definir_atraso_audio(est, 230)
+    repo.salvar_estado(est)
+    assert repo.atraso_audio(est) == 230
+    for bruto, esperado in (('"x"', 0), ("true", 0), ("999", 500), ("233", 230), ("-4", 0)):
+        (tmp_path / "perfil.json").write_text('{"versao": 1, "perfis": {"S24": {"audio_atraso_ms": %s}}}' % bruto, encoding="utf-8")
+        assert repo.atraso_audio(est) == esperado, bruto
+
+
+def test_painel_atraso_reflete_salvo_e_emite_so_por_acao_do_usuario(app):
+    from celcam.ui.painel_controles import PainelControles
+
+    p = PainelControles()
+    atrasos = []
+    p.audio_atraso_alterado.connect(atrasos.append)
+    p.definir_atraso_audio(150)
+    assert p.slider_audio_atraso.valor.text() == "150 ms" and not p.slider_audio_atraso._timer.isActive()
+    p.slider_audio_atraso.slider.setValue(20)
+    p.slider_audio_atraso._timer.timeout.emit()
+    assert atrasos == [200]
 
 
 # ------------------------------------------------------------------- ponte

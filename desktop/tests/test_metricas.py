@@ -1,0 +1,63 @@
+"""Métricas do stream, diagnóstico de rede e preferência do HUD."""
+
+from celcam.perfil import RepositorioPerfis
+from celcam.rede.metricas import DiagnosticoRede, MetricasVideo, classificar_rede, linhas_hud
+from celcam.rede.protocolo import FrameVideo, TipoFrame
+from celcam.video.pipeline import PipelineVideo
+
+
+def test_janela_mede_fps_e_bitrate():
+    agora = [0.0]
+    m = MetricasVideo(lambda: agora[0])
+    for _ in range(30):
+        m.registrar_bytes(12_500)
+        m.registrar_imagem()
+    agora[0] = 0.5
+    m.medir()
+    assert m.fps_real == 0.0  # janela ainda incompleta
+    agora[0] = 1.0
+    m.medir()
+    assert m.fps_real == 30.0
+    assert m.bitrate_real_kbps == 3000.0
+
+
+def test_descartes_ignoram_config_e_reiniciam():
+    pipe = PipelineVideo()
+    pipe.processar(FrameVideo(TipoFrame.CONFIG, 0, 0, b"\x00\x00\x00\x01\x67"))
+    assert pipe.quadros_descartados == 0
+    pipe.processar(FrameVideo(TipoFrame.P, 1, 0, b"\x00\x00\x00\x01\x41"))  # P antes do IDR
+    assert pipe.quadros_descartados == 1
+    pipe.reiniciar()
+    assert pipe.quadros_descartados == 0
+
+
+def test_classificacao_da_rede():
+    assert classificar_rede(20, 30, 30) == "boa"
+    assert classificar_rede(100, 30, 30) == "regular"
+    assert classificar_rede(20, 23, 30) == "regular"
+    assert classificar_rede(300, 30, 30) == "ruim"
+    assert classificar_rede(20, 10, 30) == "ruim"
+
+
+def test_diagnostico_sai_uma_unica_vez():
+    d = DiagnosticoRede()
+    assert d.amostrar(None, 30, 30) is None
+    assert d.amostrar(20, 30, 30) is None
+    assert d.amostrar(20, 30, 30) is None
+    assert d.amostrar(20, 30, 30).startswith("Rede boa")
+    assert d.amostrar(20, 30, 30) is None
+    d.reiniciar()
+    assert d.amostrar(20, 30, 30) is None
+
+
+def test_linhas_do_hud():
+    texto = " | ".join(linhas_hud(29.97, 8000, 42, 3))
+    assert "30.0" in texto and "8000 kbps" in texto and "42 ms" in texto and texto.endswith("3")
+    assert "—" in linhas_hud(None, None, None, 0)[0]
+
+
+def test_preferencia_mostrar_hud(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    assert repo.mostrar_hud() is False
+    assert repo.definir_mostrar_hud(True)
+    assert RepositorioPerfis(tmp_path).mostrar_hud() is True
