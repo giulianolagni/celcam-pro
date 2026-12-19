@@ -40,7 +40,10 @@ Visual de estúdio escuro, limpo e técnico. No Android, cores vêm **sempre de 
 - **Ciclo `docs/TAREFA.md` ↔ `docs/RESULTADO_CLAUDE.md`:** sempre atualizar `docs/RESULTADO_CLAUDE.md` antes de encerrar.
 
 ### Gatilho Rápido: `"executar"` / `"rodar"` / `"executar tudo"`
-O **chat principal roda em `Opus` · `Low`** exclusivamente como coordenador leve; quem executa investigação ou implementação são **subagentes (`Agent`)**, cada um configurado no **`model`** (`haiku` | `sonnet` | `opus`) e **`effort`** (`low` | `medium` | `high` | `max`) declarados em `docs/TAREFA.md` (padrão se omitido: `sonnet` · `medium`).
+- **Execução headless (`claude -p`):** executar a tarefa **diretamente, sem abrir subagentes (`Agent`)**. Ler apenas os `**Arquivos:**` listados na tarefa atual; rodar apenas a `**Validação:**` da etapa (suíte completa, lint/build final, `CONTEXTO_GERAL.md`, `merge --no-ff` e `git push` ficam só na última tarefa do lote). Marcar `[x]` na tarefa em `docs/TAREFA.md`, manter `docs/RESULTADO_CLAUDE.md` em no máximo 10 linhas por atualização e responder em no máximo 3 linhas no terminal.
+- **Roteamento econômico:** nunca usar `opus`; padrão `sonnet / low`, `sonnet / medium` apenas em tarefas críticas e `haiku / low` apenas em tarefas mecânicas e isoladas.
+- **Chat interativo:** roda em `Sonnet` · `Low` como coordenador; subagentes usam o `model`/`effort` declarados em `docs/TAREFA.md` (padrão `sonnet` · `low`).
+- **Economia de tokens:** ler apenas os arquivos indicados em `docs/TAREFA.md` (evitar varreduras amplas), manter respostas de subagentes curtas (5–8 linhas), rodar testes focados por arquivo nas tarefas intermediárias e usar saída compacta (`pytest -q` e `./gradlew test assembleDebug -q`).
 
 Quando o usuário enviar `"executar"`, `"rodar"` ou `"executar tudo"`:
 1. **Ler `docs/TAREFA.md`** e executar com **autonomia total** (sem pedir confirmação):
@@ -48,8 +51,8 @@ Quando o usuário enviar `"executar"`, `"rodar"` ou `"executar tudo"`:
    - **Várias tarefas + `"executar tudo"`:** disparar 1 subagente por tarefa no `model`/`effort` de cada uma. Tarefas independentes rodam em paralelo (usando `isolation: "worktree"` se houver risco de conflito de arquivos) e são integradas na branch de trabalho; tarefas com `Depende de:` aguardam a anterior. Conferir **tarefa por tarefa** contra `git diff --stat` antes do build final para garantir zero perda de alterações.
    - **Várias tarefas + `"executar"` / `"rodar"` (sem `"tudo"`):** ir de **1 em 1** — pegar a primeira tarefa sem `[x]` em `docs/RESULTADO_CLAUDE.md`, disparar 1 subagente, rodar testes focados, fazer commit intermediário limpo na branch, marcar `[x]` em `docs/RESULTADO_CLAUDE.md` e parar. Só fechar passos 2–5 na última tarefa.
 2. **Validação final (1 comando por plataforma):**
-   - Android (em `android/`): `./gradlew test assembleDebug` (com daemon quente; usar `./gradlew --stop` só se der lock no Windows; lembrar que AGP 9 não gera `testReleaseUnitTest`).
-   - Desktop (em `desktop/`): `pytest -v`.
+   - Android (em `android/`): `./gradlew test assembleDebug -q` (com daemon quente; usar `./gradlew --stop` só se der lock no Windows; lembrar que AGP 9 não gera `testReleaseUnitTest`).
+   - Desktop (em `desktop/`): `pytest -q`.
 3. **Git e contexto:** atualizar `docs/CONTEXTO_GERAL.md` no mesmo commit final, fazer `merge --no-ff` da branch (`feat/...`) na `main` e `git push origin main` (se houver remote configurado).
 4. **Dispositivo (opcional):** se o Galaxy S24 estiver no USB (`adb devices`), instalar o APK gerado com `adb install -r`.
 5. **Relatório:** gravar `docs/RESULTADO_CLAUDE.md` com tarefas concluídas, arquivos alterados, testes/builds, hashes de commit/merge, status ADB e seção curta **"Validação física (S24 / PC)"** (3–5 pontos objetivos). Encerrar com `git status` 100% limpo.

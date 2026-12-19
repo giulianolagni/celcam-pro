@@ -12,9 +12,9 @@
 4. **Revisão enxuta:** validar lendo `docs/RESULTADO_CLAUDE.md`; inspecionar diff apenas em erro, ressalva ou risco em módulos críticos (Camera2/H.264/protocolo).
 
 ## Fluxo Obrigatório
-1. Escrever `docs/TAREFA.md` com `Modo: EXECUÇÃO` (ou `AUDITORIA`), `Subagente: <modelo> · <effort>` e `Dependência:` por tarefa.
-2. Manter o chat principal do Claude Code em **`Opus` · `Low`** e orientar `/clear` entre lotes independentes.
-3. Usar `"executar tudo"` para rodar todas as tarefas da madrugada (paralelo nas independentes, sequencial nas dependentes) ou `"executar"` para ir de 1 em 1.
+1. Escrever `docs/TAREFA.md` com `Modo: EXECUÇÃO` (ou `AUDITORIA`), `Subagente: <modelo> · <effort>` (padrão econômico: `Sonnet · Low` para código e `Haiku · Low` para tarefas simples) e `Dependência:` por tarefa, sempre listando os arquivos-alvo para evitar buscas no Claude Code.
+2. Manter o chat principal do Claude Code em **`Sonnet` · `Low`** e orientar `/clear` entre lotes independentes.
+3. Usar `"executar"` (1 em 1) como padrão quando a cota estiver curta, ou `"executar tudo"` para rodar todas as tarefas (paralelo nas independentes, sequencial nas dependentes).
 4. Ler `docs/RESULTADO_CLAUDE.md` ao final e propor o próximo lote.
 
 ---
