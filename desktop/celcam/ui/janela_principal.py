@@ -288,6 +288,7 @@ class JanelaPrincipal(QMainWindow):
         self.painel_controles.abr_alterado.connect(self._ao_abr_alterado)
         self.painel_controles.audio_dispositivo_alterado.connect(self._ao_audio_dispositivo)
         self.painel_controles.audio_ganho_alterado.connect(self._ao_audio_ganho)
+        self.painel_controles.audio_noise_gate_alterado.connect(self._ao_audio_noise_gate)
         self._atualizar_saidas_audio()
         self.painel_controles.restaurar_padrao.connect(self.restaurar_padrao)
         self.painel_controles.aplicar_cena.connect(self.aplicar_cena)
@@ -657,6 +658,7 @@ class JanelaPrincipal(QMainWindow):
                 self.painel_controles.definir_abr(self._abr_ativo)
                 self.audio.selecionar(self.perfis.dispositivo_audio(estado))
                 self._aplicar_ganho_audio(self.perfis.ganho_audio(estado))
+                self._aplicar_noise_gate(self.perfis.noise_gate_audio(estado))
                 self._atualizar_saidas_audio()
             elif not (self._abr_ativo and self.abr.degradado):  # não grava a qualidade degradada pelo ABR
                 self.perfis.salvar_estado(estado)
@@ -683,6 +685,14 @@ class JanelaPrincipal(QMainWindow):
     def _ao_audio_ganho(self, pct: int) -> None:
         self.audio.ganho = pct / 100
         self.perfis.definir_ganho_audio(self._estado, pct)
+
+    def _aplicar_noise_gate(self, ativo: bool) -> None:
+        self.audio.noise_gate = ativo
+        self.painel_controles.definir_noise_gate_audio(ativo)
+
+    def _ao_audio_noise_gate(self, ativo: bool) -> None:
+        self.audio.noise_gate = ativo
+        self.perfis.definir_noise_gate_audio(self._estado, ativo)
 
     def _tratar_audio(self, estado: dict) -> None:
         """Liga/desliga o receptor de áudio (porta 5546) conforme ``audio.ativo`` do ``estado_sync``."""
@@ -749,6 +759,7 @@ class JanelaPrincipal(QMainWindow):
         for cmd in self.perfis.comandos_restaurar_padrao(self._estado):
             self.enviar_comando(cmd)
         self._aplicar_ganho_audio(100)
+        self._aplicar_noise_gate(False)
 
     # ------------------------------------------------------------------ cenas
     def _atualizar_cenas(self, selecionada: str = "") -> None:

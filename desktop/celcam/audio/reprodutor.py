@@ -15,6 +15,7 @@ import numpy as np
 
 from ..rede.protocolo import CANAIS_AUDIO, TAXA_AUDIO_HZ
 from .dispositivos import DispositivoSaida, importar_sounddevice
+from .filtros import NoiseGate
 
 log = logging.getLogger(__name__)
 
@@ -59,7 +60,21 @@ class ReprodutorAudio:
         self._nivel = 0.0
         self._nivel_rms = 0.0
         self._ganho = 1.0  # não é zerado em parar(): vale entre conexões
+        self._gate: NoiseGate | None = None  # None = desligado; a opção vale entre conexões
         self.erro = ""
+
+    @property
+    def noise_gate(self) -> bool:
+        return self._gate is not None
+
+    @noise_gate.setter
+    def noise_gate(self, ativo: bool) -> None:
+        if bool(ativo) != self.noise_gate:  # instância nova: estado zerado e troca atômica entre threads
+            self._gate = NoiseGate() if ativo else None
+
+    def reiniciar_filtros(self) -> None:
+        if self._gate is not None:
+            self._gate = NoiseGate()
 
     @property
     def disponivel(self) -> bool:
@@ -121,11 +136,14 @@ class ReprodutorAudio:
             self._buffer.clear()
         self._nivel = 0.0
         self._nivel_rms = 0.0
+        self.reiniciar_filtros()
 
     def _processar(self, pcm: bytes) -> bytes:
         """Ponto único de processamento: bloco -> [noise gate] -> ganho -> [atraso] -> saída."""
         amostras = np.frombuffer(pcm, dtype="<i2", count=len(pcm) // 2)
-        # [noise gate futuro]
+        gate = self._gate  # leitura única: a UI pode trocar a qualquer momento
+        if gate is not None:
+            amostras = gate.processar(amostras)
         amostras = aplicar_ganho(amostras, self._ganho)
         # [atraso futuro]
         self._nivel_rms, self._nivel = medir_niveis(amostras)
