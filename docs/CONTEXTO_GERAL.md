@@ -1,6 +1,13 @@
 # CelCam Pro — Contexto Geral
 
-Versão atual: 1.6.0 (versionCode 9). Branch de trabalho: `feat/v1.6.0-seguranca-conexao`.
+Versão atual: desktop 1.6.1; Android 1.6.0 (versionCode 9). Branch de trabalho: `feat/v1.6.1-captura-cenas-atalhos`.
+
+## Captura, cenas e atalhos (v1.6.1, só Desktop)
+
+- Modo privacidade "Volto já": pausa o vídeo (o áudio continua), pela janela ou bandeja.
+- `video/gravador.py`: gravação MP4 e foto em `~/Videos/CelCamPro` e `~/Pictures/CelCamPro`.
+- Cenas nomeadas na chave `cenas` do `perfil.json` (`perfil.py`).
+- `ui/atalhos_globais.py`: Ctrl+Alt+C/M/P/U no Windows, com toggle em "Opções" (ligado por padrão).
 
 ## Segurança e conexão (v1.6.0)
 - Autenticação por PIN de 6 dígitos (`autenticar` em 5545, timeout 5 s) para conexões Wi-Fi; loopback (`127.0.0.1` / `adb forward`) é isento.
