@@ -11,6 +11,7 @@ Consome ``FrameVideo`` do protocolo (Annex-B) e devolve imagens RGB. Regras:
 from __future__ import annotations
 
 import logging
+import sys
 from dataclasses import dataclass
 
 import av
@@ -19,6 +20,41 @@ import numpy as np
 from ..rede.protocolo import FrameVideo, TipoFrame
 
 log = logging.getLogger(__name__)
+
+
+def dispositivos_hw_candidatos(plataforma: str | None = None) -> tuple[str, ...]:
+    """Ordem de backends de decodificação por GPU para a plataforma."""
+    plat = plataforma or sys.platform
+    if plat.startswith("win"):
+        return ("d3d11va", "dxva2", "cuda")
+    if plat.startswith("linux"):
+        return ("vaapi", "cuda", "vdpau")
+    if plat == "darwin":
+        return ("videotoolbox",)
+    return ()
+
+
+def _criar_contexto_hw(candidatos: tuple[str, ...]) -> tuple[av.CodecContext, str] | None:
+    """Tenta criar um ``CodecContext`` H.264 com aceleração por GPU. Retorna ``None`` se indisponível."""
+    try:
+        from av.codec.hwaccel import HWAccel, hwdevices_available
+    except ImportError:
+        return None
+    try:
+        disponiveis = set(hwdevices_available())
+    except Exception:  # noqa: BLE001
+        return None
+    for dev in candidatos:
+        if dev not in disponiveis:
+            continue
+        try:
+            hw = HWAccel(device_type=dev, allow_software_fallback=True)
+            ctx = av.CodecContext.create("h264", "r", hwaccel=hw)
+            ctx.flags |= av.codec.context.Flags.low_delay
+            return ctx, dev
+        except Exception as e:  # noqa: BLE001
+            log.debug("Falha ao inicializar decodificador GPU (%s): %s", dev, e)
+    return None
 
 
 def _contem_sps(payload: bytes) -> bool:
@@ -41,12 +77,20 @@ class FrameDecodificado:
 
 
 class DecodificadorH264:
-    def __init__(self) -> None:
+    def __init__(self, *, usar_gpu: bool = True) -> None:
+        self._usar_gpu = usar_gpu
+        self._hw_falhou = False
+        self._aceleracao_hw: str | None = None
         self._ctx: av.CodecContext | None = None
         self._config: bytes | None = None  # último SPS/PPS recebido
         self._aguardando_idr = True
         self.frames_decodificados = 0
         self.erros = 0
+
+    @property
+    def aceleracao_hw(self) -> str | None:
+        """Backend de GPU ativo (ex.: ``'d3d11va'``) ou ``None`` quando em CPU."""
+        return self._aceleracao_hw
 
     # ------------------------------------------------------------------ API
     def decodificar(self, frame: FrameVideo) -> list[FrameDecodificado]:
@@ -78,9 +122,17 @@ class DecodificadorH264:
 
     # -------------------------------------------------------------- interno
     def _recriar_contexto(self) -> None:
+        self._aceleracao_hw = None
+        if self._usar_gpu and not self._hw_falhou:
+            hw = _criar_contexto_hw(dispositivos_hw_candidatos())
+            if hw is not None:
+                self._ctx, self._aceleracao_hw = hw
+                self._aguardando_idr = True
+                log.info("Decodificador H.264 usando GPU (%s)", self._aceleracao_hw)
+                return
         ctx = av.CodecContext.create("h264", "r")
         ctx.thread_type = "SLICE"  # sem frame-threading: evita latência extra
-        ctx.thread_count = 1
+        ctx.thread_count = 0
         ctx.flags |= av.codec.context.Flags.low_delay
         self._ctx = ctx
         self._aguardando_idr = True
@@ -98,7 +150,15 @@ class DecodificadorH264:
             return saida
         except (av.error.FFmpegError, ValueError) as e:
             self.erros += 1
-            log.warning("Falha ao decodificar H.264 (%s); aguardando novo IDR", e)
+            if self._aceleracao_hw is not None:
+                log.warning(
+                    "Falha na decodificação GPU (%s: %s); alternando para CPU",
+                    self._aceleracao_hw,
+                    e,
+                )
+                self._hw_falhou = True
+            else:
+                log.warning("Falha ao decodificar H.264 (%s); aguardando novo IDR", e)
             # mantém a config para o próximo IDR, mas recria o contexto
             self._recriar_contexto()
             if self._config:

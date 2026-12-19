@@ -22,6 +22,11 @@ from typing import Callable
 
 import numpy as np
 
+try:
+    import av as _av
+except ImportError:  # pragma: no cover - fallback NumPy quando PyAV não está disponível
+    _av = None  # type: ignore[assignment]
+
 log = logging.getLogger(__name__)
 
 NOME_SHM = "Global\\CelCamPro_MFVCam_Shm"
@@ -49,13 +54,9 @@ assert struct.calcsize(FORMATO_CABECALHO) == TAMANHO_CABECALHO
 # --------------------------------------------------------------------------- conversão
 
 
-def rgb_para_nv12(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """RGB (H x W x 3 uint8, H e W pares) -> (plano Y H x W, plano UV intercalado H/2 x W). BT.601 limitado."""
-    if rgb.ndim != 3 or rgb.shape[2] != 3:
-        raise ValueError("imagem RGB esperada (altura x largura x 3)")
+def _rgb_para_nv12_numpy(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Fallback NumPy puro para RGB -> NV12 (BT.601 limitado)."""
     alt, larg = rgb.shape[:2]
-    if alt % 2 or larg % 2 or alt < 2 or larg < 2:
-        raise ValueError("largura e altura devem ser pares")
     p = rgb.astype(np.int32)
     r, g, b = p[..., 0], p[..., 1], p[..., 2]
     y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16
@@ -73,6 +74,23 @@ def rgb_para_nv12(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         np.clip(y, 16, 235).astype(np.uint8),
         np.clip(uv, 16, 240).astype(np.uint8),
     )
+
+
+def rgb_para_nv12(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """RGB (H x W x 3 uint8, H e W pares) -> (plano Y H x W, plano UV intercalado H/2 x W). BT.601 limitado."""
+    if rgb.ndim != 3 or rgb.shape[2] != 3:
+        raise ValueError("imagem RGB esperada (altura x largura x 3)")
+    alt, larg = rgb.shape[:2]
+    if alt % 2 or larg % 2 or alt < 2 or larg < 2:
+        raise ValueError("largura e altura devem ser pares")
+    if _av is not None:
+        rgb_c = np.ascontiguousarray(rgb, dtype=np.uint8)
+        frame = _av.VideoFrame.from_ndarray(rgb_c, format="rgb24").reformat(format="nv12")
+        p0, p1 = frame.planes[0], frame.planes[1]
+        y = np.frombuffer(p0, dtype=np.uint8).reshape(alt, p0.line_size)[:, :larg]
+        uv = np.frombuffer(p1, dtype=np.uint8).reshape(alt // 2, p1.line_size)[:, :larg]
+        return np.ascontiguousarray(y), np.ascontiguousarray(uv)
+    return _rgb_para_nv12_numpy(rgb)
 
 
 # --------------------------------------------------------------------------- cabeçalho
