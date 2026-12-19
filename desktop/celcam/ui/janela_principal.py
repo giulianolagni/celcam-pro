@@ -39,6 +39,7 @@ from ..rede import protocolo as proto
 from ..rede.abr import ControladorABR, alvo_de_estado
 from ..rede.cliente import CONECTADO, DESCONECTADO, ClienteCelCam
 from ..rede.descoberta import DispositivoWifi
+from ..rede.metricas import DiagnosticoRede, linhas_hud
 from ..rede.ponte_adb import EstadoAdb
 from ..video.gravador import Gravador, salvar_snapshot
 from ..video.pipeline import PipelineVideo
@@ -149,6 +150,7 @@ class JanelaPrincipal(QMainWindow):
         self._fps_webcam = _FPS_WEBCAM_PADRAO
         self.perfis = perfis or RepositorioPerfis()
         self.abr = ControladorABR()
+        self.diagnostico = DiagnosticoRede()
         self.audio = ControladorAudio()
         self.gravador = Gravador()
         self._abr_ativo = False
@@ -361,6 +363,23 @@ class JanelaPrincipal(QMainWindow):
         self._acao_atalhos.toggled.connect(self._ao_atalhos_globais)
         menu.addAction(self._acao_atalhos)
         self._aplicar_atalhos_globais(self._acao_atalhos.isChecked())
+        self._acao_hud = QAction("Mostrar estatísticas sobre o preview", menu, checkable=True)
+        self._acao_hud.setChecked(self.perfis.mostrar_hud())
+        self._acao_hud.toggled.connect(self._ao_mostrar_hud)
+        menu.addAction(self._acao_hud)
+
+    def _ao_mostrar_hud(self, ativo: bool) -> None:
+        self.perfis.definir_mostrar_hud(ativo)
+        self._atualizar_hud()
+
+    def _atualizar_hud(self) -> None:
+        if not (self._acao_hud.isChecked() and self._adaptador and self._conexao_texto == CONECTADO):
+            self.preview.definir_hud(None)
+            return
+        pipe, cliente = self._adaptador.pipeline, self._adaptador.cliente
+        self.preview.definir_hud(
+            linhas_hud(pipe.fps_real, pipe.bitrate_real_kbps, cliente.latencia_ms, pipe.quadros_descartados)
+        )
 
     def _ao_conectar_automaticamente(self, ativo: bool) -> None:
         self.perfis.definir_conectar_automaticamente(ativo)
@@ -563,6 +582,7 @@ class JanelaPrincipal(QMainWindow):
         self._porta_audio = porta_audio
         self._perfil_reaplicado = False
         self.abr.reiniciar()
+        self.diagnostico.reiniciar()
         self.preview.limpar_imagem("Conectando…", f"{host}:{porta_controle}")
         adaptador.conectar()
 
@@ -950,6 +970,11 @@ class JanelaPrincipal(QMainWindow):
             pipe.fps_real if pipe and conectado else None,
             conectado,
         )
+        self._atualizar_hud()
+        if pipe and cliente and conectado:
+            texto = self.diagnostico.amostrar(cliente.latencia_ms, pipe.fps_real, self._fps_webcam)
+            if texto:
+                self.statusBar().showMessage(texto, 8000)
 
     # ----------------------------------------------------------- encerramento
     def closeEvent(self, evento: QCloseEvent) -> None:  # noqa: N802

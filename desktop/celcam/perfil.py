@@ -405,6 +405,15 @@ class RepositorioPerfis:
         prefs["atalhos_globais"] = bool(ativo)
         return self.salvar(CHAVE_APP, prefs)
 
+    def mostrar_hud(self) -> bool:
+        """Opção "Mostrar estatísticas sobre o preview" (padrão: desligada)."""
+        return bool(self.carregar(CHAVE_APP).get("mostrar_hud", False))
+
+    def definir_mostrar_hud(self, ativo: bool) -> bool:
+        prefs = self.carregar(CHAVE_APP)
+        prefs["mostrar_hud"] = bool(ativo)
+        return self.salvar(CHAVE_APP, prefs)
+
     def ultimo_destino(self) -> tuple[str, int] | None:
         """Último IP/host e porta de controle conectados com sucesso (``None`` se nunca conectou)."""
         prefs = self.carregar(CHAVE_APP)
