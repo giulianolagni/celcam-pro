@@ -2,8 +2,8 @@
 
 Orquestra: conexão (USB/ADB, Wi-Fi mDNS, IP manual), loop de vídeo
 (``DecodificadorH264 -> ProcessadorFrame -> WebcamVirtual`` + preview), controles,
-atalhos (``C`` inverter, ``M`` espelhar, ``G`` grid, ``D`` dim), banner da webcam
-virtual e barra de telemetria.
+atalhos (``C`` inverter, ``M`` espelhar, ``G`` grid, ``D`` dim; globais no Windows com
+Ctrl+Alt+``C``/``M``/``P``/``U``), banner da webcam virtual e barra de telemetria.
 """
 
 from __future__ import annotations
@@ -46,6 +46,7 @@ from ..video.processador import ALTURA_PADRAO, LARGURA_PADRAO, ProcessadorFrame
 from ..video import ativacao_webcam
 from ..video.webcam_virtual import EstadoWebcam, StatusWebcam, WebcamVirtual
 from . import tema
+from .atalhos_globais import AtalhosGlobais
 from .painel_atualizacao import PainelAtualizacao
 from .painel_controles import PainelCaptura, PainelConexao, PainelControles, rotulo_numero
 from .ponte_qt import AdaptadorCliente, PonteServicos
@@ -307,6 +308,36 @@ class JanelaPrincipal(QMainWindow):
             atalho = QShortcut(QKeySequence(tecla), self)
             atalho.setContext(Qt.ShortcutContext.WindowShortcut)
             atalho.activated.connect(acao)
+        self.atalhos_globais = AtalhosGlobais(
+            {
+                "inverter_camera": p.inverter_camera,
+                "espelho": lambda: p.alternar_espelho("horizontal"),
+                "pausar": lambda: self.definir_pausado(not self._pausado),
+                "mudo": self.alternar_mudo,
+            }
+        )
+        QApplication.instance().aboutToQuit.connect(self._liberar_atalhos_globais)
+
+    def alternar_mudo(self) -> None:
+        """Mesmo comando do botão de mudo do card Áudio (sem canal de áudio: não faz nada)."""
+        audio = proto.ler_audio(self._estado)
+        if audio.suportado:
+            self._ao_comando_usuario(proto.cmd_config_audio(mudo=not audio.mudo))
+
+    def _ao_atalhos_globais(self, ativo: bool) -> None:
+        self.perfis.definir_atalhos_globais(ativo)
+        self._aplicar_atalhos_globais(ativo)
+
+    def _aplicar_atalhos_globais(self, ativo: bool) -> None:
+        if not ativo:
+            self.atalhos_globais.desativar()
+            return
+        falhas = self.atalhos_globais.ativar()
+        if falhas:
+            self.statusBar().showMessage(f"Atalhos globais indisponíveis: {', '.join(falhas)}", 8000)
+
+    def _liberar_atalhos_globais(self) -> None:
+        self.atalhos_globais.desativar()
 
     # ---------------------------------------------------------- opções/início
     def _montar_opcoes(self) -> None:
@@ -321,6 +352,12 @@ class JanelaPrincipal(QMainWindow):
         self._acao_iniciar_windows.toggled.connect(self._ao_iniciar_com_windows)
         menu.addAction(self._acao_conectar_auto)
         menu.addAction(self._acao_iniciar_windows)
+        self._acao_atalhos = QAction("Atalhos globais (Ctrl+Alt+C, M, P, U)", menu, checkable=True)
+        self._acao_atalhos.setChecked(self.perfis.atalhos_globais())
+        self._acao_atalhos.setEnabled(self.atalhos_globais.disponivel)
+        self._acao_atalhos.toggled.connect(self._ao_atalhos_globais)
+        menu.addAction(self._acao_atalhos)
+        self._aplicar_atalhos_globais(self._acao_atalhos.isChecked())
 
     def _ao_conectar_automaticamente(self, ativo: bool) -> None:
         self.perfis.definir_conectar_automaticamente(ativo)
@@ -883,6 +920,7 @@ class JanelaPrincipal(QMainWindow):
     def closeEvent(self, evento: QCloseEvent) -> None:  # noqa: N802
         if not self._encerrando:
             self._encerrando = True
+            self._liberar_atalhos_globais()
             self._timer_telemetria.stop()
             self._timer_audio.stop()
             self._encerrar_adaptador()

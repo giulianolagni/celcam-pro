@@ -350,6 +350,15 @@ class RepositorioPerfis:
         prefs["conectar_automatico"] = bool(ativo)
         return self.salvar(CHAVE_APP, prefs)
 
+    def atalhos_globais(self) -> bool:
+        """Opção "Atalhos globais (Ctrl+Alt)" (padrão: ligada)."""
+        return bool(self.carregar(CHAVE_APP).get("atalhos_globais", True))
+
+    def definir_atalhos_globais(self, ativo: bool) -> bool:
+        prefs = self.carregar(CHAVE_APP)
+        prefs["atalhos_globais"] = bool(ativo)
+        return self.salvar(CHAVE_APP, prefs)
+
     def ultimo_destino(self) -> tuple[str, int] | None:
         """Último IP/host e porta de controle conectados com sucesso (``None`` se nunca conectou)."""
         prefs = self.carregar(CHAVE_APP)
