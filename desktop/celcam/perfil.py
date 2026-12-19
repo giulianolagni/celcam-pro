@@ -195,7 +195,7 @@ def _comandos(alvo: dict[str, Any], estado: dict) -> list[dict[str, Any]]:
 
 
 # Preferências do PC que não existem no estado_sync (preservadas por salvar_estado).
-CHAVES_LOCAIS = ("abr_ativo", "audio_dispositivo", "audio_ganho")
+CHAVES_LOCAIS = ("abr_ativo", "audio_dispositivo", "audio_ganho", "audio_noise_gate")
 GANHO_AUDIO_PADRAO = 100  # em %
 GANHO_AUDIO_MAXIMO = 200
 
@@ -214,6 +214,7 @@ PREFERENCIAS_PADRAO: dict[str, Any] = {
     "audio_ativo": False,
     "audio_mudo": False,
     "audio_ganho": GANHO_AUDIO_PADRAO,
+    "audio_noise_gate": False,
 }
 
 
@@ -321,6 +322,16 @@ class RepositorioPerfis:
         chave = chave_dispositivo(estado)
         prefs = self.carregar(chave)
         prefs["audio_ganho"] = _limitar(pct, 0, GANHO_AUDIO_MAXIMO)
+        return self.salvar(chave, prefs)
+
+    def noise_gate_audio(self, estado: dict | None) -> bool:
+        """Toggle do Noise Gate no PC; ausente ou inválido vira desligado."""
+        return self.carregar(chave_dispositivo(estado)).get("audio_noise_gate") is True
+
+    def definir_noise_gate_audio(self, estado: dict | None, ativo: bool) -> bool:
+        chave = chave_dispositivo(estado)
+        prefs = self.carregar(chave)
+        prefs["audio_noise_gate"] = bool(ativo)
         return self.salvar(chave, prefs)
 
     def pin_host(self, host: str) -> str:

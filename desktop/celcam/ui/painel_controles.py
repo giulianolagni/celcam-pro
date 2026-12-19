@@ -11,6 +11,7 @@ from typing import Callable
 
 from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -396,6 +397,7 @@ class PainelControles(QWidget):
     abr_alterado = Signal(bool)  # toggle "Qualidade automática (ABR)" (estado local do PC, salvo no perfil)
     audio_dispositivo_alterado = Signal(str)  # nome da saída de áudio escolhida ("" = automático)
     audio_ganho_alterado = Signal(int)  # ganho do áudio no PC, em %
+    audio_noise_gate_alterado = Signal(bool)  # redução de ruído no PC (salva no perfil)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -570,6 +572,10 @@ class PainelControles(QWidget):
         self.slider_audio_ganho.definir_valor(100)
         self.slider_audio_ganho.valor_confirmado.connect(self.audio_ganho_alterado)
         lay.addWidget(self.slider_audio_ganho)
+        self.chk_noise_gate = QCheckBox("Redução de ruído (Noise Gate)")
+        self.chk_noise_gate.setToolTip("Silencia o ruído de fundo quando ninguém está falando.")
+        self.chk_noise_gate.toggled.connect(self.audio_noise_gate_alterado)
+        lay.addWidget(self.chk_noise_gate)
         self.lbl_audio_status = rotulo_secundario("")
         self.lbl_audio_dica = rotulo_secundario("")
         self.lbl_audio_dica.hide()
@@ -800,6 +806,12 @@ class PainelControles(QWidget):
         """Reflete o ganho salvo sem emitir ``audio_ganho_alterado``."""
         self.slider_audio_ganho._timer.stop()  # descarta um ajuste pendente do aparelho anterior
         self.slider_audio_ganho.definir_valor(pct)
+
+    def definir_noise_gate_audio(self, ativo: bool) -> None:
+        """Reflete a opção salva sem emitir ``audio_noise_gate_alterado``."""
+        bloqueado = self.chk_noise_gate.blockSignals(True)
+        self.chk_noise_gate.setChecked(bool(ativo))
+        self.chk_noise_gate.blockSignals(bloqueado)
 
     def definir_nivel_audio(self, nivel: float, status: str = "", rms: float | None = None) -> None:
         """Pico (0 a 1) no texto, RMS na barra VU (sem ``rms``, usa o pico) e status do áudio."""

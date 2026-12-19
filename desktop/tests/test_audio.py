@@ -13,6 +13,7 @@ import pytest
 import simulador_celular as sim
 from celcam.audio import dispositivos as disp
 from celcam.audio.controlador import ControladorAudio
+from celcam.audio.filtros import NoiseGate
 from celcam.audio.reprodutor import ReprodutorAudio, nivel_pico
 from celcam.perfil import RepositorioPerfis
 from celcam.rede import protocolo as proto
@@ -173,6 +174,58 @@ def test_niveis_rms_e_pico():
     assert r.nivel == 0.0 and r.nivel_rms == 0.0
 
 
+# -------------------------------------------------------------- noise gate
+def _tom(amplitude, n=9600):
+    return (amplitude * np.sin(2 * np.pi * np.arange(n) / 48)).astype("<i2")
+
+
+def test_gate_atenua_ruido_abaixo_do_limiar_e_deixa_passar_sinal():
+    ruido = np.random.default_rng(1).integers(-40, 41, 9600).astype("<i2")  # ~ -62 dBFS
+    assert not NoiseGate().processar(ruido).any()
+    tom = _tom(8000)
+    saida = NoiseGate().processar(tom)
+    assert np.array_equal(saida[960:], tom[960:]) and saida.dtype == tom.dtype
+    assert abs(int(saida[13])) < abs(int(tom[13]))  # ataque em rampa
+
+
+def test_gate_sem_descontinuidade_na_fronteira_de_blocos():
+    sinal = np.concatenate([_tom(8000), _tom(40, 24000), _tom(8000)])
+    inteiro = NoiseGate().processar(sinal)
+    gate = NoiseGate()
+    cortes = [0, 7, 340, 1300, 9601, 15000, 33599, sinal.size]
+    fatiado = np.concatenate([gate.processar(sinal[a:b]) for a, b in zip(cortes, cortes[1:])])
+    assert np.array_equal(inteiro, fatiado)
+    assert np.abs(np.diff(NoiseGate().processar(np.full(24000, 8000, dtype="<i2")).astype(int))).max() <= 40
+
+
+def test_gate_estereo_intercalado_usa_o_mesmo_ganho_nos_dois_canais():
+    quadros = np.column_stack([_tom(8000, 960), np.full(960, 30, dtype="<i2")]).reshape(-1)
+    saida = NoiseGate(canais=2).processar(quadros).reshape(-1, 2)
+    assert np.all(saida[480:, 1] == 30)  # canal fraco segue aberto junto com o forte
+
+
+def test_reprodutor_gate_desligado_e_bit_a_bit_e_zera_estado():
+    r = ReprodutorAudio(SimpleNamespace())
+    pcm = np.random.default_rng(2).integers(-32768, 32768, 960).astype("<i2").tobytes()
+    assert r.noise_gate is False and r._processar(pcm) == pcm
+    ruido = _tom(40, 960).tobytes()
+    aberto = _tom(8000, 960).tobytes()
+    r.noise_gate = True
+    for zerar in (r.parar, r.reiniciar_filtros, lambda: (setattr(r, "noise_gate", False), setattr(r, "noise_gate", True))):
+        r._processar(aberto)
+        assert any(r._processar(ruido))  # sustentação mantém aberto
+        zerar()
+        assert not any(r._processar(ruido)) and r.nivel == 0.0 and r.noise_gate
+
+
+def test_controlador_zera_gate_ao_reconectar():
+    c = ControladorAudio(reprodutor=ReprodutorAudio(SimpleNamespace()))
+    c.noise_gate = True
+    c.reprodutor._processar(_tom(8000, 960).tobytes())
+    c._ao_status(True, "")
+    assert not any(c.reprodutor._processar(_tom(40, 960).tobytes()))
+
+
 # ------------------------------------------------------------------ perfil
 def _estado_audio(**audio):
     bloco = {"ativo": False, "mudo": False, "taxa_hz": 48000, "canais": 1}
@@ -230,6 +283,32 @@ def test_perfil_ganho_sobrevive_a_salvar_estado_e_volta_ao_restaurar(tmp_path):
     assert repo.ganho_audio(est) == 160
     repo.comandos_restaurar_padrao(est)
     assert repo.ganho_audio(est) == 100
+
+
+def test_perfil_noise_gate_padrao_desligado_persiste_e_restaura(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    est = _estado_audio()
+    (tmp_path / "perfil.json").write_text('{"versao": 1, "perfis": {"S24": {"audio_ganho": 120}}}', encoding="utf-8")
+    assert repo.noise_gate_audio(est) is False  # perfil antigo
+    repo.definir_noise_gate_audio(est, True)
+    repo.salvar_estado(est)
+    assert repo.noise_gate_audio(est) is True
+    repo.comandos_restaurar_padrao(est)
+    assert repo.noise_gate_audio(est) is False
+
+
+def test_painel_noise_gate_emite_so_por_acao_do_usuario(app):
+    from celcam.ui.painel_controles import PainelControles
+
+    p = PainelControles()
+    emitidos = []
+    p.audio_noise_gate_alterado.connect(emitidos.append)
+    assert not p.chk_noise_gate.isChecked()
+    p.definir_noise_gate_audio(True)
+    assert p.chk_noise_gate.isChecked() and emitidos == []
+    p.setEnabled(True)  # o painel nasce desabilitado até a conexão
+    p.chk_noise_gate.click()
+    assert emitidos == [False]
 
 
 def test_painel_ganho_emite_so_por_acao_do_usuario(app):
