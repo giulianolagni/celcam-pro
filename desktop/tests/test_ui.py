@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication
 from celcam.rede import protocolo as p
 from celcam.ui import tema
 from celcam.ui.janela_principal import JanelaPrincipal, formatar_telemetria
-from celcam.ui.painel_controles import PainelConexao, PainelControles
+from celcam.ui.painel_controles import PainelCaptura, PainelConexao, PainelControles
 from celcam.ui.preview_widget import PreviewWidget
 from celcam.video.webcam_virtual import EstadoWebcam, StatusWebcam
 
@@ -162,6 +162,20 @@ def test_atalhos_de_acao_do_painel(app):
         {"tipo": "alternar_grid"},
         {"tipo": "config_dim", "ligado": True},
     ]
+
+
+def test_status_captura_com_caminho_longo_nao_estoura_o_painel(app):
+    painel = PainelCaptura()
+    largura_base = painel.minimumSizeHint().width()
+    caminho = r"C:\Users\giuli\Pictures\CelCamPro\CelCamPro_20261220_193918_com_nome_muito_longo.png"
+    texto = f"Foto salva: {caminho.rsplit(chr(92), 1)[-1]}"
+    painel.definir_status(texto, caminho)
+    assert painel.minimumSizeHint().width() <= largura_base
+    assert painel.lbl_status.toolTip() == caminho
+    assert painel.lbl_status.text() == texto
+    painel.definir_status(caminho)  # assinatura antiga: tooltip recebe o próprio texto
+    assert painel.minimumSizeHint().width() <= largura_base
+    assert painel.lbl_status.toolTip() == caminho
 
 
 def test_painel_conexao_ip_manual_valido_e_invalido(app):
