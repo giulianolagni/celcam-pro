@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSlider,
     QToolButton,
     QVBoxLayout,
@@ -72,6 +73,7 @@ def rotulo_secundario(texto: str = "") -> QLabel:
     r = QLabel(texto)
     r.setProperty("secundario", True)
     r.setWordWrap(True)
+    r.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     return r
 
 
@@ -381,8 +383,9 @@ class PainelCaptura(QWidget):
         texto = f"{resto // 60:02d}:{resto % 60:02d}"
         self.lbl_tempo.setText(f"{horas}:{texto}" if horas else texto)
 
-    def definir_status(self, texto: str) -> None:
+    def definir_status(self, texto: str, dica: str = "") -> None:
         self.lbl_status.setText(texto)
+        self.lbl_status.setToolTip(dica or texto)
         self.lbl_status.setVisible(bool(texto))
 
 

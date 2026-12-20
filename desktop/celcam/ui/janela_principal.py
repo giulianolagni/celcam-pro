@@ -124,7 +124,7 @@ class JanelaPrincipal(QMainWindow):
     _webcam_atualizada = Signal(object)  # StatusWebcam (emitido por thread auxiliar)
     _ativacao_concluida = Signal(object)  # ResultadoAtivacao (emitido por thread auxiliar)
     _atualizacao_evento = Signal(object)  # EventoAtualizacao (emitido pela thread do atualizador)
-    _foto_concluida = Signal(str)  # mensagem de resultado (emitida pela thread da foto)
+    _foto_concluida = Signal(str, str)  # mensagem de resultado e dica (emitidas pela thread da foto)
 
     def __init__(
         self,
@@ -493,7 +493,7 @@ class JanelaPrincipal(QMainWindow):
             self.gravador.adicionar(pipeline.ultimo_quadro)  # começa mesmo com a imagem parada (pausa)
         self.painel_captura.definir_gravando(True)
         self.painel_captura.definir_tempo(0)
-        self.painel_captura.definir_status(f"Gravando em {caminho}")
+        self.painel_captura.definir_status(f"Gravando em {caminho.name}", str(caminho))
         self._timer_gravacao.start()
 
     def _parar_gravacao(self) -> None:
@@ -508,7 +508,7 @@ class JanelaPrincipal(QMainWindow):
         elif caminho is None:
             self.painel_captura.definir_status("Gravação sem nenhum frame; nada foi salvo.")
         else:
-            self.painel_captura.definir_status(f"Vídeo salvo em {caminho}")
+            self.painel_captura.definir_status(f"Vídeo salvo em {caminho.name}", str(caminho))
 
     def _atualizar_gravacao(self) -> None:
         if self.gravador.erro:
@@ -524,12 +524,15 @@ class JanelaPrincipal(QMainWindow):
             return
 
         def _tarefa() -> None:
+            dica = ""
             try:
-                mensagem = f"Foto salva em {salvar_snapshot(imagem)}"
+                caminho = salvar_snapshot(imagem)
+                mensagem = f"Foto salva: {caminho.name}"
+                dica = str(caminho)
             except Exception as e:  # noqa: BLE001 - foto nunca derruba a UI
                 log.exception("Falha ao salvar a foto")
                 mensagem = f"Falha ao salvar a foto: {e}"
-            self._foto_concluida.emit(mensagem)
+            self._foto_concluida.emit(mensagem, dica)
 
         threading.Thread(target=_tarefa, name="celcam-foto").start()
 
