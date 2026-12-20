@@ -108,19 +108,25 @@ class CodificadorVideo(
 
             val cbr = capacidades.encoderCapabilities
                 ?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) == true
+            val lowLatency = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                capacidades.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
             val handler = Handler(t.looper)
+
+            // Tenta perfis com extras de baixa latência; por fim tenta formato mínimo (compatível com qualquer SoC).
+            val tentativas = perfis().map { perfil -> formato(efetivo, perfil, cbr, lowLatency, extras = true) } +
+                formato(efetivo, perfil = null, cbr = false, lowLatency = false, extras = false)
 
             var ultimaFalha: Exception? = null
             var configurado = false
-            for (perfil in perfis()) {
+            for (fmt in tentativas) {
                 try {
                     novo.setCallback(chamadas, handler)
-                    novo.configure(formato(efetivo, perfil, cbr), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    novo.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                     configurado = true
                     break
                 } catch (e: Exception) {
                     if (e !is MediaCodec.CodecException && e !is IllegalArgumentException && e !is IllegalStateException) throw e
-                    Log.w(TAG, "configure falhou com perfil $perfil", e)
+                    Log.w(TAG, "configure falhou com formato $fmt", e)
                     ultimaFalha = e
                     novo.reset()
                 }
@@ -172,7 +178,13 @@ class CodificadorVideo(
         }
     }
 
-    private fun formato(p: ParametrosVideo, perfil: Int?, cbr: Boolean): MediaFormat =
+    private fun formato(
+        p: ParametrosVideo,
+        perfil: Int?,
+        cbr: Boolean,
+        lowLatency: Boolean,
+        extras: Boolean,
+    ): MediaFormat =
         MediaFormat.createVideoFormat(MIME, p.largura, p.altura).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, p.bitrateKbps * 1000)
@@ -180,9 +192,13 @@ class CodificadorVideo(
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, INTERVALO_IDR_S)
             if (cbr) setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
             if (perfil != null) setInteger(MediaFormat.KEY_PROFILE, perfil)
-            setInteger(MediaFormat.KEY_PRIORITY, 0) // tempo real
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            if (extras) {
+                setInteger(MediaFormat.KEY_PRIORITY, 0) // tempo real
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                if (lowLatency && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                }
+            }
         }
 
     private val chamadas = object : MediaCodec.Callback() {
