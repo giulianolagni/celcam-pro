@@ -126,10 +126,12 @@ def test_preparar_modelos_rebaixa_cache_corrompido_e_nao_levanta(cadeia, monkeyp
 
     monkeypatch.setattr(modulo, "onnx_disponivel", lambda: True)
     monkeypatch.setattr(modulo, "SegmentadorONNX", quebrado)
-    cadeia.ef.definir_config(ConfigEfeitosVisuais(fundo_modo="desfoque"))
+    monkeypatch.setattr(modulo, "DetectorRostoONNX", lambda caminho: "detector")
+    cadeia.ef.definir_config(ConfigEfeitosVisuais(fundo_modo="desfoque", auto_framing=True))
     mensagem, baixar = cadeia.ef.preparar_modelos(forcar_download=True)
     assert "onnx inválido" in mensagem and baixar
-    assert cadeia.ef.gerenciador.baixados == ["segmentacao", "segmentacao"]
+    assert cadeia.ef.gerenciador.baixados == ["segmentacao", "segmentacao", "rosto"]
+    assert cadeia.framing.detector == "detector"
     monkeypatch.setattr(modulo, "onnx_disponivel", lambda: False)
     mensagem, baixar = cadeia.ef.preparar_modelos()
     assert mensagem and not baixar
