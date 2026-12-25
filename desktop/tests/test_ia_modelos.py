@@ -105,3 +105,12 @@ def test_pre_e_pos_processamento(saida, esperado):
     assert mascara.shape == (90, 160)
     assert mascara.dtype == np.float32
     np.testing.assert_allclose(mascara, esperado, atol=0.01)
+
+
+def test_segmentar_bruto_nao_amplia_nem_expoe_a_saida_da_sessao():
+    sessao = SessaoFake(_mapa(0.1, 0.9))
+    bruto = SegmentadorONNX(sessao=sessao).segmentar_bruto(np.full((90, 160, 3), 255, np.uint8))
+    assert bruto.shape == (192, 192)
+    assert bruto.dtype == np.float32
+    np.testing.assert_allclose(bruto, 0.9)
+    assert not np.shares_memory(bruto, sessao.saida)
