@@ -1,20 +1,26 @@
 """Ajustes de cor (brilho, contraste, saturação, nitidez) e LUT `.cube`.
 
-Puro NumPy, sem Qt. As imagens são RGB ``uint8`` ``HxWx3`` e nenhuma função
-altera a entrada.
+NumPy e filtros do FFmpeg (PyAV), sem Qt. As imagens são RGB ``uint8``
+``HxWx3`` e nenhuma função altera a entrada.
 """
 
 from __future__ import annotations
 
+import atexit
 import logging
 import math
 import os
+import shutil
+import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Callable, Literal
 
+import av
+import av.filter
 import numpy as np
 
 _log = logging.getLogger(__name__)
@@ -132,6 +138,13 @@ def ajustar_saturacao(imagem_rgb: np.ndarray, saturacao: int) -> np.ndarray:
 
 def ajustar_nitidez(imagem_rgb: np.ndarray, nitidez: int) -> np.ndarray:
     """Unsharp mask com kernel gaussiano 3x3 (1-2-1 separável)."""
+    if round(nitidez * 64 / 100) == 0:
+        return imagem_rgb.copy()
+    saida = _filtrar(imagem_rgb, nitidez=nitidez)
+    return _nitidez_numpy(imagem_rgb, nitidez) if saida is None else saida
+
+
+def _nitidez_numpy(imagem_rgb: np.ndarray, nitidez: int) -> np.ndarray:
     ganho = round(nitidez * 64 / 100)
     altura = imagem_rgb.shape[0]
 
@@ -288,16 +301,27 @@ def aplicar_lut(imagem_rgb: np.ndarray, lut: LutCube, intensidade: int = 100) ->
         return imagem_rgb.copy()
 
     if lut.dimensao == 1:
-        tabelas = lut._tabelas_1d(intensidade)
+        return _aplicar_tabelas(imagem_rgb, lut._tabelas_1d(intensidade))
+    if _dominio_unitario(lut):
+        saida = _filtrar(imagem_rgb, cubo=(lut, intensidade))
+        if saida is not None:
+            return saida
+    return _lut_3d_numpy(imagem_rgb, lut, intensidade)
 
-        def faixa_1d(y0: int, y1: int, destino: np.ndarray) -> None:
-            for canal, tabela in enumerate(tabelas):
-                plano = bytearray(np.ascontiguousarray(imagem_rgb[y0:y1, :, canal]))
-                saida = np.frombuffer(plano.translate(tabela), dtype=np.uint8)
-                destino[..., canal] = saida.reshape(destino.shape[:2])
 
-        return _por_faixas(imagem_rgb, faixa_1d)
+def _aplicar_tabelas(imagem_rgb: np.ndarray, tabelas: list[bytes]) -> np.ndarray:
+    """Aplica uma tabela de 256 bytes por canal em uma única passada."""
 
+    def faixa(y0: int, y1: int, destino: np.ndarray) -> None:
+        for canal, tabela in enumerate(tabelas):
+            plano = bytearray(np.ascontiguousarray(imagem_rgb[y0:y1, :, canal]))
+            saida = np.frombuffer(plano.translate(tabela), dtype=np.uint8)
+            destino[..., canal] = saida.reshape(destino.shape[:2])
+
+    return _por_faixas(imagem_rgb, faixa)
+
+
+def _lut_3d_numpy(imagem_rgb: np.ndarray, lut: LutCube, intensidade: int) -> np.ndarray:
     plana, indice_g, indice_b, frac_g, frac_b = lut._preparo_3d
     passo_b = lut.tamanho * 256
     alfa = np.float32(intensidade / 100.0)
@@ -335,6 +359,119 @@ def aplicar_lut(imagem_rgb: np.ndarray, lut: LutCube, intensidade: int = 100) ->
     return _por_faixas(imagem_rgb, faixa_3d)
 
 
+# --- Grafos do FFmpeg -------------------------------------------------------
+
+_MAXIMO_GRAFOS = 4
+_MAXIMO_CUBOS = 4
+
+_grafos = threading.local()  # os grafos do FFmpeg não são thread-safe
+_cubos: dict[tuple[LutCube, int], Path] = {}
+_trava_cubos = threading.Lock()
+_pasta_cubos: Path | None = None
+_falhas: set[tuple] = set()
+
+
+def _dominio_unitario(lut: LutCube) -> bool:
+    return lut.dominio_min == (0.0, 0.0, 0.0) and lut.dominio_max == (1.0, 1.0, 1.0)
+
+
+def _arquivo_cubo(lut: LutCube, intensidade: int) -> Path:
+    """`.cube` temporário, já com a intensidade aplicada, para o filtro ``lut3d``."""
+    global _pasta_cubos
+    chave = (lut, intensidade)
+    with _trava_cubos:
+        caminho = _cubos.get(chave)
+        if caminho is not None and caminho.exists():
+            return caminho
+        if _pasta_cubos is None:
+            _pasta_cubos = Path(tempfile.mkdtemp(prefix="celcam-lut-"))
+            atexit.register(shutil.rmtree, _pasta_cubos, ignore_errors=True)
+        nos = lut.tabela.reshape(-1, 3).astype(np.float64)
+        if intensidade < 100:
+            eixo = np.linspace(0.0, 1.0, lut.tamanho)
+            b, g, r = np.meshgrid(eixo, eixo, eixo, indexing="ij")
+            identidade = np.stack((r, g, b), axis=-1).reshape(-1, 3)
+            nos = identidade + (np.clip(nos, 0.0, 1.0) - identidade) * (intensidade / 100.0)
+        # O lut3d trunca ao voltar para 8 bits: o meio nível faz arredondar.
+        nos = nos + 0.5 / 255.0
+        descritor, nome = tempfile.mkstemp(suffix=".cube", dir=_pasta_cubos)
+        with os.fdopen(descritor, "w", encoding="ascii") as arquivo:
+            arquivo.write(f"LUT_3D_SIZE {lut.tamanho}\n")
+            arquivo.writelines(f"{r:.9f} {g:.9f} {b:.9f}\n" for r, g, b in nos.tolist())
+        if len(_cubos) >= _MAXIMO_CUBOS:
+            _cubos.pop(next(iter(_cubos))).unlink(missing_ok=True)
+        _cubos[chave] = Path(nome)
+        return _cubos[chave]
+
+
+class _Grafo:
+    """Grafo linear persistente ``rgb24 → filtros em gbrp → rgb24``."""
+
+    def __init__(self, largura: int, altura: int, saturacao: int, cubo: tuple | None, nitidez: int) -> None:
+        grafo = av.filter.Graph()
+        nos = [
+            grafo.add("buffer", f"video_size={largura}x{altura}:pix_fmt=rgb24:time_base=1/30"),
+            grafo.add("format", "gbrp", name="entrada_gbrp"),
+        ]
+        if saturacao:
+            # Mesmos pesos BT.709 (Q8) e fator (Q6) da versão NumPy.
+            fator = round((1.0 + saturacao / 100.0) * 64) / 64
+            matriz = {
+                f"{saida}{origem}": f"{(1.0 - fator) * peso / 256 + (fator if saida == origem else 0.0):.6f}"
+                for saida in "rgb"
+                for origem, peso in zip("rgb", (54, 183, 19))
+            }
+            # Em 16 bits: em 8, o arredondamento de cada termo acumula até 1,5 nível.
+            nos.append(grafo.add("format", "gbrp16le", name="entrada_16"))
+            nos.append(grafo.add("colorchannelmixer", **matriz))
+            nos.append(grafo.add("format", "gbrp", name="saida_8"))
+        if cubo is not None:
+            nos.append(grafo.add("lut3d", file=str(_arquivo_cubo(*cubo)), interp="trilinear"))
+        ganho = round(nitidez * 64 / 100)
+        if ganho:
+            canto, lado, centro = -ganho, -2 * ganho, 1024 + 12 * ganho
+            matriz = f"{canto} {lado} {canto} {lado} {centro} {lado} {canto} {lado} {canto}"
+            opcoes = {f"{plano}m": matriz for plano in range(3)}
+            opcoes.update({f"{plano}rdiv": "0.0009765625" for plano in range(3)})
+            nos.append(grafo.add("convolution", **opcoes))
+        nos.append(grafo.add("format", "rgb24", name="saida_rgb24"))
+        nos.append(grafo.add("buffersink"))
+        for origem, destino in zip(nos, nos[1:]):
+            origem.link_to(destino)
+        grafo.configure()
+        self._grafo, self._entrada, self._saida = grafo, nos[0], nos[-1]
+        self._pts = 0
+
+    def executar(self, imagem_rgb: np.ndarray) -> np.ndarray:
+        quadro = av.VideoFrame.from_ndarray(np.ascontiguousarray(imagem_rgb), format="rgb24")
+        quadro.pts = self._pts
+        self._pts += 1
+        self._entrada.push(quadro)
+        return self._saida.pull().to_ndarray(format="rgb24")
+
+
+def _filtrar(
+    imagem_rgb: np.ndarray, saturacao: int = 0, cubo: tuple | None = None, nitidez: int = 0
+) -> np.ndarray | None:
+    """Roda os filtros pedidos num grafo em cache; ``None`` manda usar o NumPy."""
+    altura, largura = imagem_rgb.shape[:2]
+    chave = (largura, altura, saturacao, cubo, nitidez)
+    if chave in _falhas or min(altura, largura) < 3:
+        return None
+    cache = _grafos.__dict__.setdefault("cache", {})
+    try:
+        grafo = cache.pop(chave, None) or _Grafo(*chave)
+        saida = grafo.executar(imagem_rgb)
+    except Exception:  # filtro ausente ou recusado pelo FFmpeg
+        _log.warning("Filtro do FFmpeg indisponível; usando NumPy", exc_info=True)
+        _falhas.add(chave)
+        return None
+    if len(cache) >= _MAXIMO_GRAFOS:
+        del cache[next(iter(cache))]
+    cache[chave] = grafo  # só volta ao cache se não falhou
+    return saida
+
+
 # --- Orquestrador -----------------------------------------------------------
 
 
@@ -364,15 +501,47 @@ class ProcessadorCor:
         if not config.ativo:
             return imagem_rgb
 
-        imagem = imagem_rgb
-        if config.brilho or config.contraste:
-            imagem = ajustar_brilho_contraste(imagem, config.brilho, config.contraste)
-        if config.saturacao:
-            imagem = ajustar_saturacao(imagem, config.saturacao)
-        if config.lut_caminho and config.lut_intensidade > 0:
+        lut = None
+        intensidade = max(0, min(100, config.lut_intensidade))
+        if config.lut_caminho and intensidade:
             lut = self._obter_lut(config.lut_caminho)
-            if lut is not None:
-                imagem = aplicar_lut(imagem, lut, config.lut_intensidade)
-        if config.nitidez:
-            imagem = ajustar_nitidez(imagem, config.nitidez)
+        brilho, contraste = config.brilho, config.contraste
+        saturacao, nitidez = config.saturacao, config.nitidez
+
+        imagem = imagem_rgb
+        if lut is not None and lut.dimensao == 1 and not saturacao:
+            # Brilho/contraste + LUT 1D viram uma só tabela por canal.
+            tabelas = lut._tabelas_1d(intensidade)
+            if brilho or contraste:
+                base = _tabela_brilho_contraste(brilho, contraste)
+                tabelas = [base.translate(tabela) for tabela in tabelas]
+            imagem = _aplicar_tabelas(imagem, tabelas)
+            lut = None
+        elif brilho or contraste:
+            # Fica fora da LUT 3D: o corte em 0/255 não sobrevive à interpolação.
+            imagem = ajustar_brilho_contraste(imagem, brilho, contraste)
+
+        cubo = None
+        if lut is not None and lut.dimensao == 3 and _dominio_unitario(lut):
+            cubo, lut = (lut, intensidade), None
+        if lut is not None:  # LUT fora do grafo único: etapas na ordem
+            if saturacao:
+                imagem = self._filtros(imagem, saturacao, None, 0)
+                saturacao = 0
+            imagem = aplicar_lut(imagem, lut, intensidade)
+        if saturacao or cubo or nitidez:
+            imagem = self._filtros(imagem, saturacao, cubo, nitidez)
+        return imagem
+
+    @staticmethod
+    def _filtros(imagem: np.ndarray, saturacao: int, cubo: tuple | None, nitidez: int) -> np.ndarray:
+        saida = _filtrar(imagem, saturacao, cubo, nitidez)
+        if saida is not None:
+            return saida
+        if saturacao:
+            imagem = ajustar_saturacao(imagem, saturacao)
+        if cubo is not None:
+            imagem = aplicar_lut(imagem, *cubo)
+        if nitidez:
+            imagem = ajustar_nitidez(imagem, nitidez)
         return imagem
