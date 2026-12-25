@@ -26,10 +26,13 @@ import com.celcampro.dominio.ConversorKelvin
 import com.celcampro.dominio.EstadoBalancoBranco
 import com.celcampro.dominio.EstadoEspelho
 import com.celcampro.dominio.EstadoExposicaoManual
+import com.celcampro.dominio.EstadoProcessamento
 import com.celcampro.dominio.ExposicaoManualCamera
 import com.celcampro.dominio.FaixaFps
 import com.celcampro.dominio.ModoBalancoBranco
+import com.celcampro.dominio.ModoEstabilizacao
 import com.celcampro.dominio.ModoExposicaoManual
+import com.celcampro.dominio.ModoReducaoRuido
 import com.celcampro.dominio.PerfilCamera
 import com.celcampro.dominio.Resolucao
 import com.celcampro.dominio.ResultadoFoco
@@ -68,7 +71,8 @@ sealed interface EstadoMotor {
  *   (abaixo disso só liga/desliga).
  * - **Foco:** ponto com `CONTROL_AF_REGIONS` + `CONTROL_AE_REGIONS` + `CONTROL_AF_TRIGGER_START`
  *   ([focarPonto]), volta a `CONTROL_AF_MODE_CONTINUOUS_VIDEO` ([focoContinuo]) e trava AF/AE
- *   ([travarFoco]).
+ *   ([travarFoco]). Manual por distância com `LENS_FOCUS_DISTANCE` ([focoManual]).
+ * - **Processamento:** EIS/OIS, redução de ruído e HDR ([configurarProcessamento]).
  *
  * Tudo roda numa `HandlerThread` própria; os métodos públicos são `suspend` e serializados.
  * O chamador precisa ter a permissão `CAMERA` concedida antes de [iniciar].
@@ -111,6 +115,9 @@ class MotorCamera2(contexto: Context) {
     private var balanco = EstadoBalancoBranco()
     private var exposicaoManual = EstadoExposicaoManual()
 
+    private var distanciaFocoDioptrias = 0f
+    private var processamento = EstadoProcessamento()
+
     /** Última matriz de cor (CCM) que o AWB automático usou; reaproveitada no balanço manual. */
     @Volatile
     private var ultimaTransformacaoCor: ColorSpaceTransform? = null
@@ -120,7 +127,7 @@ class MotorCamera2(contexto: Context) {
     private var aguardandoFoco = false
     private var quadrosAguardandoFoco = 0
 
-    private enum class ModoFocoMotor { CONTINUO, PONTO }
+    private enum class ModoFocoMotor { CONTINUO, PONTO, MANUAL }
 
     // ---------------------------------------------------------------- ciclo de vida
 
@@ -133,6 +140,7 @@ class MotorCamera2(contexto: Context) {
             this.superficies = superficies
             this.resolucaoStream = resolucao
             this.fps = fps
+            processamento = EstadoProcessamento.paraCamera(perfil)
             abrir(perfil)
         }
 
@@ -147,6 +155,7 @@ class MotorCamera2(contexto: Context) {
         balanco = EstadoBalancoBranco()
         exposicaoManual = EstadoExposicaoManual()
         ultimaTransformacaoCor = null
+        processamento = EstadoProcessamento.paraCamera(novo)
         if (sessaoAtual != null && novo.mesmaSessaoQue(atual)) {
             perfil = novo
             resetarFoco()
@@ -237,6 +246,18 @@ class MotorCamera2(contexto: Context) {
         atualizarRepeticao()
     }
 
+    // ---------------------------------------------------------------- processamento de imagem
+
+    /**
+     * Aplica estabilização (EIS/OIS), redução de ruído e HDR (`CONTROL_SCENE_MODE_HDR`) no
+     * `RepeatingRequest`. Cada chave só é definida se a câmera aberta a suporta. O HDR fica
+     * suspenso com exposição, balanço de branco ou foco manuais (o scene mode os ignoraria).
+     */
+    suspend fun configurarProcessamento(novo: EstadoProcessamento) = executar {
+        processamento = novo
+        atualizarRepeticao()
+    }
+
     // ---------------------------------------------------------------- zoom
 
     /**
@@ -302,6 +323,20 @@ class MotorCamera2(contexto: Context) {
         }
     }
 
+    /**
+     * Foco manual: `CONTROL_AF_MODE_OFF` + `LENS_FOCUS_DISTANCE` ([dioptrias], `0` = infinito),
+     * limitado à faixa da lente. Ignorado se o perfil não suporta foco manual.
+     */
+    suspend fun focoManual(dioptrias: Float) = executar {
+        if (perfil?.suportaFocoManual != true) return@executar
+        regiao = null
+        aeTravado = false
+        aguardandoFoco = false
+        modoFoco = ModoFocoMotor.MANUAL
+        distanciaFocoDioptrias = dioptrias
+        atualizarRepeticao()
+    }
+
     /** Trava ([travar] = true) ou destrava AF e AE no estado atual. */
     suspend fun travarFoco(travar: Boolean) = executar {
         if (!travar) {
@@ -315,7 +350,8 @@ class MotorCamera2(contexto: Context) {
         aeTravado = true
         atualizarRepeticao()
         // No AF contínuo, o TRIGGER_START trava a lente na posição atual. No modo por ponto a
-        // lente já fica parada após o ciclo de AF, então não é preciso disparar de novo.
+        // lente já fica parada após o ciclo de AF, então não é preciso disparar de novo. No manual
+        // a lente já está fixa: só o AE é travado.
         if (modoFoco == ModoFocoMotor.CONTINUO) {
             s.capture(construir(gatilhoAf = CaptureRequest.CONTROL_AF_TRIGGER_START), null, handler)
         }
@@ -373,6 +409,7 @@ class MotorCamera2(contexto: Context) {
         regiao = null
         aeTravado = false
         aguardandoFoco = false
+        distanciaFocoDioptrias = 0f
     }
 
     @SuppressLint("MissingPermission") // Permissão CAMERA verificada pelo chamador antes de iniciar.
@@ -506,10 +543,61 @@ class MotorCamera2(contexto: Context) {
                     }
                 }
             }
+            ModoFocoMotor.MANUAL -> if (p.suportaFocoManual) {
+                b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                b.set(
+                    CaptureRequest.LENS_FOCUS_DISTANCE,
+                    distanciaFocoDioptrias.coerceIn(0f, p.maxDioptriasFoco.toFloat()),
+                )
+            }
         }
+        aplicarProcessamento(b, c, p)
         aplicarControlesPro(b, c, p)
         if (gatilhoAf != null) b.set(CaptureRequest.CONTROL_AF_TRIGGER, gatilhoAf)
         return b.build()
+    }
+
+    /** Estabilização, redução de ruído e HDR; cada chave só se a câmera aberta a suporta. */
+    private fun aplicarProcessamento(b: CaptureRequest.Builder, c: CameraCharacteristics, p: PerfilCamera) {
+        val eis = processamento.estabilizacao == ModoEstabilizacao.EIS
+        val ois = processamento.estabilizacao == ModoEstabilizacao.OIS
+        if (c.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+                ?.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true
+        ) {
+            b.set(
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                if (eis) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+            )
+        }
+        if (c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+                ?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
+        ) {
+            b.set(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                if (ois) CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF,
+            )
+        }
+
+        val ruido = when (processamento.reducaoRuido) {
+            ModoReducaoRuido.DESLIGADA -> CaptureRequest.NOISE_REDUCTION_MODE_OFF
+            ModoReducaoRuido.RAPIDA -> CaptureRequest.NOISE_REDUCTION_MODE_FAST
+            ModoReducaoRuido.ALTA -> CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+        }
+        if (c.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)?.contains(ruido) == true) {
+            b.set(CaptureRequest.NOISE_REDUCTION_MODE, ruido)
+        }
+
+        // CONTROL_MODE já é AUTO; o scene mode HDR passa por cima de AE/AWB/AF.
+        val hdr = processamento.hdr && p.suportaHdr &&
+            exposicaoManual.modo != ModoExposicaoManual.MANUAL &&
+            balanco.modo != ModoBalancoBranco.MANUAL &&
+            modoFoco != ModoFocoMotor.MANUAL
+        if (hdr) {
+            b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_USE_SCENE_MODE)
+            b.set(CaptureRequest.CONTROL_SCENE_MODE, CaptureRequest.CONTROL_SCENE_MODE_HDR)
+        } else {
+            b.set(CaptureRequest.CONTROL_SCENE_MODE, CaptureRequest.CONTROL_SCENE_MODE_DISABLED)
+        }
     }
 
     /**

@@ -321,6 +321,8 @@ class WebcamService : Service() {
         motor.configurarZoom(estado.zoom.atual.toFloat())
         motor.configurarBalancoBranco(estado.balancoBranco)
         motor.configurarExposicaoManual(estado.exposicaoManual)
+        motor.configurarProcessamento(estado.processamento)
+        if (estado.foco.modo == ModoFoco.MANUAL) motor.focoManual(estado.foco.distanciaDioptrias.toFloat())
     }
 
     private fun novoCodificador() = CodificadorVideo(
@@ -367,7 +369,8 @@ class WebcamService : Service() {
         if (trocouCamera || n.zoom.atual != a.zoom.atual) motor.configurarZoom(n.zoom.atual.toFloat())
         if (trocouCamera || n.balancoBranco != a.balancoBranco) motor.configurarBalancoBranco(n.balancoBranco)
         if (trocouCamera || n.exposicaoManual != a.exposicaoManual) motor.configurarExposicaoManual(n.exposicaoManual)
-        if (n.foco != a.foco) aplicarFoco(motor, a, n)
+        if (trocouCamera || n.processamento != a.processamento) motor.configurarProcessamento(n.processamento)
+        if (trocouCamera || n.foco != a.foco) aplicarFoco(motor, a, n)
         if (n.audio != a.audio) aplicarAudio(n)
     }
 
@@ -464,7 +467,7 @@ class WebcamService : Service() {
             }
             ModoFoco.CONTINUO -> if (a.foco.modo != ModoFoco.CONTINUO) motor.focoContinuo()
             ModoFoco.TRAVADO -> if (a.foco.modo != ModoFoco.TRAVADO) motor.travarFoco(true)
-            ModoFoco.MANUAL -> Unit // o motor passa a tratar o foco manual na Tarefa 4
+            ModoFoco.MANUAL -> motor.focoManual(n.foco.distanciaDioptrias.toFloat())
         }
     }
 
