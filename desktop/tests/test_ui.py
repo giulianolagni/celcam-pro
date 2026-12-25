@@ -13,7 +13,9 @@ from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from celcam.perfil import RepositorioPerfis
 from celcam.rede import protocolo as p
+from celcam.rede.cliente import CONECTADO
 from celcam.ui import tema
 from celcam.ui.janela_principal import JanelaPrincipal, formatar_telemetria
 from celcam.ui.painel_controles import PainelCaptura, PainelConexao, PainelControles
@@ -431,3 +433,109 @@ def test_banner_termico_e_toggle_da_protecao(app):
     painel.btn_protecao_termica.click()
     assert comandos[-1] == {"tipo": "config_protecao_termica", "ativa": True}
     assert not painel.btn_protecao_termica.isChecked()  # só reflete o estado real
+
+
+# ------------------------------------------------- processamento, foco manual, peaking e GPU
+def _estado_pro(**extras):
+    base = {
+        **ESTADO,
+        "foco": {"modo": "manual", "distancia_dioptrias": 4.0, "max_dioptrias": 10.0, "suportado_manual": True},
+        "processamento": {
+            "estabilizacao": "desligada", "estabilizacao_modos": ["desligada", "ois", "eis"],
+            "reducao_ruido": "rapida", "reducao_ruido_modos": ["desligada", "rapida", "alta"],
+            "hdr": False, "hdr_suportado": True,
+        },
+    }
+    return {**base, **extras}
+
+
+def test_slider_de_foco_manual_e_lente_fixa(app):
+    painel = PainelControles()
+    painel.aplicar_estado(_estado_pro())
+    cmds = comandos_de(painel)
+    slider = painel.slider_foco_manual
+    assert slider.isEnabled() and slider.slider.maximum() == 100 and slider.slider.value() == 40
+    assert slider.valor.text() == "25 cm" and painel.lbl_foco.text() == "Manual (25 cm)"
+    assert not painel.btn_af.isChecked()
+    slider.slider.setValue(0)
+    assert esperar_qt(app, lambda: len(cmds) == 1)
+    assert cmds == [{"tipo": "config_foco_manual", "distancia_dioptrias": 0.0}]
+
+    # máximo fracionário: o arredondamento do slider não pode estourar a faixa da lente
+    foco = {"modo": "continuo", "distancia_dioptrias": 0.0, "max_dioptrias": 6.67, "suportado_manual": True}
+    painel.aplicar_estado(_estado_pro(foco=foco))
+    assert slider.isEnabled()
+    slider.slider.setValue(slider.slider.maximum())
+    assert esperar_qt(app, lambda: len(cmds) == 2)
+    assert cmds[-1]["distancia_dioptrias"] == 6.67
+
+    painel.aplicar_estado(ESTADO)  # lente fixa / servidor antigo
+    assert not slider.isEnabled() and painel.lbl_foco.text() == "AF contínuo"
+
+
+def test_card_de_processamento_nao_e_otimista(app):
+    painel = PainelControles()
+    painel.aplicar_estado(_estado_pro())
+    cmds = comandos_de(painel)
+    estab, ruido = painel.combo_estabilizacao, painel.combo_reducao_ruido
+    assert [estab.itemText(i) for i in range(estab.count())] == ["Desligada", "Óptica (OIS)", "Eletrônica (EIS)"]
+    estab.setCurrentIndex(2)
+    estab.activated.emit(2)
+    assert cmds[-1] == {"tipo": "config_processamento", "estabilizacao": "eis"}
+    assert estab.currentData() == "desligada"
+    ruido.setCurrentIndex(2)
+    ruido.activated.emit(2)
+    assert cmds[-1] == {"tipo": "config_processamento", "reducao_ruido": "alta"}
+    assert ruido.currentData() == "rapida"
+    painel.btn_hdr.click()
+    assert cmds[-1] == {"tipo": "config_processamento", "hdr": True}
+    assert not painel.btn_hdr.isChecked()
+
+    limitado = {
+        "estabilizacao": "eis", "estabilizacao_modos": ["desligada", "eis"],
+        "reducao_ruido": "desligada", "reducao_ruido_modos": ["desligada"], "hdr": False, "hdr_suportado": False,
+    }
+    painel.aplicar_estado(_estado_pro(processamento=limitado))
+    assert estab.count() == 2 and estab.currentData() == "eis" and estab.isEnabled()
+    assert not ruido.isEnabled() and not painel.btn_hdr.isEnabled()
+    painel.aplicar_estado(ESTADO)  # sem o bloco: tudo desabilitado
+    assert not (estab.isEnabled() or ruido.isEnabled() or painel.btn_hdr.isEnabled())
+
+
+def test_janela_focus_peaking_gpu_e_decoder_no_hud(app, tmp_path):
+    perfis = RepositorioPerfis(tmp_path / "perfis")
+    janela = JanelaPrincipal(usar_webcam=False, iniciar_servicos=False, perfis=perfis)
+    try:
+        janela._estado = ESTADO
+        janela.painel_controles.chk_focus_peaking.setChecked(True)
+        assert perfis.focus_peaking(ESTADO)
+
+        assert janela._acao_gpu.isChecked()
+        janela._acao_gpu.setChecked(False)
+        assert not perfis.decodificacao_gpu()
+
+        janela._conectar("127.0.0.1", 1, 2)  # portas fechadas: só monta o pipeline
+        adaptador = janela._adaptador
+        assert adaptador.focus_peaking.is_set()
+        assert adaptador.pipeline.decodificador._usar_gpu is False
+        janela._acao_gpu.setChecked(True)
+        assert adaptador.pipeline.decodificador._usar_gpu is True
+
+        janela._conexao_texto = CONECTADO
+        janela._acao_hud.setChecked(True)
+        janela._atualizar_hud()
+        assert any(linha.startswith("Decoder") and "CPU" in linha for linha in janela.preview.hud)
+        adaptador.pipeline.decodificador._aceleracao_hw = "d3d11va"
+        janela._atualizar_hud()
+        assert any("GPU (d3d11va)" in linha for linha in janela.preview.hud)
+
+        janela.restaurar_padrao()
+        assert not adaptador.focus_peaking.is_set()
+        assert not janela.painel_controles.chk_focus_peaking.isChecked()
+        assert not perfis.focus_peaking(ESTADO)
+
+        perfis.definir_focus_peaking(ESTADO, True)  # primeiro sync reaplica a preferência salva
+        janela._tratar_perfil(ESTADO)
+        assert adaptador.focus_peaking.is_set() and janela.painel_controles.chk_focus_peaking.isChecked()
+    finally:
+        janela.close()

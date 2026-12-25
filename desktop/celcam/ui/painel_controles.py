@@ -47,6 +47,9 @@ _TIMERS_DIM = {0: "Sem timer", 30: "30 s", 60: "60 s"}
 _ATRASO_SLIDER_MS = 70
 _PASSOS_ZOOM = 10  # o slider de zoom é inteiro, em décimos de x
 _PASSO_ATRASO_MS = 10  # o atraso do áudio é um slider de 0 a 50 (passos de 10 ms)
+_PASSOS_FOCO = 10  # o slider de foco manual é inteiro, em décimos de dioptria
+_ROTULOS_ESTABILIZACAO = {"desligada": "Desligada", "ois": "Óptica (OIS)", "eis": "Eletrônica (EIS)"}
+_ROTULOS_REDUCAO_RUIDO = {"desligada": "Desligada", "rapida": "Rápida", "alta": "Alta"}
 
 
 # --------------------------------------------------------------------- helpers
@@ -403,6 +406,7 @@ class PainelControles(QWidget):
     audio_ganho_alterado = Signal(int)  # ganho do áudio no PC, em %
     audio_noise_gate_alterado = Signal(bool)  # redução de ruído no PC (salva no perfil)
     audio_atraso_alterado = Signal(int)  # atraso do áudio em ms (0 a 500, passos de 10)
+    focus_peaking_alterado = Signal(bool)  # destaque de foco só no preview do PC
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -423,6 +427,7 @@ class PainelControles(QWidget):
             self._card_zoom(),
             self._card_balanco_branco(),
             self._card_exposicao_manual(),
+            self._card_processamento(),
             self._card_cenas(),
             self._card_perfil(),
         ):
@@ -636,6 +641,41 @@ class PainelControles(QWidget):
         lay.addLayout(linha)
         self.lbl_foco = rotulo_secundario("")
         lay.addWidget(self.lbl_foco)
+        self._foco = proto.FocoEstado()
+        lay.addWidget(rotulo_secundario("Distância (foco manual)"))
+        self.slider_foco_manual = SliderRotulado(0, 0)
+        self.slider_foco_manual.valor.setMinimumWidth(64)
+        self.slider_foco_manual.definir_formatador(lambda v: proto.formatar_distancia_foco(v / _PASSOS_FOCO))
+        self.slider_foco_manual.valor_confirmado.connect(self._enviou_foco_manual)
+        lay.addWidget(self.slider_foco_manual)
+        self.chk_focus_peaking = QCheckBox("Focus peaking (preview)")
+        self.chk_focus_peaking.setToolTip("Destaca as bordas em foco só no preview (não vai para a webcam).")
+        self.chk_focus_peaking.toggled.connect(self.focus_peaking_alterado)
+        lay.addWidget(self.chk_focus_peaking)
+        return card
+
+    def _card_processamento(self) -> QFrame:
+        card, lay = criar_card("Processamento de imagem")
+        self.combo_estabilizacao = _combo()
+        self.combo_reducao_ruido = _combo()
+        self.combo_reducao_ruido.setToolTip("O modo Alta pode reduzir o FPS.")
+        for texto, combo, campo in (
+            ("Estabilização", self.combo_estabilizacao, "estabilizacao"),
+            ("Redução de ruído", self.combo_reducao_ruido, "reducao_ruido"),
+        ):
+            combo.setEnabled(False)
+            combo.activated.connect(lambda i, c=combo, n=campo: self._escolheu_processamento(c, n, i))
+            linha = QHBoxLayout()
+            linha.addWidget(rotulo_secundario(texto), 1)
+            linha.addWidget(combo, 2)
+            lay.addLayout(linha)
+        self.btn_hdr = botao_alternar(
+            "HDR",
+            lambda on: self.comando.emit(proto.cmd_config_processamento(hdr=on)),
+            "Atua apenas com exposição e balanço de branco automáticos.",
+        )
+        self.btn_hdr.setEnabled(False)
+        lay.addWidget(self.btn_hdr)
         return card
 
     def _card_exposicao(self) -> QFrame:
@@ -837,6 +877,23 @@ class PainelControles(QWidget):
         self.lbl_audio_nivel.setText(f"{round(nivel * 100)}%" if status == "recebendo" else "—")
         self.lbl_audio_status.setText(status)
 
+    def definir_focus_peaking(self, ativo: bool) -> None:
+        """Reflete a opção salva sem emitir ``focus_peaking_alterado``."""
+        bloqueado = self.chk_focus_peaking.blockSignals(True)
+        self.chk_focus_peaking.setChecked(bool(ativo))
+        self.chk_focus_peaking.blockSignals(bloqueado)
+
+    def _enviou_foco_manual(self, passos: int) -> None:
+        # o arredondamento para décimos não pode passar do máximo da lente (ex.: 6.67 -> 6.7)
+        distancia = min(passos / _PASSOS_FOCO, self._foco.max_dioptrias)
+        self.comando.emit(proto.cmd_config_foco_manual(distancia))
+
+    def _escolheu_processamento(self, combo: QComboBox, campo: str, indice: int) -> None:
+        modo = combo.itemData(indice)
+        self._refletir_processamento(self._estado)  # volta ao estado real; o celular confirma
+        if modo:
+            self.comando.emit(proto.cmd_config_processamento(**{campo: modo}))
+
     def voltar_af_continuo(self) -> None:
         self.comando.emit(proto.cmd_foco_auto())
 
@@ -931,6 +988,7 @@ class PainelControles(QWidget):
         self._refletir_zoom(estado)
         self._refletir_balanco_branco(estado)
         self._refletir_exposicao_manual(estado)
+        self._refletir_processamento(estado)
         self.btn_protecao_termica.setChecked(proto.ler_protecao_termica(estado))
         self._refletir_audio(estado)
 
@@ -996,6 +1054,18 @@ class PainelControles(QWidget):
             "" if exp.manual_disponivel else "A câmera ativa não suporta ISO/obturador manuais (só o AE lock)."
         )
 
+    def _refletir_processamento(self, estado: dict) -> None:
+        proc = proto.ler_processamento(estado)
+        for combo, atual, modos, rotulos in (
+            (self.combo_estabilizacao, proc.estabilizacao, proc.estabilizacao_modos, _ROTULOS_ESTABILIZACAO),
+            (self.combo_reducao_ruido, proc.reducao_ruido, proc.reducao_ruido_modos, _ROTULOS_REDUCAO_RUIDO),
+        ):
+            _definir_opcoes(combo, [(rotulos[m], m) for m in modos])
+            _selecionar(combo, atual, rotulos.get(atual))
+            combo.setEnabled(len(modos) > 1)
+        self.btn_hdr.setEnabled(proc.hdr_suportado)
+        self.btn_hdr.setChecked(proc.hdr)
+
     def _atualizar_cameras(self, cameras: list[dict]) -> None:
         ids = [c.get("id", "") for c in cameras]
         if ids != self._ids_cameras:
@@ -1034,7 +1104,17 @@ class PainelControles(QWidget):
             _selecionar(self.combo_bitrate, kbps, f"{kbps / 1000:g} Mbps")
 
     def _refletir_foco(self) -> None:
-        modo = (self._estado.get("foco") or {}).get("modo", "continuo")
-        self.btn_af.setChecked(modo == "continuo")
-        self.btn_travar.setChecked(modo == "travado")
-        self.lbl_foco.setText({"continuo": "AF contínuo", "travado": "Foco travado", "ponto": "Foco em ponto"}.get(modo, ""))
+        foco = proto.ler_foco(self._estado)
+        self._foco = foco
+        self.btn_af.setChecked(foco.modo == "continuo")
+        self.btn_travar.setChecked(foco.modo == "travado")
+        self.slider_foco_manual.definir_faixa(0, round(foco.max_dioptrias * _PASSOS_FOCO))
+        self.slider_foco_manual.definir_valor(round(foco.distancia_dioptrias * _PASSOS_FOCO))
+        self.slider_foco_manual.setEnabled(foco.suportado_manual)
+        textos = {
+            "continuo": "AF contínuo",
+            "travado": "Foco travado",
+            "ponto": "Foco em ponto",
+            "manual": f"Manual ({proto.formatar_distancia_foco(foco.distancia_dioptrias)})",
+        }
+        self.lbl_foco.setText(textos[foco.modo])
