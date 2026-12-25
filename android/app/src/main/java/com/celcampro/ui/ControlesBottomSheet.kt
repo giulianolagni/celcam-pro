@@ -625,8 +625,8 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
     }
 }
 
-/** Página de apoio ao projeto (troque SEU_USUARIO pelo seu; o desktop tem a mesma constante). */
-private const val URL_APOIAR = "https://buymeacoffee.com/SEU_USUARIO"
+/** Página de apoio ao projeto no Ko-fi (o desktop tem a mesma constante). */
+private const val URL_APOIAR = "https://ko-fi.com/giulianochiochetta"
 
 /** Passo do slider de zoom (a faixa do estado é múltipla de 0.1x). */
 private const val PASSO_SLIDER_ZOOM = 0.1f
