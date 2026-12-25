@@ -14,7 +14,7 @@ import threading
 import time
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QBrush, QCloseEvent, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtGui import QAction, QActionGroup, QBrush, QCloseEvent, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -31,7 +31,9 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from .. import i18n
 from ..atualizacao import atualizador as upd
+from ..i18n import t
 from .. import inicializacao
 from ..audio.controlador import ControladorAudio
 from ..perfil import RepositorioPerfis
@@ -79,12 +81,12 @@ def formatar_telemetria(
     video = (estado or {}).get("video") or {}
     resolucao = f"{video['largura']}x{video['altura']}" if video.get("largura") else "—"
     return {
-        "fps": f"FPS {fps_real:5.1f}" if fps_real else "FPS   —",
-        "latencia": f"Latência {latencia_ms:4.0f} ms" if latencia_ms is not None else "Latência   —",
-        "bitrate": f"Bitrate {bitrate_kbps / 1000:4.1f} Mbps" if bitrate_kbps else "Bitrate   —",
+        "fps": t("FPS {valor}", valor=f"{fps_real:5.1f}") if fps_real else "FPS   —",
+        "latencia": t("Latência {valor} ms", valor=f"{latencia_ms:4.0f}") if latencia_ms is not None else t("Latência   —"),
+        "bitrate": t("Bitrate {valor} Mbps", valor=f"{bitrate_kbps / 1000:4.1f}") if bitrate_kbps else t("Bitrate   —"),
         "conexao": conexao,
-        "bateria": f"Bateria {bateria}",
-        "temperatura": f"Temp {temperatura}",
+        "bateria": t("Bateria {valor}", valor=bateria),
+        "temperatura": t("Temp {valor}", valor=temperatura),
         "resolucao": resolucao,
     }
 
@@ -98,10 +100,10 @@ def formatar_alerta_termico(estado: dict | None) -> tuple[str, str]:
     temp = disp.get("temperatura_c")
     graus = f" ({temp:.1f} °C)" if isinstance(temp, (int, float)) else ""
     if alerta == "quente":
-        return f"Celular aquecido{graus}. Se possível, reduza a carga ou melhore a ventilação.", "aviso"
+        return t("Celular aquecido{graus}. Se possível, reduza a carga ou melhore a ventilação.", graus=graus), "aviso"
     if proto.ler_protecao_termica(estado):
-        return f"Superaquecimento{graus}: proteção térmica ativa, FPS e resolução reduzidos até esfriar.", "critico"
-    return f"Superaquecimento{graus} com a proteção térmica desligada. Ative-a no card Vídeo.", "critico"
+        return t("Superaquecimento{graus}: proteção térmica ativa, FPS e resolução reduzidos até esfriar.", graus=graus), "critico"
+    return t("Superaquecimento{graus} com a proteção térmica desligada. Ative-a no card Vídeo.", graus=graus), "critico"
 
 
 def criar_icone_app() -> QIcon:
@@ -226,11 +228,11 @@ class JanelaPrincipal(QMainWindow):
         self.banner.setObjectName("banner")
         lay_banner = QHBoxLayout(self.banner)
         lay_banner.setContentsMargins(tema.ESPACO_G, tema.ESPACO_M, tema.ESPACO_G, tema.ESPACO_M)
-        self.lbl_banner = QLabel("Webcam virtual: iniciando…")
+        self.lbl_banner = QLabel(t("Webcam virtual: iniciando…"))
         self.lbl_banner.setWordWrap(True)
         lay_banner.addWidget(self.lbl_banner, 1)
-        self.btn_ativar_webcam = QPushButton("Ativar Webcam Virtual")
-        self.btn_ativar_webcam.setToolTip("Registra o driver de webcam virtual (pede permissão de administrador uma vez).")
+        self.btn_ativar_webcam = QPushButton(t("Ativar Webcam Virtual"))
+        self.btn_ativar_webcam.setToolTip(t("Registra o driver de webcam virtual (pede permissão de administrador uma vez)."))
         self.btn_ativar_webcam.clicked.connect(self.ativar_webcam_virtual)
         self.btn_ativar_webcam.hide()
         lay_banner.addWidget(self.btn_ativar_webcam)
@@ -244,9 +246,9 @@ class JanelaPrincipal(QMainWindow):
         lay_termico.addWidget(self.lbl_banner_termico, 1)
         self.banner_termico.hide()
         esquerda.addWidget(self.banner_termico)
-        self.btn_pausar = QPushButton("Pausar vídeo")
+        self.btn_pausar = QPushButton(t("Pausar vídeo"))
         self.btn_pausar.setCheckable(True)
-        self.btn_pausar.setToolTip("Modo privacidade: mostra \"Câmera pausada\" na webcam virtual e no preview.")
+        self.btn_pausar.setToolTip(t("Modo privacidade: mostra \"Câmera pausada\" na webcam virtual e no preview."))
         self.btn_pausar.toggled.connect(self.definir_pausado)
         esquerda.addWidget(self.btn_pausar, 0, Qt.AlignmentFlag.AlignLeft)
         self.preview = PreviewWidget()
@@ -286,7 +288,7 @@ class JanelaPrincipal(QMainWindow):
         # Indicador discreto do ABR: só aparece quando a qualidade foi reduzida automaticamente.
         self.lbl_abr = rotulo_numero("")
         self.lbl_abr.setContentsMargins(tema.ESPACO_M, 0, tema.ESPACO_M, 0)
-        self.lbl_abr.setToolTip("Qualidade automática (ABR): reduzida por instabilidade da rede")
+        self.lbl_abr.setToolTip(t("Qualidade automática (ABR): reduzida por instabilidade da rede"))
         self.lbl_abr.hide()
         barra.addPermanentWidget(self.lbl_abr)
 
@@ -355,7 +357,7 @@ class JanelaPrincipal(QMainWindow):
             return
         falhas = self.atalhos_globais.ativar()
         if falhas:
-            self.statusBar().showMessage(f"Atalhos globais indisponíveis: {', '.join(falhas)}", 8000)
+            self.statusBar().showMessage(t("Atalhos globais indisponíveis: {lista}", lista=", ".join(falhas)), 8000)
 
     def _liberar_atalhos_globais(self) -> None:
         self.atalhos_globais.desativar()
@@ -363,30 +365,52 @@ class JanelaPrincipal(QMainWindow):
     # ---------------------------------------------------------- opções/início
     def _montar_opcoes(self) -> None:
         """Menu "Opções": conexão automática ao abrir e iniciar com o Windows (checkáveis)."""
-        menu = self.menuBar().addMenu("Opções")
-        self._acao_conectar_auto = QAction("Conectar automaticamente ao abrir", menu, checkable=True)
+        menu = self.menuBar().addMenu(t("Opções"))
+        self._acao_conectar_auto = QAction(t("Conectar automaticamente ao abrir"), menu, checkable=True)
         self._acao_conectar_auto.setChecked(self.perfis.conectar_automaticamente())
         self._acao_conectar_auto.toggled.connect(self._ao_conectar_automaticamente)
-        self._acao_iniciar_windows = QAction("Iniciar com o Windows", menu, checkable=True)
+        self._acao_iniciar_windows = QAction(t("Iniciar com o Windows"), menu, checkable=True)
         self._acao_iniciar_windows.setChecked(inicializacao.iniciar_com_windows_ativo())
         self._acao_iniciar_windows.setEnabled(sys.platform.startswith("win"))
         self._acao_iniciar_windows.toggled.connect(self._ao_iniciar_com_windows)
         menu.addAction(self._acao_conectar_auto)
         menu.addAction(self._acao_iniciar_windows)
-        self._acao_atalhos = QAction("Atalhos globais (Ctrl+Alt+C, M, P, U)", menu, checkable=True)
+        self._acao_atalhos = QAction(t("Atalhos globais (Ctrl+Alt+C, M, P, U)"), menu, checkable=True)
         self._acao_atalhos.setChecked(self.perfis.atalhos_globais())
         self._acao_atalhos.setEnabled(self.atalhos_globais.disponivel)
         self._acao_atalhos.toggled.connect(self._ao_atalhos_globais)
         menu.addAction(self._acao_atalhos)
         self._aplicar_atalhos_globais(self._acao_atalhos.isChecked())
-        self._acao_hud = QAction("Mostrar estatísticas sobre o preview", menu, checkable=True)
+        self._acao_hud = QAction(t("Mostrar estatísticas sobre o preview"), menu, checkable=True)
         self._acao_hud.setChecked(self.perfis.mostrar_hud())
         self._acao_hud.toggled.connect(self._ao_mostrar_hud)
         menu.addAction(self._acao_hud)
-        self._acao_gpu = QAction("Decodificação por GPU", menu, checkable=True)
+        self._acao_gpu = QAction(t("Decodificação por GPU"), menu, checkable=True)
         self._acao_gpu.setChecked(self.perfis.decodificacao_gpu())
         self._acao_gpu.toggled.connect(self._ao_decodificacao_gpu)
         menu.addAction(self._acao_gpu)
+        menu_idioma = menu.addMenu(t("Idioma"))
+        grupo = QActionGroup(menu_idioma)
+        grupo.setExclusive(True)
+        preferido = self.perfis.idioma()
+        for codigo, rotulo in (
+            ("auto", t("Automático")),
+            ("pt_BR", t("Português (Brasil)")),
+            ("en", t("English")),
+            ("es", t("Español")),
+        ):
+            acao = QAction(rotulo, menu_idioma, checkable=True)
+            acao.setChecked(codigo == preferido)
+            acao.triggered.connect(lambda _marcado=False, c=codigo: self._ao_escolher_idioma(c))
+            grupo.addAction(acao)
+            menu_idioma.addAction(acao)
+
+    def _ao_escolher_idioma(self, codigo: str) -> None:
+        self.perfis.definir_idioma(codigo)
+        i18n.aplicar_idioma_inicial(codigo)
+        self.statusBar().showMessage(
+            t("Idioma alterado. Reinicie o aplicativo para aplicar em toda a interface."), 8000
+        )
 
     def _ao_decodificacao_gpu(self, ativo: bool) -> None:
         self.perfis.definir_decodificacao_gpu(ativo)
@@ -448,14 +472,14 @@ class JanelaPrincipal(QMainWindow):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         bandeja = QSystemTrayIcon(self.windowIcon(), self)
-        bandeja.setToolTip("CelCam Pro")
+        bandeja.setToolTip(t("CelCam Pro"))
         menu = QMenu(self)
-        self._acao_abrir = QAction("Abrir CelCam Pro", menu)
+        self._acao_abrir = QAction(t("Abrir CelCam Pro"), menu)
         self._acao_abrir.triggered.connect(self.restaurar_da_bandeja)
-        self._acao_pausar = QAction("Pausar vídeo", menu, checkable=True)
+        self._acao_pausar = QAction(t("Pausar vídeo"), menu, checkable=True)
         self._acao_pausar.setChecked(self._pausado)
         self._acao_pausar.toggled.connect(self.definir_pausado)
-        self._acao_sair = QAction("Sair", menu)
+        self._acao_sair = QAction(t("Sair"), menu)
         self._acao_sair.triggered.connect(self.sair)
         menu.addAction(self._acao_abrir)
         menu.addAction(self._acao_pausar)
@@ -517,14 +541,14 @@ class JanelaPrincipal(QMainWindow):
         except OSError as e:
             log.exception("Falha ao iniciar a gravação")
             self.painel_captura.definir_gravando(False)
-            self.painel_captura.definir_status(f"Não foi possível gravar: {e}")
+            self.painel_captura.definir_status(t("Não foi possível gravar: {erro}", erro=e))
             return
         pipeline = self._adaptador.pipeline if self._adaptador else None
         if pipeline is not None and pipeline.ultimo_quadro is not None:
             self.gravador.adicionar(pipeline.ultimo_quadro)  # começa mesmo com a imagem parada (pausa)
         self.painel_captura.definir_gravando(True)
         self.painel_captura.definir_tempo(0)
-        self.painel_captura.definir_status(f"Gravando em {caminho.name}", str(caminho))
+        self.painel_captura.definir_status(t("Gravando em {nome}", nome=caminho.name), str(caminho))
         self._timer_gravacao.start()
 
     def _parar_gravacao(self) -> None:
@@ -535,11 +559,11 @@ class JanelaPrincipal(QMainWindow):
         self.painel_captura.definir_gravando(False)
         self.painel_captura.definir_disponivel(self._adaptador is not None and self._conexao_texto == CONECTADO)
         if self.gravador.erro:
-            self.painel_captura.definir_status(f"Falha na gravação: {self.gravador.erro}")
+            self.painel_captura.definir_status(t("Falha na gravação: {erro}", erro=self.gravador.erro))
         elif caminho is None:
-            self.painel_captura.definir_status("Gravação sem nenhum frame; nada foi salvo.")
+            self.painel_captura.definir_status(t("Gravação sem nenhum frame; nada foi salvo."))
         else:
-            self.painel_captura.definir_status(f"Vídeo salvo em {caminho.name}", str(caminho))
+            self.painel_captura.definir_status(t("Vídeo salvo em {nome}", nome=caminho.name), str(caminho))
 
     def _atualizar_gravacao(self) -> None:
         if self.gravador.erro:
@@ -551,18 +575,18 @@ class JanelaPrincipal(QMainWindow):
         pipeline = self._adaptador.pipeline if self._adaptador else None
         imagem = pipeline.ultimo_quadro if pipeline else None
         if imagem is None:
-            self.painel_captura.definir_status("Ainda não há imagem para fotografar.")
+            self.painel_captura.definir_status(t("Ainda não há imagem para fotografar."))
             return
 
         def _tarefa() -> None:
             dica = ""
             try:
                 caminho = salvar_snapshot(imagem)
-                mensagem = f"Foto salva: {caminho.name}"
+                mensagem = t("Foto salva: {nome}", nome=caminho.name)
                 dica = str(caminho)
             except Exception as e:  # noqa: BLE001 - foto nunca derruba a UI
                 log.exception("Falha ao salvar a foto")
-                mensagem = f"Falha ao salvar a foto: {e}"
+                mensagem = t("Falha ao salvar a foto: {erro}", erro=e)
             self._foto_concluida.emit(mensagem, dica)
 
         threading.Thread(target=_tarefa, name="celcam-foto").start()
@@ -587,7 +611,7 @@ class JanelaPrincipal(QMainWindow):
             return
         self._usb_pendente = True  # conecta assim que o ADB encaminhar as portas
         self._servicos.adb.atualizar_agora()
-        self.painel_conexao.lbl_usb.setText("Procurando o celular por USB…")
+        self.painel_conexao.lbl_usb.setText(t("Procurando o celular por USB…"))
 
     def _conectar_wifi(self, dispositivo: DispositivoWifi) -> None:
         self._usb_pendente = False
@@ -625,7 +649,7 @@ class JanelaPrincipal(QMainWindow):
         self._perfil_reaplicado = False
         self.abr.reiniciar()
         self.diagnostico.reiniciar()
-        self.preview.limpar_imagem("Conectando…", f"{host}:{porta_controle}")
+        self.preview.limpar_imagem(t("Conectando…"), f"{host}:{porta_controle}")
         adaptador.conectar()
 
     def conectar_host(self, host: str, porta_controle: int = proto.PORTA_CONTROLE) -> None:
@@ -665,7 +689,7 @@ class JanelaPrincipal(QMainWindow):
         if estado != CONECTADO:
             self.painel_controles.setEnabled(False)
             self.preview.limpar_imagem(
-                "Conectando…" if estado != DESCONECTADO else "Sem sinal de vídeo", d.get("detalhe", "")
+                t("Conectando…") if estado != DESCONECTADO else t("Sem sinal de vídeo"), d.get("detalhe", "")
             )
 
     def _ao_autenticacao(self, d: dict) -> None:
@@ -687,8 +711,8 @@ class JanelaPrincipal(QMainWindow):
             return
         cliente = adaptador.cliente
         host, pc, pv = cliente.host, cliente.porta_controle, cliente.porta_video
-        texto = ("PIN incorreto. " if incorreto else "O celular exige PIN. ") + "Digite o PIN exibido no app:"
-        pin, ok = QInputDialog.getText(self, "PIN de pareamento", texto)
+        texto = (t("PIN incorreto. ") if incorreto else t("O celular exige PIN. ")) + t("Digite o PIN exibido no app:")
+        pin, ok = QInputDialog.getText(self, t("PIN de pareamento"), texto)
         pin = pin.strip()
         if ok and pin:
             self._conectar(host, pc, pv, pin=pin)
@@ -871,13 +895,13 @@ class JanelaPrincipal(QMainWindow):
                     self.audio.iniciar(self._adaptador.cliente.host, self._porta_audio)
             else:
                 self.audio.parar()
-                self.painel_controles.definir_nivel_audio(0.0, "Desligado" if audio.suportado else self._texto_sem_audio())
+                self.painel_controles.definir_nivel_audio(0.0, t("Desligado") if audio.suportado else self._texto_sem_audio())
         except Exception:  # noqa: BLE001
             log.exception("Falha ao tratar o áudio")
 
     @staticmethod
     def _texto_sem_audio() -> str:
-        return "Este celular não tem canal de áudio (atualize o app)."
+        return t("Este celular não tem canal de áudio (atualize o app).")
 
     def _atualizar_nivel_audio(self) -> None:
         if self.audio.ativo and proto.ler_audio(self._estado).suportado:
@@ -896,7 +920,7 @@ class JanelaPrincipal(QMainWindow):
         """O PC não decodifica o HEVC recebido: pede H.264 ao celular."""
         log.warning("Fallback para H.264: %s", motivo)
         if self.enviar_comando(proto.cmd_config_video(codec="h264")):
-            self.statusBar().showMessage("HEVC indisponível neste PC: alternando para H.264.", 8000)
+            self.statusBar().showMessage(t("HEVC indisponível neste PC: alternando para H.264."), 8000)
 
     def _ao_abr_alterado(self, ativo: bool) -> None:
         self._abr_ativo = ativo
@@ -948,7 +972,7 @@ class JanelaPrincipal(QMainWindow):
             log.exception("Falha ao listar as cenas")
 
     def _pedir_nome_cena(self, sugestao: str = "") -> None:
-        nome, ok = QInputDialog.getText(self, "Salvar cena", "Nome da cena:", text=sugestao)
+        nome, ok = QInputDialog.getText(self, t("Salvar cena"), t("Nome da cena:"), text=sugestao)
         if ok:
             self.salvar_cena(nome)
 
@@ -956,16 +980,16 @@ class JanelaPrincipal(QMainWindow):
         """Salva os ajustes atuais do celular como cena nomeada."""
         nome = nome.strip()
         if not nome:
-            self.statusBar().showMessage("Informe um nome para a cena.", 5000)
+            self.statusBar().showMessage(t("Informe um nome para a cena."), 5000)
             return
         if self._abr_ativo and self.abr.degradado:  # como no perfil automático: não grava a qualidade degradada
-            self.statusBar().showMessage("Qualidade reduzida pelo ABR: salve a cena quando a rede estabilizar.", 5000)
+            self.statusBar().showMessage(t("Qualidade reduzida pelo ABR: salve a cena quando a rede estabilizar."), 5000)
             return
         if not self.perfis.salvar_cena(nome, self._estado):
-            self.statusBar().showMessage("Não foi possível salvar a cena.", 5000)
+            self.statusBar().showMessage(t("Não foi possível salvar a cena."), 5000)
             return
         self._atualizar_cenas(nome)
-        self.statusBar().showMessage(f"Cena \"{nome}\" salva.", 5000)
+        self.statusBar().showMessage(t('Cena "{nome}" salva.', nome=nome), 5000)
 
     def aplicar_cena(self, nome: str) -> None:
         """Envia ao celular os comandos da cena (mesmo caminho do perfil automático)."""
@@ -988,11 +1012,11 @@ class JanelaPrincipal(QMainWindow):
             self.preview.definir_resultado_anel(d.get("resultado", "iniciado"))
 
     def _ao_erro(self, d: dict) -> None:
-        self.statusBar().showMessage(f"Celular: {d.get('mensagem') or d.get('codigo', 'erro')}", 5000)
+        self.statusBar().showMessage(t("Celular: {mensagem}", mensagem=d.get("mensagem") or d.get("codigo", "erro")), 5000)
 
     def _ao_video(self, d: dict) -> None:
         if not d.get("ativo"):
-            self.preview.limpar_imagem("Sem sinal de vídeo", d.get("detalhe", ""))
+            self.preview.limpar_imagem(t("Sem sinal de vídeo"), d.get("detalhe", ""))
 
     def _mostrar_frame(self) -> None:
         if self._adaptador is None:
@@ -1007,7 +1031,7 @@ class JanelaPrincipal(QMainWindow):
         webcam = self.webcam
         if webcam is None:
             self._definir_status_webcam(
-                StatusWebcam(EstadoWebcam.INDISPONIVEL, mensagem="Webcam virtual desativada (--sem-webcam).")
+                StatusWebcam(EstadoWebcam.INDISPONIVEL, mensagem=t("Webcam virtual desativada (--sem-webcam)."))
             )
             return
 
@@ -1016,7 +1040,7 @@ class JanelaPrincipal(QMainWindow):
                 status = webcam.reconfigurar(self.largura_saida, self.altura_saida, fps)
             except Exception as e:  # noqa: BLE001 - fallback gracioso: nunca derruba a UI
                 log.exception("Falha ao iniciar a webcam virtual")
-                status = StatusWebcam(EstadoWebcam.INDISPONIVEL, mensagem=f"Webcam virtual indisponível: {e}")
+                status = StatusWebcam(EstadoWebcam.INDISPONIVEL, mensagem=t("Webcam virtual indisponível: {erro}", erro=e))
             self._webcam_atualizada.emit(status)
 
         threading.Thread(target=_tarefa, name="celcam-webcam", daemon=True).start()
@@ -1065,23 +1089,24 @@ class JanelaPrincipal(QMainWindow):
     def _definir_banner(self, status: StatusWebcam) -> None:
         mostrar_botao = False
         if self._ativando_webcam:
-            texto = "Ativando a webcam virtual… confirme a permissão de administrador do Windows, se solicitada."
+            texto = t("Ativando a webcam virtual… confirme a permissão de administrador do Windows, se solicitada.")
             nivel = "ok"
         elif status.estado == EstadoWebcam.ATIVA:
-            texto = f"Webcam virtual ativa ({status.backend}). Selecione \"{status.dispositivo or 'a câmera virtual'}\" no seu app de vídeo."
+            dispositivo = status.dispositivo or t("a câmera virtual")
+            texto = t('Webcam virtual ativa ({backend}). Selecione "{dispositivo}" no seu app de vídeo.', backend=status.backend, dispositivo=dispositivo)
             nivel = "ok"
         elif status.estado == EstadoWebcam.INDISPONIVEL and self._pode_ativar_webcam:
             texto = (
                 self._mensagem_ativacao
-                or "A webcam virtual ainda não está ativada neste PC. Ative com um clique para usar o celular no Zoom, Teams, OBS e outros apps."
-            ) + " O preview e os controles continuam funcionando."
+                or t("A webcam virtual ainda não está ativada neste PC. Ative com um clique para usar o celular no Zoom, Teams, OBS e outros apps.")
+            ) + " " + t("O preview e os controles continuam funcionando.")
             nivel = "aviso"
             mostrar_botao = True
         elif status.estado == EstadoWebcam.INDISPONIVEL:
-            texto = f"{status.mensagem or 'Webcam virtual indisponível.'} O preview e os controles continuam funcionando."
+            texto = f"{status.mensagem or t('Webcam virtual indisponível.')} {t('O preview e os controles continuam funcionando.')}"
             nivel = "aviso"
         else:
-            texto = "Webcam virtual: iniciando…"
+            texto = t("Webcam virtual: iniciando…")
             nivel = "ok"
         self.btn_ativar_webcam.setVisible(mostrar_botao)
         self.btn_ativar_webcam.setEnabled(not self._ativando_webcam)

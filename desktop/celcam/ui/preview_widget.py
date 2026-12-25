@@ -13,6 +13,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from ..i18n import t
 from ..video.processador import FIT
 from . import geometria, tema
 
@@ -35,8 +36,9 @@ class PreviewWidget(QWidget):
         self._enquadramento = FIT
         self._grid = GRID_DESLIGADO
         self._hud: list[str] = []
-        self._mensagem = "Sem sinal de vídeo"
-        self._detalhe = "Conecte o celular por USB ou Wi-Fi"
+        # None = texto padrão, traduzido no momento da pintura (depende do idioma ativo)
+        self._mensagem: str | None = None
+        self._detalhe: str | None = None
 
         self._anel_pos: tuple[float, float] | None = None  # normalizado
         self._anel_resultado = "iniciado"
@@ -60,7 +62,7 @@ class PreviewWidget(QWidget):
         self._alt_img = alt_img
         self.update()
 
-    def limpar_imagem(self, mensagem: str = "Sem sinal de vídeo", detalhe: str = "") -> None:
+    def limpar_imagem(self, mensagem: str | None = None, detalhe: str | None = None) -> None:
         self._imagem = None
         self._mensagem = mensagem
         self._detalhe = detalhe
@@ -188,12 +190,14 @@ class PreviewWidget(QWidget):
         fonte.setPointSize(14)
         p.setFont(fonte)
         r = QRectF(self.rect())
-        p.drawText(r.adjusted(0, -12, 0, -12), Qt.AlignmentFlag.AlignCenter, self._mensagem)
-        if self._detalhe:
+        mensagem = self._mensagem if self._mensagem is not None else t("Sem sinal de vídeo")
+        detalhe = self._detalhe if self._detalhe is not None else t("Conecte o celular por USB ou Wi-Fi")
+        p.drawText(r.adjusted(0, -12, 0, -12), Qt.AlignmentFlag.AlignCenter, mensagem)
+        if detalhe:
             p.setPen(QColor(tema.TEXTO_SECUNDARIO))
             fonte.setPointSize(10)
             p.setFont(fonte)
-            p.drawText(r.adjusted(0, 28, 0, 28), Qt.AlignmentFlag.AlignCenter, self._detalhe)
+            p.drawText(r.adjusted(0, 28, 0, 28), Qt.AlignmentFlag.AlignCenter, detalhe)
 
     def _pintar_grid(self, p: QPainter, r: QRectF) -> None:
         cor = QColor(255, 255, 255, 110)
