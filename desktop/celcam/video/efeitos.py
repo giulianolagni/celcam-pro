@@ -1,4 +1,4 @@
-"""Cadeia de efeitos visuais do Desktop (Auto-Framing → Fundo Virtual), sem Qt.
+"""Cadeia de efeitos visuais do Desktop (Auto-Framing → Fundo → Cor/LUT → Overlays), sem Qt.
 
 A UI troca a configuração (``definir_config``) e prepara os modelos (``preparar_modelos``,
 fora da thread da UI); a thread de vídeo chama ``processar``.
@@ -23,6 +23,7 @@ from celcam.video.auto_framing import (
     ZOOM_FRAMING_MIN,
     ProcessadorAutoFraming,
 )
+from celcam.video.cor import ConfigCor, ErroLut, ProcessadorCor, carregar_lut_cube
 from celcam.video.fundo_virtual import (
     COR_CHROMA_VERDE,
     COR_FUNDO_PADRAO,
@@ -36,6 +37,7 @@ from celcam.video.ia_modelos import (
     SegmentadorONNX,
     onnx_disponivel,
 )
+from celcam.video.overlays import ConfigOverlays, ProcessadorOverlays
 
 log = logging.getLogger(__name__)
 
@@ -116,6 +118,8 @@ class EfeitosVisuais:
         gerenciador: GerenciadorModelosIA | None = None,
         processador_fundo: ProcessadorFundoVirtual | None = None,
         processador_framing: ProcessadorAutoFraming | None = None,
+        processador_cor: ProcessadorCor | None = None,
+        processador_overlays: ProcessadorOverlays | None = None,
     ) -> None:
         self.gerenciador = gerenciador or GerenciadorModelosIA()
         self.processador_fundo = processador_fundo or ProcessadorFundoVirtual()
@@ -127,6 +131,58 @@ class EfeitosVisuais:
         self._reset_fundo = False
         self._reset_framing = False
         self._proximo_log = 0.0
+        self.processador_cor = processador_cor or ProcessadorCor()
+        self.processador_overlays = processador_overlays or ProcessadorOverlays()
+        self._config_cor = ConfigCor()
+        self._config_overlays = ConfigOverlays()
+        self._erro_lut = ""
+        # Caminho trocado: o processador precisa ver a troca mesmo se ficar inativo.
+        self._sincronizar_cor = False
+        self._sincronizar_overlays = False
+
+    @property
+    def config_cor(self) -> ConfigCor:
+        with self._trava:
+            return self._config_cor
+
+    @property
+    def config_overlays(self) -> ConfigOverlays:
+        with self._trava:
+            return self._config_overlays
+
+    @property
+    def erro_lut(self) -> str:
+        with self._trava:
+            return self._erro_lut
+
+    def definir_cor(self, config: ConfigCor) -> None:
+        """Valida a LUT nova aqui (fora da trava) para o erro aparecer sem esperar um frame."""
+        anterior = self.config_cor
+        trocou = anterior.lut_caminho != config.lut_caminho
+        erro = self.erro_lut
+        if trocou:
+            erro = ""
+            if config.lut_caminho:
+                try:
+                    carregar_lut_cube(Path(config.lut_caminho))
+                except ErroLut as falha:
+                    erro = str(falha)
+        with self._trava:
+            self._config_cor = config
+            self._erro_lut = erro
+            self._sincronizar_cor |= trocou
+
+    def definir_overlays(
+        self, config: ConfigOverlays, camada_texto: tuple[tuple, np.ndarray] | None = None
+    ) -> None:
+        with self._trava:
+            anterior, self._config_overlays = self._config_overlays, config
+            self._sincronizar_overlays |= (anterior.logo_caminho, anterior.moldura_imagem) != (
+                config.logo_caminho,
+                config.moldura_imagem,
+            )
+            chave, camada = camada_texto if camada_texto is not None else ((), None)
+            self.processador_overlays.definir_camada_texto(chave, camada)
 
     @property
     def config(self) -> ConfigEfeitosVisuais:
@@ -211,6 +267,9 @@ class EfeitosVisuais:
             config = self._config
             reset_fundo, self._reset_fundo = self._reset_fundo, False
             reset_framing, self._reset_framing = self._reset_framing, False
+            cor, overlays = self._config_cor, self._config_overlays
+            sincronizar_cor, self._sincronizar_cor = self._sincronizar_cor, False
+            sincronizar_overlays, self._sincronizar_overlays = self._sincronizar_overlays, False
         try:
             if reset_fundo:
                 self.processador_fundo.reiniciar()
@@ -218,7 +277,9 @@ class EfeitosVisuais:
                 self.processador_framing.reiniciar()
         except Exception:  # noqa: BLE001
             self._registrar_falha("reiniciar os efeitos")
-        if not config.ativo:
+        aplicar_cor = cor.ativo or sincronizar_cor
+        aplicar_overlays = overlays.ativo or sincronizar_overlays
+        if not (config.ativo or aplicar_cor or aplicar_overlays):
             return imagem
         if config.auto_framing:
             try:
@@ -244,6 +305,16 @@ class EfeitosVisuais:
                 imagem = fundo.processar(imagem)
             except Exception:  # noqa: BLE001
                 self._registrar_falha("Fundo Virtual")
+        if aplicar_cor:
+            try:
+                imagem = self.processador_cor.processar(imagem, cor)
+            except Exception:  # noqa: BLE001
+                self._registrar_falha("Cor/LUT")
+        if aplicar_overlays:
+            try:
+                imagem = self.processador_overlays.processar(imagem, overlays)
+            except Exception:  # noqa: BLE001
+                self._registrar_falha("Overlays")
         return imagem
 
     def _registrar_falha(self, etapa: str) -> None:

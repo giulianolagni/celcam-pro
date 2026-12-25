@@ -276,3 +276,19 @@ def test_restaurar_padrao_limpa_efeitos_ia(tmp_path):
     repo.definir_efeitos_ia(_estado(), {"fundo_modo": "chroma"})
     repo.comandos_restaurar_padrao(_estado())
     assert repo.efeitos_ia(_estado())["fundo_modo"] == "desligado"
+
+
+def test_cor_e_overlays_persistem_sanitizam_e_limpam(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    assert repo.cor_video(_estado())["brilho"] == 0 and repo.overlays(_estado())["logo_ativo"] is False
+    assert repo.definir_cor_video(_estado(), {"brilho": 500, "lut_caminho": 3})
+    assert repo.definir_overlays(_estado(), {"moldura_modo": "solida", "moldura_espessura": 999, "logo_posicao": "x"})
+    repo.salvar_estado(_estado(grid="tercos"))  # o autosave preserva as preferências do PC
+    outro = RepositorioPerfis(tmp_path)
+    cor, ov = outro.cor_video(_estado()), outro.overlays(_estado())
+    assert cor["brilho"] == 100 and cor["lut_caminho"] == ""
+    assert (ov["moldura_modo"], ov["moldura_espessura"], ov["logo_posicao"]) == ("solida", 40, "superior_direito")
+    assert outro.cor_video(_estado(dispositivo={"modelo": "Pixel"}))["brilho"] == 0
+    repo.comandos_restaurar_padrao(_estado())
+    assert repo.cor_video(_estado())["brilho"] == 0
+    assert repo.overlays(_estado())["moldura_modo"] == "desligada"

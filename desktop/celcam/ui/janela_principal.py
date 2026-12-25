@@ -41,8 +41,10 @@ from ..rede.cliente import CONECTADO, DESCONECTADO, ClienteCelCam
 from ..rede.descoberta import DispositivoWifi
 from ..rede.metricas import DiagnosticoRede, linhas_hud
 from ..rede.ponte_adb import EstadoAdb
+from ..video.cor import ConfigCor
 from ..video.efeitos import ConfigEfeitosVisuais, EfeitosVisuais
 from ..video.gravador import Gravador, salvar_snapshot
+from ..video.overlays import ConfigOverlays
 from ..video.pipeline import PipelineVideo
 from ..video.processador import ALTURA_PADRAO, LARGURA_PADRAO, ProcessadorFrame
 from ..video import ativacao_webcam
@@ -53,6 +55,7 @@ from .painel_atualizacao import PainelAtualizacao
 from .painel_controles import PainelCaptura, PainelConexao, PainelControles, rotulo_numero
 from .ponte_qt import AdaptadorCliente, PonteServicos
 from .preview_widget import PreviewWidget
+from .render_overlay import renderizar_lower_third_qt
 
 log = logging.getLogger(__name__)
 
@@ -301,6 +304,8 @@ class JanelaPrincipal(QMainWindow):
         self.painel_controles.efeitos_ia_alterados.connect(self._ao_efeitos_ia)
         self.painel_controles.baixar_modelos_ia.connect(lambda: self._preparar_modelos_ia(forcar=True))
         self._ia_status_atualizado.connect(self.painel_controles.definir_status_ia)
+        self.painel_controles.cor_alterada.connect(self._ao_cor)
+        self.painel_controles.overlays_alterados.connect(self._ao_overlays)
         self._atualizar_saidas_audio()
         self.painel_controles.restaurar_padrao.connect(self.restaurar_padrao)
         self.painel_controles.aplicar_cena.connect(self.aplicar_cena)
@@ -718,6 +723,8 @@ class JanelaPrincipal(QMainWindow):
                 self._aplicar_atraso_audio(self.perfis.atraso_audio(estado))
                 self._aplicar_focus_peaking(self.perfis.focus_peaking(estado))
                 self._aplicar_efeitos_ia(self.perfis.efeitos_ia(estado))
+                self._aplicar_cor(self.perfis.cor_video(estado))
+                self._aplicar_overlays(self.perfis.overlays(estado))
                 self._atualizar_saidas_audio()
             elif not (self._abr_ativo and self.abr.degradado):  # não grava a qualidade degradada pelo ABR
                 self.perfis.salvar_estado(estado)
@@ -811,6 +818,48 @@ class JanelaPrincipal(QMainWindow):
 
         threading.Thread(target=_tarefa, name="celcam-modelos-ia", daemon=True).start()
 
+    # ------------------------------------------------------- cor e overlays
+    def _aplicar_cor(self, dados: dict) -> None:
+        """Reflete na UI e nos efeitos, sem persistir."""
+        self.painel_controles.definir_cor(dados)
+        self._usar_cor(ConfigCor.de_dict(dados))
+
+    def _ao_cor(self, dados: dict) -> None:
+        self._usar_cor(ConfigCor.de_dict(dados))
+        self.perfis.definir_cor_video(self._estado, dados)
+
+    def _usar_cor(self, config: ConfigCor) -> None:
+        self.efeitos.definir_cor(config)
+        self.painel_controles.definir_erro_lut(self.efeitos.erro_lut)
+
+    def _aplicar_overlays(self, dados: dict) -> None:
+        self.painel_controles.definir_overlays(dados)
+        self._usar_overlays(ConfigOverlays.de_dict(dados))
+
+    def _ao_overlays(self, dados: dict) -> None:
+        self._usar_overlays(ConfigOverlays.de_dict(dados))
+        self.perfis.definir_overlays(self._estado, dados)
+
+    def _usar_overlays(self, config: ConfigOverlays) -> None:
+        """O lower-third é desenhado aqui (thread da UI); a thread de vídeo só compõe."""
+        camada = None
+        if config.texto_visivel:
+            chave = (
+                config.texto_titulo,
+                config.texto_subtitulo,
+                self.largura_saida,
+                self.altura_saida,
+                config.texto_cor_fundo,
+                config.texto_cor_texto,
+                config.texto_cor_destaque,
+                config.texto_opacidade,
+            )
+            try:
+                camada = (chave, renderizar_lower_third_qt(*chave))
+            except Exception:  # noqa: BLE001 - sem a camada Qt, entra o texto bitmap
+                log.exception("Falha ao desenhar o lower-third")
+        self.efeitos.definir_overlays(config, camada)
+
     def _tratar_audio(self, estado: dict) -> None:
         """Liga/desliga o receptor de áudio (porta 5546) conforme ``audio.ativo`` do ``estado_sync``."""
         try:
@@ -880,6 +929,8 @@ class JanelaPrincipal(QMainWindow):
         self._aplicar_atraso_audio(0)
         self._aplicar_focus_peaking(False)
         self._aplicar_efeitos_ia(ConfigEfeitosVisuais().para_dict())
+        self._aplicar_cor(ConfigCor().para_dict())
+        self._aplicar_overlays(ConfigOverlays().para_dict())
 
     # ------------------------------------------------------------------ cenas
     def _atualizar_cenas(self, selecionada: str = "") -> None:
