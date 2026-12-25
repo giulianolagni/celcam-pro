@@ -485,6 +485,111 @@ def formatar_kelvin(kelvin: int) -> str:
     return f"{kelvin} K"
 
 
+# ------------------------------------------- processamento de imagem e foco manual
+
+MODOS_ESTABILIZACAO = ("desligada", "ois", "eis")
+MODOS_REDUCAO_RUIDO = ("desligada", "rapida", "alta")
+MODOS_FOCO = ("continuo", "travado", "ponto", "manual")
+
+
+def cmd_config_processamento(
+    estabilizacao: str | None = None,
+    reducao_ruido: str | None = None,
+    hdr: bool | None = None,
+) -> dict[str, Any]:
+    """Estabilização, redução de ruído e HDR (comando parcial)."""
+    if estabilizacao is not None and estabilizacao not in MODOS_ESTABILIZACAO:
+        raise ValueError(f"modo de estabilização inválido: {estabilizacao}")
+    if reducao_ruido is not None and reducao_ruido not in MODOS_REDUCAO_RUIDO:
+        raise ValueError(f"modo de redução de ruído inválido: {reducao_ruido}")
+    return _sem_nulos(
+        "config_processamento",
+        estabilizacao=estabilizacao,
+        reducao_ruido=reducao_ruido,
+        hdr=None if hdr is None else bool(hdr),
+    )
+
+
+def cmd_config_foco_manual(distancia_dioptrias: float) -> dict[str, Any]:
+    """Foco manual em dioptrias (0.0 = infinito)."""
+    d = float(distancia_dioptrias)
+    if not math.isfinite(d):
+        raise ValueError(f"distância de foco inválida: {distancia_dioptrias}")
+    return {"tipo": "config_foco_manual", "distancia_dioptrias": round(max(0.0, d), 4)}
+
+
+@dataclass(frozen=True)
+class ProcessamentoImagem:
+    estabilizacao: str = "desligada"
+    estabilizacao_modos: tuple[str, ...] = ("desligada",)
+    reducao_ruido: str = "desligada"
+    reducao_ruido_modos: tuple[str, ...] = ("desligada",)
+    hdr: bool = False
+    hdr_suportado: bool = False
+
+
+@dataclass(frozen=True)
+class FocoEstado:
+    modo: str = "continuo"
+    distancia_dioptrias: float = 0.0
+    max_dioptrias: float = 0.0
+    suportado_manual: bool = False
+
+
+def _modo_e_lista(bloco: dict[str, Any], campo: str, validos: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
+    lista = bloco.get(f"{campo}_modos")
+    modos = tuple(m for m in validos if isinstance(lista, list) and m in lista) or ("desligada",)
+    atual = bloco.get(campo)
+    return (atual if atual in modos else modos[0]), modos
+
+
+def ler_processamento(estado: dict[str, Any] | None) -> ProcessamentoImagem:
+    """Bloco ``processamento`` do ``estado_sync``; ausente/malformado vira 'sem suporte'."""
+    bloco = (estado or {}).get("processamento")
+    if not isinstance(bloco, dict):
+        return ProcessamentoImagem()
+    estab, estab_modos = _modo_e_lista(bloco, "estabilizacao", MODOS_ESTABILIZACAO)
+    ruido, ruido_modos = _modo_e_lista(bloco, "reducao_ruido", MODOS_REDUCAO_RUIDO)
+    suportado = bloco.get("hdr_suportado") is True
+    return ProcessamentoImagem(
+        estabilizacao=estab,
+        estabilizacao_modos=estab_modos,
+        reducao_ruido=ruido,
+        reducao_ruido_modos=ruido_modos,
+        hdr=suportado and bloco.get("hdr") is True,
+        hdr_suportado=suportado,
+    )
+
+
+def _real_nao_negativo(valor: Any) -> float:
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+        return 0.0
+    f = float(valor)
+    return f if math.isfinite(f) and f > 0 else 0.0
+
+
+def ler_foco(estado: dict[str, Any] | None) -> FocoEstado:
+    """Bloco ``foco`` do ``estado_sync``; campos de foco manual ausentes viram 'sem suporte'."""
+    bloco = (estado or {}).get("foco")
+    if not isinstance(bloco, dict):
+        return FocoEstado()
+    modo = bloco.get("modo")
+    modo = modo if modo in MODOS_FOCO else "continuo"
+    maximo = _real_nao_negativo(bloco.get("max_dioptrias"))
+    if bloco.get("suportado_manual") is not True or maximo <= 0:
+        return FocoEstado(modo="continuo" if modo == "manual" else modo)
+    distancia = min(maximo, _real_nao_negativo(bloco.get("distancia_dioptrias")))
+    return FocoEstado(modo=modo, distancia_dioptrias=distancia, max_dioptrias=maximo, suportado_manual=True)
+
+
+def formatar_distancia_foco(dioptrias: float) -> str:
+    """Rótulo ``∞`` / ``1.5 m`` / ``25 cm`` a partir de dioptrias (1/m)."""
+    if dioptrias <= 0.01:
+        return "∞"
+    metros = 1.0 / dioptrias
+    return f"{metros:.1f} m" if metros >= 1.0 else f"{round(100.0 / dioptrias)} cm"
+
+
 def cmd_ping(t: int | None = None) -> dict[str, Any]:
     return _sem_nulos("ping", t=t)
 

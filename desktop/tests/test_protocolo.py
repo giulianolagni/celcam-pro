@@ -160,6 +160,10 @@ def test_todos_os_comandos_validam_contra_o_schema():
         p.cmd_config_zoom(1.0),
         p.cmd_config_protecao_termica(False),
         p.cmd_ping(1700000000123),
+        p.cmd_config_processamento("eis", "alta", True),
+        p.cmd_config_processamento(hdr=False),
+        p.cmd_config_foco_manual(4.0),
+        p.cmd_config_foco_manual(0.0),
     ]
     for cmd in comandos:
         jsonschema.validate(cmd, esquema)

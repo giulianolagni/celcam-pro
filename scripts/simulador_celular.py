@@ -54,6 +54,8 @@ if str(_RAIZ / "desktop") not in sys.path:  # permite rodar sem instalar o pacot
     sys.path.insert(0, str(_RAIZ / "desktop"))
 
 from celcam.rede.protocolo import (  # noqa: E402
+    MODOS_ESTABILIZACAO,
+    MODOS_REDUCAO_RUIDO,
     PORTA_CONTROLE,
     PORTA_VIDEO,
     VERSAO_PROTOCOLO,
@@ -161,6 +163,11 @@ OBTURADOR_MAX_NS = 1_000_000_000  # 1 s
 OBTURADOR_PADRAO_NS = 16_666_667  # 1/60 s
 ISO_REFERENCIA = 400  # a cena é desenhada na exposição de referência (ISO 400, 1/60 s)
 
+# Processamento de imagem e foco manual (a frontal Aberta simula suporte limitado).
+MAX_DIOPTRIAS = 10.0
+ESTABILIZACAO_LIMITADA = ("desligada", "eis")
+REDUCAO_RUIDO_LIMITADA = ("desligada", "rapida")
+
 
 def catalogo_s24() -> list[dict[str, Any]]:
     """Câmeras do Galaxy S24 exatamente como no exemplo do protocolo."""
@@ -239,6 +246,10 @@ class EstadoCelular:
         self.dim = {"ligado": False, "timer_s": 0}
         self.foco_modo = "continuo"
         self.foco_xy: tuple[float, float] | None = None
+        self.foco_distancia = 0.0  # dioptrias (0 = infinito)
+        self.estabilizacao = "desligada"
+        self.reducao_ruido = "rapida"
+        self.hdr = False
         self.ev = 0
         self.zoom = 1.0
         self.wb_modo = "auto"  # auto | travado | manual
@@ -281,6 +292,22 @@ class EstadoCelular:
     def suporta_manual(self) -> bool:
         """A câmera ativa tem balanço de branco e exposição manuais?"""
         return self.camera_ativa not in SEM_CONTROLES_MANUAIS
+
+    @property
+    def estabilizacao_modos(self) -> tuple[str, ...]:
+        return MODOS_ESTABILIZACAO if self.suporta_manual else ESTABILIZACAO_LIMITADA
+
+    @property
+    def reducao_ruido_modos(self) -> tuple[str, ...]:
+        return MODOS_REDUCAO_RUIDO if self.suporta_manual else REDUCAO_RUIDO_LIMITADA
+
+    @property
+    def hdr_suportado(self) -> bool:
+        return self.suporta_manual
+
+    @property
+    def max_dioptrias(self) -> float:
+        return MAX_DIOPTRIAS if self.suporta_manual else 0.0
 
     @property
     def maximo_obturador_ns(self) -> int:
@@ -357,7 +384,20 @@ class EstadoCelular:
                 "rotacao_graus": self.rotacao_graus,
             },
             "dim": dict(self.dim),
-            "foco": {"modo": self.foco_modo},
+            "foco": {
+                "modo": self.foco_modo,
+                "distancia_dioptrias": self.foco_distancia,
+                "max_dioptrias": self.max_dioptrias,
+                "suportado_manual": self.suporta_manual,
+            },
+            "processamento": {
+                "estabilizacao": self.estabilizacao,
+                "estabilizacao_modos": list(self.estabilizacao_modos),
+                "reducao_ruido": self.reducao_ruido,
+                "reducao_ruido_modos": list(self.reducao_ruido_modos),
+                "hdr": self.hdr,
+                "hdr_suportado": self.hdr_suportado,
+            },
             "exposicao": {
                 "ev": self.ev,
                 "min_ev": EV_MIN,
@@ -413,6 +453,7 @@ class EstadoCelular:
             "dim": self.dim["ligado"],
             "foco_modo": self.foco_modo,
             "foco_xy": self.foco_xy,
+            "foco_distancia": self.foco_distancia,
             "ev": self.ev,
             "ev_passo": EV_PASSO,
             "zoom": self.zoom,
@@ -466,6 +507,12 @@ class EstadoCelular:
         self.wb_modo = "auto"  # balanço de branco e exposição manual voltam ao auto (valores são lembrados)
         self.ae_travado = False
         self.exp_modo = "auto"
+        self.foco_modo = "continuo"
+        self.foco_xy = None
+        self.foco_distancia = 0.0
+        self.estabilizacao = "desligada"
+        self.reducao_ruido = "rapida" if "rapida" in self.reducao_ruido_modos else "desligada"
+        self.hdr = False
         self._ultima[cam["posicao"]] = id_
         if not cam["tem_flash"]:
             self.flash_ligado = False
@@ -727,6 +774,50 @@ class EstadoCelular:
             return
         self.protecao_termica = ativa
 
+    def _cmd_config_processamento(self, msg, erro, extras) -> None:
+        """Comando parcial: cada campo vale por si; só um erro é reportado, pela precedência."""
+        falhas: dict[str, str] = {}
+        for campo, validos, suportados in (
+            ("estabilizacao", MODOS_ESTABILIZACAO, self.estabilizacao_modos),
+            ("reducao_ruido", MODOS_REDUCAO_RUIDO, self.reducao_ruido_modos),
+        ):
+            modo = msg.get(campo)
+            if modo is None:
+                continue
+            if modo not in validos:
+                falhas["valor_fora_da_faixa"] = f"{campo} deve ser um de {list(validos)}"
+            elif modo not in suportados:
+                falhas["nao_suportado"] = f"A câmera {self.camera_ativa} não suporta {campo} {modo}"
+            else:
+                setattr(self, campo, modo)
+        hdr = msg.get("hdr")
+        if hdr is not None:
+            if not isinstance(hdr, bool):
+                falhas["comando_invalido"] = "hdr deve ser booleano"
+            elif hdr and not self.hdr_suportado:
+                falhas["nao_suportado"] = f"A câmera {self.camera_ativa} não suporta HDR"
+            else:
+                self.hdr = hdr
+        for codigo in ("nao_suportado", "valor_fora_da_faixa", "comando_invalido"):
+            if codigo in falhas:
+                erro(codigo, falhas[codigo])
+                break
+
+    def _cmd_config_foco_manual(self, msg, erro, extras) -> None:
+        d = msg.get("distancia_dioptrias")
+        if not _numero(d) or (isinstance(d, float) and not math.isfinite(d)):
+            erro("comando_invalido", "config_foco_manual exige distancia_dioptrias numérica")
+            return
+        if not self.suporta_manual:
+            erro("nao_suportado", f"A câmera {self.camera_ativa} não suporta foco manual")
+            return
+        if not 0.0 <= d <= self.max_dioptrias:
+            erro("valor_fora_da_faixa", f"distancia_dioptrias deve estar em 0.0..{self.max_dioptrias}")
+            return
+        self.foco_modo = "manual"
+        self.foco_distancia = float(d)
+        self.foco_xy = None
+
     def _cmd_foco_auto(self, msg, erro, extras) -> None:
         self.foco_modo = "continuo"
         self.foco_xy = None
@@ -904,6 +995,8 @@ def renderizar_cena(estado: dict[str, Any], agora_s: float, largura: int, altura
         linhas.append((f"FOCO PONTO {fx:.2f} {fy:.2f}", COR_FOCO))
     elif estado["foco_modo"] == "travado":
         linhas.append(("AF/AE TRAVADO", COR_FOCO))
+    elif estado["foco_modo"] == "manual":
+        linhas.append((f"MF {estado['foco_distancia']:.1f}D", COR_FOCO))
     else:
         linhas.append(("AF CONTINUO", (200, 200, 200)))
     if estado.get("wb_modo") == "travado":

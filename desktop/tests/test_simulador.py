@@ -32,7 +32,8 @@ def test_estado_inicial_e_snapshot_completo():
     assert snap["camera_ativa"] == "tras_principal" and len(snap["cameras"]) == 5
     assert snap["flash"] == {"ligado": False, "nivel": 1, "maximo": 5}
     assert snap["video"] == {"largura": 1920, "altura": 1080, "fps": 30, "bitrate_kbps": 5000}
-    assert snap["ring_light"]["kelvin"] == 5000 and snap["foco"] == {"modo": "continuo"}
+    assert snap["ring_light"]["kelvin"] == 5000
+    assert snap["foco"] == {"modo": "continuo", "distancia_dioptrias": 0.0, "max_dioptrias": 10.0, "suportado_manual": True}
 
 
 # ------------------------------------------------------------ regras de domínio
