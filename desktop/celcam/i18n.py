@@ -11,12 +11,12 @@ from __future__ import annotations
 import locale
 import os
 
-from .idiomas import en
+from .idiomas import en, es
 
 IDIOMAS = ("auto", "pt_BR", "en", "es")
 IDIOMAS_SUPORTADOS = ("pt_BR", "en", "es")
 
-_CATALOGOS: dict[str, dict[str, str]] = {"en": en.TRADUCOES}
+_CATALOGOS: dict[str, dict[str, str]] = {"en": en.TRADUCOES, "es": es.TRADUCOES}
 _PREFIXOS = {"pt": "pt_BR", "en": "en", "es": "es"}
 
 _idioma = "pt_BR"

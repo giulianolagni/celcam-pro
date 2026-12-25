@@ -4,8 +4,15 @@ from __future__ import annotations
 
 import pytest
 
+import ast
+import re
+from pathlib import Path
+
 from celcam import i18n
-from celcam.idiomas import en
+from celcam.idiomas import en, es
+
+RAIZ_CELCAM = Path(__file__).resolve().parents[1] / "celcam"
+_PLACEHOLDER = re.compile(r"\{(\w+)")
 
 
 @pytest.fixture(autouse=True)
@@ -92,3 +99,47 @@ def test_t_traduz_textos_com_placeholders_em_ingles():
         )
     finally:
         i18n.definir_idioma("pt_BR")
+
+
+def _placeholders(texto: str) -> set[str]:
+    return set(_PLACEHOLDER.findall(texto))
+
+
+def test_catalogo_es_tem_as_mesmas_chaves_que_en():
+    assert set(en.TRADUCOES) == set(es.TRADUCOES)
+
+
+def test_catalogo_es_sem_valores_vazios():
+    for chave, valor in es.TRADUCOES.items():
+        assert chave and valor.strip(), chave
+
+
+def test_catalogos_preservam_placeholders_da_chave_pt():
+    for chave in en.TRADUCOES:
+        esperado = _placeholders(chave)
+        assert _placeholders(en.TRADUCOES[chave]) == esperado, chave
+        assert _placeholders(es.TRADUCOES[chave]) == esperado, chave
+
+
+def _literais_de_t() -> set[str]:
+    literais: set[str] = set()
+    for arquivo in RAIZ_CELCAM.rglob("*.py"):
+        arvore = ast.parse(arquivo.read_text(encoding="utf-8"), filename=str(arquivo))
+        for no in ast.walk(arvore):
+            if (
+                isinstance(no, ast.Call)
+                and isinstance(no.func, ast.Name)
+                and no.func.id == "t"
+                and no.args
+                and isinstance(no.args[0], ast.Constant)
+                and isinstance(no.args[0].value, str)
+            ):
+                literais.add(no.args[0].value)
+    return literais
+
+
+def test_todo_literal_de_t_existe_em_en_e_es():
+    literais = _literais_de_t()
+    assert literais, "nenhum t(...) encontrado em celcam/"
+    assert not sorted(literais - set(en.TRADUCOES))
+    assert not sorted(literais - set(es.TRADUCOES))
