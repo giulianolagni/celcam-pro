@@ -292,3 +292,33 @@ def test_cor_e_overlays_persistem_sanitizam_e_limpam(tmp_path):
     repo.comandos_restaurar_padrao(_estado())
     assert repo.cor_video(_estado())["brilho"] == 0
     assert repo.overlays(_estado())["moldura_modo"] == "desligada"
+
+
+def _video_com_codec(codec: str, suportados=("h264", "hevc")) -> dict:
+    return {"largura": 1920, "altura": 1080, "fps": 30, "codec": codec, "codecs_suportados": list(suportados)}
+
+
+def test_codec_persistido_e_reaplicado_antes_da_resolucao(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    video = {**_video_com_codec("hevc"), "largura": 3840, "altura": 2160, "fps": 60}
+    repo.salvar_estado(_estado(video=video))
+    assert repo.carregar("SM-S921B")["codec"] == "hevc"
+
+    cmds = repo.comandos_reaplicacao(_estado(video=_video_com_codec("h264")))
+    assert cmds[0] == {"tipo": "config_video", "codec": "hevc"}
+    assert cmds[1] == {"tipo": "config_video", "largura": 3840, "altura": 2160}
+
+
+def test_codec_nao_e_reaplicado_sem_suporte_no_aparelho(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    repo.salvar_estado(_estado(video=_video_com_codec("hevc")))
+    assert repo.comandos_reaplicacao(_estado(video=_video_com_codec("h264", ("h264",)))) == []
+    assert repo.comandos_reaplicacao(_estado()) == []  # servidor antigo, sem codec
+
+
+def test_restaurar_padrao_volta_para_h264(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    assert perfil.PREFERENCIAS_PADRAO["codec"] == "h264"
+    cmds = repo.comandos_restaurar_padrao(_estado(video=_video_com_codec("hevc")))
+    assert {"tipo": "config_video", "codec": "h264"} in cmds
+    assert not any("codec" in c for c in repo.comandos_restaurar_padrao(_estado()))

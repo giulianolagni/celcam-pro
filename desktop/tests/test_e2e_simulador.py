@@ -18,7 +18,7 @@ import simulador_celular as sim
 from celcam.rede import protocolo as p
 from celcam.rede.cliente import ClienteCelCam
 from celcam.ui.geometria import mapear_clique
-from celcam.video.decodificador import DecodificadorH264
+from celcam.video.decodificador import DecodificadorH264, detectar_codec_config
 from celcam.video.pipeline import PipelineVideo
 from celcam.video.processador import ProcessadorFrame, espelhar, rotacionar
 
@@ -470,6 +470,53 @@ def test_pipeline_do_desktop_entrega_canvas_16x9_com_espelho_do_estado(celular):
         assert pipeline.decodificador.erros == 0
     finally:
         cliente.desconectar()
+
+
+# --------------------------------------------------------------- 4K60 e HEVC
+
+def test_4k60_e_troca_de_codec_h264_hevc_e2e(celular):
+    if not sim.hevc_disponivel():
+        pytest.skip("libx265 ausente no PyAV")
+    ses = Sessao(celular)
+    ses.decodificador = DecodificadorH264(usar_gpu=False)  # GPU do ambiente de teste pode não ter HEVC
+    ses.conectar()
+
+    def trocar(comando, predicado, descricao):
+        assert not list(VALIDADOR.iter_errors(comando)), comando
+        ses.enviar(comando)
+        ses.esperar(lambda: predicado(ses.estado["video"]), descricao, timeout=30)
+
+    def quadro_4k(codec):
+        ses.esperar(
+            lambda: ses.decodificador.codec_ativo == codec and ses.ultimo[0].shape == (2160, 3840, 3),
+            f"quadros 4K em {codec}",
+            timeout=30,
+        )
+
+    try:
+        assert ses.estado["video"]["codec"] == "h264"
+        assert ses.estado["video"]["codecs_suportados"] == ["h264", "hevc"]
+        trocar(p.cmd_config_video(3840, 2160, 60, 45000),
+               lambda v: (v["largura"], v["fps"], v["bitrate_kbps"]) == (3840, 60, 45000), "4K60 45 Mbps")
+        quadro_4k("h264")
+
+        for codec in ("hevc", "h264"):
+            antes = len(ses.frames_brutos)
+            trocar(p.cmd_config_video(codec=codec), lambda v, c=codec: v["codec"] == c, f"codec {codec}")
+            ses.esperar(
+                lambda c=codec, n=antes: any(
+                    f.tipo == p.TipoFrame.CONFIG and detectar_codec_config(f.payload) == c
+                    for f in ses.frames_brutos[n:]
+                ),
+                f"CONFIG {codec}",
+                timeout=30,
+            )
+            decodificados = ses.n_decodificados
+            ses.esperar(lambda n=decodificados: ses.n_decodificados > n + 2, f"vídeo em {codec}", timeout=30)
+            quadro_4k(codec)
+        assert not ses.erros
+    finally:
+        ses.fechar()
 
 
 # ----------------------------------------------------------------- exposição

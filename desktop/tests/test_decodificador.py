@@ -6,6 +6,7 @@ import av
 import numpy as np
 import pytest
 
+import simulador_celular as sim
 from celcam.rede.protocolo import FrameVideo, TipoFrame
 from celcam.video import decodificador
 from celcam.video.decodificador import DecodificadorH264
@@ -114,11 +115,18 @@ class _ContextoGpuQuebrado:
         raise av.error.FFmpegError(1, "falha simulada")
 
 
+class _ContextoQuebrado(_ContextoGpuQuebrado):
+    """Contexto de CPU cuja decodificação sempre falha."""
+
+    def __init__(self, _real):
+        self.flags = 0
+
+
 def _simular_gpu(monkeypatch):
     chamadas = []
 
-    def criar(candidatos):
-        chamadas.append(candidatos)
+    def criar(candidatos, codec):
+        chamadas.append(codec)
         return _ContextoGpuQuebrado(), "d3d11va"
 
     monkeypatch.setattr(decodificador, "_criar_contexto_hw", criar)
@@ -156,3 +164,113 @@ def test_pipeline_repassa_usar_gpu(monkeypatch):
     pipe = PipelineVideo(usar_gpu=False)
     pipe.decodificador.decodificar(FrameVideo(TipoFrame.CONFIG, 0, 0, b"\x00\x00\x00\x01\x67"))
     assert pipe.aceleracao_hw is None and chamadas == []
+
+
+# ---------------------------------------------------------------------- HEVC
+
+CONFIG_H264 = b"\x00\x00\x00\x01\x67\x42\x00\x00\x00\x01\x68\xce"
+CONFIG_HEVC = b"\x00\x00\x00\x01\x40\x01\x00\x00\x00\x01\x42\x01\x00\x00\x00\x01\x44\x01"
+IDR_LIXO_HEVC = b"\x00\x00\x00\x01\x26\x01" + b"\xff" * 40
+
+
+@pytest.fixture(scope="module")
+def stream_hevc():
+    """``(config, idr, [p...])`` do mesmo encoder libx265 do simulador."""
+    if not sim.hevc_disponivel():
+        pytest.skip("libx265 ausente no PyAV")
+    cod = sim.CodificadorVideo(320, 240, 30, 2000, codec="hevc")
+    frames = []
+    for i in range(6):
+        img = np.full((240, 320, 3), (30 + i * 5, 120, 200), dtype=np.uint8)
+        frames += cod.codificar(img, i == 0)
+    assert [t for t, _ in frames[:2]] == [TipoFrame.CONFIG, TipoFrame.IDR]
+    return frames[0][1], frames[1][1], [d for t, d in frames[2:] if t == TipoFrame.P]
+
+
+def test_detectar_codec_config():
+    assert decodificador.detectar_codec_config(CONFIG_H264) == "h264"
+    assert decodificador.detectar_codec_config(CONFIG_HEVC) == "hevc"
+    assert decodificador.detectar_codec_config(b"") is None
+    assert decodificador.detectar_codec_config(b"\x00\x00\x01\x06\x05") is None
+
+
+def test_contem_sps_por_codec():
+    assert decodificador._contem_sps(CONFIG_H264)
+    assert decodificador._contem_sps(CONFIG_HEVC, "hevc")
+    assert not decodificador._contem_sps(b"\x00\x00\x00\x01\x68\xce")
+    assert not decodificador._contem_sps(b"\x00\x00\x00\x01\x40\x01", "hevc")
+
+
+def test_decodifica_hevc_e_ignora_estado_sync_atrasado(stream_hevc):
+    config, idr, ps = stream_hevc
+    dec = DecodificadorH264(usar_gpu=False)
+    dec.decodificar(FrameVideo(TipoFrame.CONFIG, 0, 0, config))
+    dec.definir_codec("h264")  # sync antigo chegando depois do CONFIG
+    total = len(dec.decodificar(FrameVideo(TipoFrame.IDR, 1, 0, idr)))
+    for p in ps:
+        total += len(dec.decodificar(FrameVideo(TipoFrame.P, 2, 0, p)))
+    assert total == 1 + len(ps) and dec.erros == 0 and dec.codec_ativo == "hevc"
+
+
+def test_troca_de_hevc_para_h264_pelo_config(stream, stream_hevc):
+    config, idr, _ = stream_hevc
+    dec = DecodificadorH264(usar_gpu=False)
+    dec.definir_codec("hevc")
+    assert dec.codec_ativo == "hevc"
+    dec.decodificar(FrameVideo(TipoFrame.CONFIG, 0, 0, config))
+    assert len(dec.decodificar(FrameVideo(TipoFrame.IDR, 1, 0, idr))) == 1
+    dec.decodificar(FrameVideo(TipoFrame.CONFIG, 2, 0, CONFIG_H264))
+    assert dec.codec_ativo == "h264"
+    # o CONFIG falso só troca o codec; o IDR real traz seus próprios SPS/PPS
+    assert len(dec.decodificar(FrameVideo(TipoFrame.IDR, 3, 0, stream[0]))) == 1
+
+
+def test_falha_de_gpu_no_hevc_nao_vale_para_o_h264(monkeypatch):
+    chamadas = _simular_gpu(monkeypatch)
+    avisos = []
+    dec = DecodificadorH264(ao_fallback_h264=avisos.append)
+    dec.decodificar(FrameVideo(TipoFrame.CONFIG, 0, 0, CONFIG_HEVC))
+    dec.decodificar(FrameVideo(TipoFrame.IDR, 1, 0, IDR_LIXO_HEVC))
+    assert dec.aceleracao_hw is None and avisos == []  # GPU falhou: tenta a CPU antes
+    dec.decodificar(FrameVideo(TipoFrame.CONFIG, 2, 0, CONFIG_H264))
+    assert chamadas == ["hevc", "h264"] and dec.aceleracao_hw == "d3d11va"
+
+
+def test_fallback_h264_uma_vez_por_tentativa_apos_erros_hevc_em_cpu(monkeypatch):
+    criar = av.CodecContext.create
+    monkeypatch.setattr(decodificador.av.CodecContext, "create", lambda *a, **k: _ContextoQuebrado(criar(*a, **k)))
+    avisos = []
+    dec = DecodificadorH264(usar_gpu=False, ao_fallback_h264=avisos.append)
+
+    def falhar(vezes):
+        for i in range(vezes):
+            dec.decodificar(FrameVideo(TipoFrame.CONFIG, i, 0, CONFIG_HEVC))
+            dec.decodificar(FrameVideo(TipoFrame.IDR, i, 0, IDR_LIXO_HEVC))
+
+    falhar(2)
+    assert avisos == []
+    falhar(5)
+    assert len(avisos) == 1
+    dec.reiniciar()  # nova conexão: nova tentativa
+    falhar(3)
+    assert len(avisos) == 2
+
+
+def test_hevc_ausente_no_ffmpeg_pede_fallback_sem_excecao(monkeypatch):
+    def sem_codec(*_a, **_k):
+        raise ValueError("codec desconhecido")
+
+    monkeypatch.setattr(decodificador.av.CodecContext, "create", sem_codec)
+    avisos = []
+    dec = DecodificadorH264(usar_gpu=False, ao_fallback_h264=avisos.append)
+    dec.decodificar(FrameVideo(TipoFrame.CONFIG, 0, 0, CONFIG_HEVC))
+    assert dec.decodificar(FrameVideo(TipoFrame.IDR, 1, 0, IDR_LIXO_HEVC)) == []
+    assert avisos == ["codec desconhecido"]
+
+
+def test_pipeline_sincroniza_codec_e_repassa_fallback():
+    avisos = []
+    pipe = PipelineVideo(usar_gpu=False, ao_fallback_h264=avisos.append)
+    assert pipe.codec_ativo == "h264"
+    pipe.aplicar_estado({"video": {"codec": "hevc", "codecs_suportados": ["h264", "hevc"]}})
+    assert pipe.codec_ativo == "hevc" and pipe.decodificador.ao_fallback_h264 == avisos.append

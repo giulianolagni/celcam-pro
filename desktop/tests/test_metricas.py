@@ -1,7 +1,7 @@
 """Métricas do stream, diagnóstico de rede e preferência do HUD."""
 
 from celcam.perfil import RepositorioPerfis
-from celcam.rede.metricas import DiagnosticoRede, MetricasVideo, classificar_rede, linhas_hud
+from celcam.rede.metricas import DiagnosticoRede, MetricasVideo, classificar_rede, linhas_hud, rotulo_decoder
 from celcam.rede.protocolo import FrameVideo, TipoFrame
 from celcam.video.pipeline import PipelineVideo
 
@@ -60,6 +60,12 @@ def test_hud_com_decoder():
     assert len(linhas_hud(30, 8000, 42, 0)) == 4
     assert linhas_hud(30, 8000, 42, 0, decoder="GPU (d3d11va)")[-1] == "Decoder     GPU (d3d11va)"
     assert linhas_hud(None, None, None, 0, "CPU")[-1] == "Decoder     CPU"
+
+
+def test_rotulo_do_decoder_mostra_codec_e_aceleracao():
+    assert rotulo_decoder("hevc", "d3d11va") == "HEVC (d3d11va)"
+    assert rotulo_decoder("h264", None) == "H.264 (CPU)"
+    assert linhas_hud(30, 8000, 42, 0, rotulo_decoder("hevc", None))[-1] == "Decoder     HEVC (CPU)"
 
 
 def test_preferencia_mostrar_hud(tmp_path):

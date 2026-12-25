@@ -82,6 +82,12 @@ class DiagnosticoRede:
         return f"Rede {nivel}: latência {latencia:.0f} ms, {fps:.0f} de {fps_alvo:.0f} FPS.{dica}"
 
 
+def rotulo_decoder(codec: str, aceleracao_hw: str | None) -> str:
+    """Valor da linha ``Decoder`` do HUD: codec e aceleração (ex.: ``HEVC (d3d11va)``)."""
+    nome = "HEVC" if codec == "hevc" else "H.264"
+    return f"{nome} ({aceleracao_hw or 'CPU'})"
+
+
 def linhas_hud(
     fps_real: float | None,
     bitrate_kbps: float | None,

@@ -58,6 +58,8 @@ def extrair_preferencias(estado: dict) -> dict[str, Any]:
         p["largura"], p["altura"] = int(video["largura"]), int(video["altura"])
     if video.get("fps") is not None:
         p["fps"] = int(video["fps"])
+    if video.get("codec") is not None:  # servidor antigo não informa codec: nada a salvar
+        p["codec"] = proto.ler_codec_video(estado)[0]
     exp = proto.ler_exposicao(estado)
     if exp.suportada:
         p["ev"] = exp.ev
@@ -185,6 +187,9 @@ def _comandos(alvo: dict[str, Any], estado: dict) -> list[dict[str, Any]]:
     trocou_camera = bool(difere("camera_id") and alvo["camera_id"] in ids)
     if trocou_camera:
         cmds.append(proto.cmd_trocar_camera(alvo["camera_id"]))
+    # antes de resolução/FPS: 4K60 salvo em HEVC não pode ser negociado ainda em H.264
+    if difere("codec") and "codec" in atual and alvo["codec"] in proto.ler_codec_video(estado)[1]:
+        cmds.append(proto.cmd_config_video(codec=alvo["codec"]))
     if (difere("largura") or difere("altura")) and "largura" in alvo and "altura" in alvo:
         cmds.append(proto.cmd_config_video(largura=alvo["largura"], altura=alvo["altura"]))
     if difere("fps"):
@@ -232,6 +237,7 @@ ATRASO_AUDIO_MAXIMO_MS = 500
 ATRASO_AUDIO_PASSO_MS = 10
 
 PREFERENCIAS_PADRAO: dict[str, Any] = {
+    "codec": "h264",
     "ev": 0,
     "zoom": 1.0,
     "wb_modo": "auto",
@@ -499,7 +505,7 @@ class RepositorioPerfis:
         return self.salvar(CHAVE_APP, prefs)
 
     def decodificacao_gpu(self) -> bool:
-        """Opção "Decodificação H.264 por GPU" (padrão: ligada)."""
+        """Opção "Decodificação por GPU" (padrão: ligada)."""
         return bool(self.carregar(CHAVE_APP).get("decodificacao_gpu", True))
 
     def definir_decodificacao_gpu(self, ativo: bool) -> bool:

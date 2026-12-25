@@ -623,6 +623,35 @@ def test_card_de_processamento_nao_e_otimista(app):
     assert not (estab.isEnabled() or ruido.isEnabled() or painel.btn_hdr.isEnabled())
 
 
+def test_combo_de_codec_e_bitrates_4k(app):
+    painel = PainelControles()
+    comandos = comandos_de(painel)
+    assert [painel.combo_bitrate.itemData(i) for i in range(painel.combo_bitrate.count())][-2:] == [30000, 45000]
+    painel.aplicar_estado(ESTADO)  # servidor antigo: só H.264
+    assert painel.combo_codec.currentData() == "h264" and not painel.combo_codec.isEnabled()
+
+    video = {**ESTADO["video"], "codec": "hevc", "codecs_suportados": ["h264", "hevc"]}
+    painel.aplicar_estado({**ESTADO, "video": video})
+    assert painel.combo_codec.currentData() == "hevc" and painel.combo_codec.isEnabled()
+    assert painel.combo_codec.currentText() == "HEVC (H.265)" and comandos == []
+    painel.combo_codec.activated.emit(0)
+    assert comandos[-1] == {"tipo": "config_video", "codec": "h264"}
+
+
+def test_janela_fallback_h264_envia_comando_e_avisa(app, tmp_path, monkeypatch):
+    janela = JanelaPrincipal(usar_webcam=False, iniciar_servicos=False, perfis=RepositorioPerfis(tmp_path))
+    try:
+        enviados = []
+        monkeypatch.setattr(janela, "enviar_comando", lambda c: enviados.append(c) or True)
+        janela._conectar("127.0.0.1", 1, 2)
+        janela._adaptador.pipeline.decodificador.ao_fallback_h264("falha simulada")
+        app.processEvents()
+        assert enviados == [{"tipo": "config_video", "codec": "h264"}]
+        assert janela.statusBar().currentMessage() == "HEVC indisponível neste PC: alternando para H.264."
+    finally:
+        janela.close()
+
+
 def test_janela_focus_peaking_gpu_e_decoder_no_hud(app, tmp_path):
     perfis = RepositorioPerfis(tmp_path / "perfis")
     janela = JanelaPrincipal(usar_webcam=False, iniciar_servicos=False, perfis=perfis)
@@ -648,7 +677,7 @@ def test_janela_focus_peaking_gpu_e_decoder_no_hud(app, tmp_path):
         assert any(linha.startswith("Decoder") and "CPU" in linha for linha in janela.preview.hud)
         adaptador.pipeline.decodificador._aceleracao_hw = "d3d11va"
         janela._atualizar_hud()
-        assert any("GPU (d3d11va)" in linha for linha in janela.preview.hud)
+        assert any("H.264 (d3d11va)" in linha for linha in janela.preview.hud)
 
         janela.restaurar_padrao()
         assert not adaptador.focus_peaking.is_set()
