@@ -236,3 +236,43 @@ def test_restaurar_padrao_remove_perfil_e_envia_padroes(tmp_path):
     assert {"tipo": "alternar_espelho", "eixo": "horizontal"} in cmds
     assert {"tipo": "alternar_grid", "modo": "desligado"} in cmds
     assert {"tipo": "config_orientacao", "enquadramento": "fit"} in cmds
+
+
+def test_efeitos_ia_persiste_por_aparelho_e_sobrevive_ao_autosave(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    outro = _estado(dispositivo={"modelo": "Pixel"})
+    assert repo.efeitos_ia(_estado())["fundo_modo"] == "desligado"
+    assert repo.definir_efeitos_ia(_estado(), {"fundo_modo": "desfoque", "auto_framing": True})
+    repo.salvar_estado(_estado(grid="tercos"))
+    salvo = RepositorioPerfis(tmp_path).efeitos_ia(_estado())
+    assert salvo["fundo_modo"] == "desfoque" and salvo["auto_framing"] is True
+    assert repo.efeitos_ia(outro)["fundo_modo"] == "desligado"
+
+
+def test_efeitos_ia_sanitiza_valores_invalidos(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    repo.salvar("SM-S921B", {"efeitos_ia": "lixo"})
+    padrao = repo.efeitos_ia(_estado())
+    assert padrao["fundo_modo"] == "desligado" and padrao["auto_framing"] is False
+    invalidos = {
+        "fundo_modo": "xyz",
+        "desfoque_intensidade": 500,
+        "fundo_imagem": 3,
+        "fundo_cor": "ABCDEF",
+        "chroma_cor": "verde",
+        "chroma_tolerancia": float("nan"),
+        "chroma_suavizacao": True,
+        "auto_framing": "sim",
+        "auto_framing_zoom_max": 9,
+        "auto_framing_suavidade": None,
+    }
+    repo.salvar("SM-S921B", {"efeitos_ia": invalidos})
+    esperado = {**padrao, "desfoque_intensidade": 100, "fundo_cor": "#abcdef", "auto_framing_zoom_max": 2.5}
+    assert repo.efeitos_ia(_estado()) == esperado
+
+
+def test_restaurar_padrao_limpa_efeitos_ia(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    repo.definir_efeitos_ia(_estado(), {"fundo_modo": "chroma"})
+    repo.comandos_restaurar_padrao(_estado())
+    assert repo.efeitos_ia(_estado())["fundo_modo"] == "desligado"

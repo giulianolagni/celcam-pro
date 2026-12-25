@@ -225,7 +225,7 @@ def _comandos(alvo: dict[str, Any], estado: dict) -> list[dict[str, Any]]:
 
 
 # Preferências do PC que não existem no estado_sync (preservadas por salvar_estado).
-CHAVES_LOCAIS = ("abr_ativo", "audio_dispositivo", "audio_ganho", "audio_noise_gate", "audio_atraso_ms", "focus_peaking")
+CHAVES_LOCAIS = ("abr_ativo", "audio_dispositivo", "audio_ganho", "audio_noise_gate", "audio_atraso_ms", "focus_peaking", "efeitos_ia")
 GANHO_AUDIO_PADRAO = 100  # em %
 GANHO_AUDIO_MAXIMO = 200
 ATRASO_AUDIO_MAXIMO_MS = 500
@@ -337,6 +337,20 @@ class RepositorioPerfis:
         chave = chave_dispositivo(estado)
         prefs = self.carregar(chave)
         prefs["focus_peaking"] = bool(ativo)
+        return self.salvar(chave, prefs)
+
+    def efeitos_ia(self, estado: dict | None) -> dict[str, Any]:
+        """Efeitos de IA do PC, sanitizados (padrão: todos desligados)."""
+        from .video.efeitos import ConfigEfeitosVisuais  # tardio: efeitos -> ia_modelos -> perfil
+
+        return ConfigEfeitosVisuais.de_dict(self.carregar(chave_dispositivo(estado)).get("efeitos_ia")).para_dict()
+
+    def definir_efeitos_ia(self, estado: dict | None, dados: dict[str, Any]) -> bool:
+        from .video.efeitos import ConfigEfeitosVisuais
+
+        chave = chave_dispositivo(estado)
+        prefs = self.carregar(chave)
+        prefs["efeitos_ia"] = ConfigEfeitosVisuais.de_dict(dados).para_dict()
         return self.salvar(chave, prefs)
 
     def dispositivo_audio(self, estado: dict | None) -> str | None:
