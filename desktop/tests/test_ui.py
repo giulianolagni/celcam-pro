@@ -660,3 +660,123 @@ def test_janela_focus_peaking_gpu_e_decoder_no_hud(app, tmp_path):
         assert adaptador.focus_peaking.is_set() and janela.painel_controles.chk_focus_peaking.isChecked()
     finally:
         janela.close()
+
+
+# ------------------------------------------------------- cor/LUT e overlays
+def _grupos_overlay_visiveis(painel):
+    nomes = ("logo", "texto", "moldura_solida", "moldura_imagem")
+    return {n for n in nomes if not getattr(painel, f"grupo_{n}").isHidden()}
+
+
+def test_cards_de_cor_e_overlays_contextuais_sem_eco(app, monkeypatch):
+    from PySide6.QtGui import QColor
+
+    from celcam.ui import painel_controles as modulo
+
+    painel = PainelControles()
+    painel.setEnabled(True)
+    cores, overlays = [], []
+    painel.cor_alterada.connect(cores.append)
+    painel.overlays_alterados.connect(overlays.append)
+    assert painel.grupo_lut.isHidden() and painel.lbl_lut_erro.isHidden()
+    assert _grupos_overlay_visiveis(painel) == set()
+
+    painel.slider_brilho.slider.setValue(50)  # pendente: o perfil descarta
+    painel.campo_titulo.textEdited.emit("pendente")
+    painel.definir_cor({"contraste": -20, "lut_caminho": "/a/b/filme.cube", "lut_intensidade": 70})
+    painel.definir_overlays({"logo_ativo": True, "texto_ativo": True, "texto_titulo": "Olá", "moldura_modo": "solida"})
+    esperar_qt(app, lambda: False, 0.5)
+    assert cores == [] and overlays == []
+    assert painel.slider_brilho.slider.value() == 0 and painel.slider_contraste.slider.value() == -20
+    assert painel.lbl_lut.text() == "filme.cube" and painel.lbl_lut.toolTip() == "/a/b/filme.cube"
+    assert not painel.grupo_lut.isHidden() and painel.slider_lut.slider.value() == 70
+    assert painel.campo_titulo.text() == "Olá"
+    assert _grupos_overlay_visiveis(painel) == {"logo", "texto", "moldura_solida"}
+
+    _escolher_ia(painel.combo_moldura, "imagem")
+    assert overlays[-1]["moldura_modo"] == "imagem"
+    assert _grupos_overlay_visiveis(painel) == {"logo", "texto", "moldura_imagem"}
+
+    n = len(overlays)
+    for texto in ("S", "Sã", "São"):  # digitação vira uma única emissão
+        painel.campo_titulo.setText(texto)
+        painel.campo_titulo.textEdited.emit(texto)
+    assert len(overlays) == n
+    assert esperar_qt(app, lambda: len(overlays) > n)
+    esperar_qt(app, lambda: False, 0.4)
+    assert len(overlays) == n + 1 and overlays[-1]["texto_titulo"] == "São"
+
+    monkeypatch.setattr(modulo.QFileDialog, "getOpenFileName", lambda *a: ("/c/logo.png", ""))
+    monkeypatch.setattr(modulo.QColorDialog, "getColor", lambda *a: QColor("#aabbcc"))
+    painel.btn_logo.click()
+    assert overlays[-1]["logo_caminho"] == "/c/logo.png" and painel.lbl_logo.text() == "logo.png"
+    painel.btn_cor_destaque.click()
+    assert overlays[-1]["texto_cor_destaque"] == "#aabbcc"
+    painel.btn_lut.click()
+    assert cores[-1]["lut_caminho"] == "/c/logo.png"
+    painel.btn_lut_limpar.click()
+    assert cores[-1]["lut_caminho"] == "" and painel.grupo_lut.isHidden()
+    painel.slider_saturacao.slider.setValue(30)
+    painel.btn_resetar_cor.click()
+    esperar_qt(app, lambda: False, 0.2)
+    assert cores[-1]["saturacao"] == 0 and cores[-1]["contraste"] == 0 and painel.slider_saturacao.slider.value() == 0
+
+
+def test_cards_de_cor_e_overlays_cabem_no_painel_lateral(app, fonte_windows):
+    painel = PainelControles()
+    longo = "/x/" + "nome_muito_longo_" * 12
+    painel.definir_cor({"lut_caminho": longo + ".cube"})
+    painel.definir_erro_lut("Não foi possível ler a LUT: " + longo)
+    barra = app.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent)
+    limite = 360 - tema.ESPACO_M - barra
+    assert painel.btn_resetar_cor.parentWidget().minimumSizeHint().width() <= limite
+    for modo in ("solida", "imagem"):
+        painel.definir_overlays(
+            {"logo_ativo": True, "texto_ativo": True, "moldura_modo": modo, "logo_caminho": longo + ".png",
+             "moldura_imagem": longo + ".png", "texto_titulo": "t" * 80}
+        )
+        assert painel.chk_logo.parentWidget().minimumSizeHint().width() <= limite
+
+
+def test_janela_integra_cor_e_overlays(app, tmp_path):
+    perfis = RepositorioPerfis(tmp_path / "perfis")
+    janela = JanelaPrincipal(largura_saida=640, altura_saida=360, usar_webcam=False, iniciar_servicos=False,
+                             perfis=perfis)
+    painel = janela.painel_controles
+    try:
+        janela._estado = ESTADO
+        painel.setEnabled(True)
+        painel.slider_brilho.slider.setValue(25)
+        assert esperar_qt(app, lambda: janela.efeitos.config_cor.brilho == 25)
+        assert perfis.cor_video(ESTADO)["brilho"] == 25
+
+        lut = tmp_path / "ruim.cube"
+        lut.write_text("lixo", encoding="utf-8")
+        painel._alterar_cor("lut_caminho", str(lut))
+        assert not painel.lbl_lut_erro.isHidden()
+        painel.btn_lut_limpar.click()
+        assert painel.lbl_lut_erro.isHidden()
+
+        painel.chk_texto.setChecked(True)
+        painel.campo_titulo.setText("São Paulo — Câmera 1")
+        painel.campo_titulo.textEdited.emit("São Paulo — Câmera 1")
+        assert esperar_qt(app, lambda: janela.efeitos.config_overlays.texto_visivel)
+        camada = janela.efeitos.processador_overlays._camada_texto
+        assert camada[0][:4] == ("São Paulo — Câmera 1", "", 640, 360) and camada[1].shape[2] == 4
+        assert perfis.overlays(ESTADO)["texto_titulo"] == "São Paulo — Câmera 1"
+
+        janela.restaurar_padrao()
+        assert not janela.efeitos.config_cor.ativo and not janela.efeitos.config_overlays.ativo
+        assert janela.efeitos.processador_overlays._camada_texto is None
+        assert not painel.chk_texto.isChecked() and painel.slider_brilho.slider.value() == 0
+        assert not {"cor_video", "overlays"} & set(perfis.carregar("padrao"))
+
+        perfis.definir_cor_video(ESTADO, {"saturacao": -100})
+        perfis.definir_overlays(ESTADO, {"moldura_modo": "solida"})
+        janela._perfil_reaplicado = False
+        janela._tratar_perfil(ESTADO)  # primeiro sync reaplica o perfil salvo
+        assert janela.efeitos.config_cor.saturacao == -100
+        assert janela.efeitos.config_overlays.moldura_modo == "solida"
+        assert painel.combo_moldura.currentData() == "solida" and painel.slider_saturacao.slider.value() == -100
+    finally:
+        janela.close()

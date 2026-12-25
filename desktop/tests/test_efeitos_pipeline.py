@@ -11,7 +11,9 @@ from celcam.perfil import RepositorioPerfis, chave_dispositivo
 from celcam.rede.protocolo import FrameVideo, TipoFrame
 from celcam.ui.janela_principal import JanelaPrincipal
 from celcam.video import efeitos as modulo
+from celcam.video.cor import ConfigCor
 from celcam.video.efeitos import ConfigEfeitosVisuais, EfeitosVisuais
+from celcam.video.overlays import ConfigOverlays
 from celcam.video.pipeline import PipelineVideo
 from celcam.video.processador import ProcessadorFrame
 
@@ -246,3 +248,78 @@ def test_janela_integra_efeitos_sem_travar_e_persiste_no_perfil(app, tmp_path):
     finally:
         liberar.set()
         janela.close()
+
+
+# ------------------------------------------------------- cor/LUT e overlays
+BORDA = ConfigOverlays(moldura_modo="solida", moldura_cor="#ff0000", moldura_espessura=4)
+
+
+def test_ordem_completa_overlays_ficam_acima_da_cor(cadeia):
+    cadeia.ef.definir_config(LIGADO)
+    cadeia.ef.definir_cor(ConfigCor(saturacao=-100))
+    cadeia.ef.definir_overlays(BORDA)
+    entrada = np.full((32, 32, 3), (200, 40, 40), dtype=np.uint8)
+    saida = cadeia.ef.processar(entrada)
+    assert [nome for nome, _ in cadeia.chamadas] == ["framing", "fundo"]
+    centro = saida[16, 16]
+    assert centro[0] == centro[1] == centro[2]  # cor aplicada depois do fundo
+    assert tuple(saida[0, 0]) == (255, 0, 0)  # moldura não passa pela saturação
+    assert (entrada == (200, 40, 40)).all()
+
+
+@pytest.mark.parametrize("etapa", ["cor", "overlays"])
+def test_cor_ou_overlays_sozinhos_saem_em_todas_as_saidas(cadeia, etapa):
+    pipe, idr, webcam, previews, gravados = _pipeline(cadeia)
+    cadeia.ef.definir_config(ConfigEfeitosVisuais())
+    if etapa == "cor":
+        cadeia.ef.definir_cor(ConfigCor(saturacao=-100))
+    else:
+        cadeia.ef.definir_overlays(BORDA)
+    pipe.processar(idr)
+    final = pipe.ultimo_quadro
+    assert previews[0] is final and gravados[0] is final and (webcam.quadros[0] == final).all()
+    pixel = final[0, 0]
+    if etapa == "cor":
+        assert pixel[0] == pixel[1] == pixel[2]
+    else:
+        assert tuple(pixel) == (255, 0, 0)
+
+
+def test_falha_em_cor_ou_overlays_nao_derruba_a_cadeia(cadeia):
+    def quebrar(imagem, config):
+        raise RuntimeError("quebrou")
+
+    cadeia.ef.processador_cor.processar = quebrar
+    cadeia.ef.definir_cor(ConfigCor(brilho=10))
+    cadeia.ef.definir_overlays(BORDA)
+    assert tuple(cadeia.ef.processar(np.zeros((32, 32, 3), dtype=np.uint8))[0, 0]) == (255, 0, 0)
+    cadeia.ef.processador_overlays.processar = quebrar
+    entrada = _quadro()
+    assert cadeia.ef.processar(entrada) is entrada
+
+
+def test_camada_de_texto_troca_e_some_ao_desligar(cadeia):
+    texto = ConfigOverlays(texto_ativo=True, texto_titulo="A")
+    entrada = np.zeros((64, 64, 3), dtype=np.uint8)
+    for vermelho in (200, 90):
+        camada = np.full((4, 4, 4), (vermelho, 0, 0, 255), dtype=np.uint8)
+        cadeia.ef.definir_overlays(texto, ((vermelho,), camada))
+        assert cadeia.ef.processar(entrada).max() == vermelho
+    cadeia.ef.definir_overlays(ConfigOverlays())
+    assert cadeia.ef.processar(entrada) is entrada
+
+
+def test_erro_de_lut_sem_frame_e_releitura_apos_limpar(cadeia, tmp_path):
+    lut = tmp_path / "x.cube"
+    lut.write_text("lixo", encoding="utf-8")
+    com_lut = ConfigCor(lut_caminho=str(lut))
+    cadeia.ef.definir_cor(com_lut)
+    assert cadeia.ef.erro_lut
+    cadeia.ef.processar(_quadro())
+    cadeia.ef.definir_cor(ConfigCor())
+    assert cadeia.ef.erro_lut == ""
+    cadeia.ef.processar(_quadro())  # o processador esquece o caminho com erro
+    lut.write_text("LUT_1D_SIZE 2\n1 1 1\n1 1 1\n", encoding="utf-8")
+    cadeia.ef.definir_cor(com_lut)
+    assert cadeia.ef.erro_lut == ""
+    assert (cadeia.ef.processar(_quadro()) == 255).all()

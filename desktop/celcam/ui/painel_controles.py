@@ -39,8 +39,10 @@ from ..rede.cliente import CONECTADO, CONECTANDO, DESCONECTADO, RECONECTANDO
 from ..rede.descoberta import DispositivoWifi, EnderecoInvalido, interpretar_endereco_manual
 from ..rede.ponte_adb import EstadoAdb
 from ..rede.pareamento import PareamentoInvalido, interpretar_uri_pareamento
+from ..video.cor import ConfigCor
 from ..video.efeitos import ConfigEfeitosVisuais
 from ..video.fundo_virtual import COR_CHROMA_AZUL, COR_CHROMA_VERDE
+from ..video.overlays import MAX_SUBTITULO, MAX_TITULO, POSICOES_LOGO, POSICOES_TEXTO, ConfigOverlays
 from . import tema
 
 _ROTULOS_GRID = {"desligado": "Desligado", "tercos": "3x3", "mira_tercos": "Mira + Terços"}
@@ -65,6 +67,16 @@ _ROTULOS_FUNDO = {
 _ROTULOS_VELOCIDADE = {"lenta": "Lenta", "normal": "Normal", "rapida": "Rápida"}
 _PASSOS_ZOOM_FRAMING = 10  # slider inteiro, em décimos de x
 _CHAVE_PERSONALIZADA = "personalizada"
+_ROTULOS_POSICAO = {
+    "superior_esquerdo": "Superior esquerdo",
+    "superior_centro": "Superior centro",
+    "superior_direito": "Superior direito",
+    "inferior_esquerdo": "Inferior esquerdo",
+    "inferior_centro": "Inferior centro",
+    "inferior_direito": "Inferior direito",
+}
+_ROTULOS_MOLDURA = {"desligada": "Desligada", "solida": "Borda sólida", "imagem": "Imagem PNG"}
+_ATRASO_TEXTO_MS = 300  # debounce da digitação no lower-third
 
 
 # --------------------------------------------------------------------- helpers
@@ -217,6 +229,67 @@ def _definir_opcoes(combo: QComboBox, opcoes: list[tuple[str, object]]) -> None:
     for texto, dado in opcoes:
         combo.addItem(texto, dado)
     combo.blockSignals(False)
+
+
+def _grupo(destino: QVBoxLayout) -> tuple[QWidget, QVBoxLayout]:
+    """Subcontroles contextuais (mostrados ou escondidos em bloco)."""
+    caixa = QWidget()
+    interno = QVBoxLayout(caixa)
+    interno.setContentsMargins(0, 0, 0, 0)
+    interno.setSpacing(tema.ESPACO_M)
+    destino.addWidget(caixa)
+    return caixa, interno
+
+
+def _linha_combo(destino: QVBoxLayout, texto: str, combo: QComboBox) -> None:
+    linha = QHBoxLayout()
+    linha.addWidget(rotulo_secundario(texto), 1)
+    linha.addWidget(combo, 2)
+    destino.addLayout(linha)
+
+
+def _slider(
+    destino: QVBoxLayout,
+    texto: str,
+    minimo: int,
+    maximo: int,
+    sufixo: str,
+    ao_mudar: Callable[[int], None],
+) -> SliderRotulado:
+    destino.addWidget(rotulo_secundario(texto))
+    s = SliderRotulado(minimo, maximo, sufixo)
+    s.valor_confirmado.connect(ao_mudar)
+    destino.addWidget(s)
+    return s
+
+
+def _linha_arquivo(
+    destino: QVBoxLayout, texto: str, escolher: Callable[[], None], limpar: Callable[[], None]
+) -> tuple[QPushButton, QPushButton, QLabel]:
+    """Botões "Escolher…"/"Limpar" e o rótulo com o nome do arquivo."""
+    btn_escolher = QPushButton(texto)
+    btn_escolher.clicked.connect(lambda _=False: escolher())
+    btn_limpar = QPushButton("Limpar")
+    btn_limpar.clicked.connect(lambda _=False: limpar())
+    linha = QHBoxLayout()
+    linha.addWidget(btn_escolher, 1)
+    linha.addWidget(btn_limpar)
+    destino.addLayout(linha)
+    rotulo = rotulo_secundario("")
+    destino.addWidget(rotulo)
+    return btn_escolher, btn_limpar, rotulo
+
+
+def _refletir_arquivo(rotulo: QLabel, btn_limpar: QPushButton, caminho: str, vazio: str) -> None:
+    rotulo.setText(Path(caminho).name if caminho else vazio)
+    rotulo.setToolTip(caminho)
+    btn_limpar.setEnabled(bool(caminho))
+
+
+def _marcar(caixa: QCheckBox, marcado: bool) -> None:
+    bloqueado = caixa.blockSignals(True)
+    caixa.setChecked(marcado)
+    caixa.blockSignals(bloqueado)
 
 
 # ---------------------------------------------------------------- conexão
@@ -424,6 +497,8 @@ class PainelControles(QWidget):
     focus_peaking_alterado = Signal(bool)  # destaque de foco só no preview do PC
     efeitos_ia_alterados = Signal(dict)  # configuração completa dos efeitos de IA do PC
     baixar_modelos_ia = Signal()
+    cor_alterada = Signal(dict)  # configuração completa de cor/LUT do PC
+    overlays_alterados = Signal(dict)  # configuração completa dos overlays do PC
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -446,6 +521,8 @@ class PainelControles(QWidget):
             self._card_exposicao_manual(),
             self._card_processamento(),
             self._card_efeitos_ia(),
+            self._card_cor(),
+            self._card_overlays(),
             self._card_cenas(),
             self._card_perfil(),
         ):
@@ -700,37 +777,19 @@ class PainelControles(QWidget):
         card, lay = criar_card("Efeitos de IA (PC)")
         self._efeitos_ia = ConfigEfeitosVisuais().para_dict()
 
-        def grupo() -> tuple[QWidget, QVBoxLayout]:
-            caixa = QWidget()
-            interno = QVBoxLayout(caixa)
-            interno.setContentsMargins(0, 0, 0, 0)
-            interno.setSpacing(tema.ESPACO_M)
-            lay.addWidget(caixa)
-            return caixa, interno
-
-        def linha_combo(destino: QVBoxLayout, texto: str, combo: QComboBox) -> None:
-            linha = QHBoxLayout()
-            linha.addWidget(rotulo_secundario(texto), 1)
-            linha.addWidget(combo, 2)
-            destino.addLayout(linha)
-
         def slider(destino: QVBoxLayout, texto: str, campo: str, minimo: int, maximo: int) -> SliderRotulado:
-            destino.addWidget(rotulo_secundario(texto))
-            s = SliderRotulado(minimo, maximo, "%")
-            s.valor_confirmado.connect(lambda v: self._alterar_efeito_ia(campo, v))
-            destino.addWidget(s)
-            return s
+            return _slider(destino, texto, minimo, maximo, "%", lambda v: self._alterar_efeito_ia(campo, v))
 
         self.combo_ia_fundo = _combo([(t, k) for k, t in _ROTULOS_FUNDO.items()])
         self.combo_ia_fundo.activated.connect(
             lambda i: self._alterar_efeito_ia("fundo_modo", self.combo_ia_fundo.itemData(i))
         )
-        linha_combo(lay, "Fundo", self.combo_ia_fundo)
+        _linha_combo(lay, "Fundo", self.combo_ia_fundo)
 
-        self.grupo_ia_desfoque, interno = grupo()
+        self.grupo_ia_desfoque, interno = _grupo(lay)
         self.slider_ia_desfoque = slider(interno, "Intensidade", "desfoque_intensidade", 10, 100)
 
-        self.grupo_ia_imagem, interno = grupo()
+        self.grupo_ia_imagem, interno = _grupo(lay)
         self.btn_ia_imagem = QPushButton("Escolher imagem…")
         self.btn_ia_imagem.clicked.connect(self._escolher_imagem_ia)
         self.btn_ia_limpar = QPushButton("Limpar")
@@ -742,17 +801,17 @@ class PainelControles(QWidget):
         self.lbl_ia_imagem = rotulo_secundario("")
         interno.addWidget(self.lbl_ia_imagem)
 
-        self.grupo_ia_cor, interno = grupo()
+        self.grupo_ia_cor, interno = _grupo(lay)
         self.btn_ia_cor = QPushButton("Cor de fundo…")
         self.btn_ia_cor.clicked.connect(self._escolher_cor_ia)
         interno.addWidget(self.btn_ia_cor)
 
-        self.grupo_ia_chroma, interno = grupo()
+        self.grupo_ia_chroma, interno = _grupo(lay)
         self.combo_ia_chroma = _combo(
             [("Verde", COR_CHROMA_VERDE), ("Azul", COR_CHROMA_AZUL), ("Personalizada…", _CHAVE_PERSONALIZADA)]
         )
         self.combo_ia_chroma.activated.connect(self._escolheu_chroma_ia)
-        linha_combo(interno, "Cor-chave", self.combo_ia_chroma)
+        _linha_combo(interno, "Cor-chave", self.combo_ia_chroma)
         self.slider_ia_tolerancia = slider(interno, "Tolerância", "chroma_tolerancia", 0, 100)
         self.slider_ia_suavizacao = slider(interno, "Suavização", "chroma_suavizacao", 0, 100)
 
@@ -760,7 +819,7 @@ class PainelControles(QWidget):
         self.chk_auto_framing.toggled.connect(lambda on: self._alterar_efeito_ia("auto_framing", on))
         lay.addWidget(self.chk_auto_framing)
 
-        self.grupo_ia_framing, interno = grupo()
+        self.grupo_ia_framing, interno = _grupo(lay)
         interno.addWidget(rotulo_secundario("Zoom máximo"))
         self.slider_ia_zoom = SliderRotulado(12, 25)
         self.slider_ia_zoom.definir_formatador(lambda v: f"{v / _PASSOS_ZOOM_FRAMING:.1f}x")
@@ -772,7 +831,7 @@ class PainelControles(QWidget):
         self.combo_ia_velocidade.activated.connect(
             lambda i: self._alterar_efeito_ia("auto_framing_suavidade", self.combo_ia_velocidade.itemData(i))
         )
-        linha_combo(interno, "Velocidade", self.combo_ia_velocidade)
+        _linha_combo(interno, "Velocidade", self.combo_ia_velocidade)
 
         self.lbl_ia_status = rotulo_secundario("")
         lay.addWidget(self.lbl_ia_status)
@@ -856,6 +915,213 @@ class PainelControles(QWidget):
                 return
             dado = cor.name()
         self._alterar_efeito_ia("chroma_cor", dado)
+
+    # ---------------------------------------------------------- cor e LUT
+    def _card_cor(self) -> QFrame:
+        card, lay = criar_card("Cor e LUT (PC)")
+        self._cor = ConfigCor().para_dict()
+
+        def slider(texto: str, campo: str, minimo: int, maximo: int, sufixo: str = "") -> SliderRotulado:
+            return _slider(lay, texto, minimo, maximo, sufixo, lambda v: self._alterar_cor(campo, v))
+
+        self.slider_brilho = slider("Brilho", "brilho", -100, 100)
+        self.slider_contraste = slider("Contraste", "contraste", -100, 100)
+        self.slider_saturacao = slider("Saturação", "saturacao", -100, 100)
+        self.slider_nitidez = slider("Nitidez", "nitidez", 0, 100, "%")
+        self.btn_lut, self.btn_lut_limpar, self.lbl_lut = _linha_arquivo(
+            lay, "Escolher LUT (.cube)…", self._escolher_lut, lambda: self._alterar_cor("lut_caminho", "")
+        )
+        self.grupo_lut, interno = _grupo(lay)
+        self.slider_lut = _slider(
+            interno, "Intensidade da LUT", 0, 100, "%", lambda v: self._alterar_cor("lut_intensidade", v)
+        )
+        self.lbl_lut_erro = rotulo_secundario("")
+        lay.addWidget(self.lbl_lut_erro)
+        self.btn_resetar_cor = QPushButton("Resetar cor")
+        self.btn_resetar_cor.clicked.connect(self._resetar_cor)
+        lay.addWidget(self.btn_resetar_cor)
+        self.definir_erro_lut("")
+        self._refletir_cor()
+        return card
+
+    def definir_cor(self, cfg: dict) -> None:
+        """Reflete a configuração sem emitir ``cor_alterada``."""
+        self._cor = ConfigCor.de_dict(cfg).para_dict()
+        for s in (
+            self.slider_brilho,
+            self.slider_contraste,
+            self.slider_saturacao,
+            self.slider_nitidez,
+            self.slider_lut,
+        ):
+            s._timer.stop()  # descarta um ajuste pendente
+        self._refletir_cor()
+
+    def definir_erro_lut(self, texto: str) -> None:
+        self.lbl_lut_erro.setText(texto)
+        self.lbl_lut_erro.setToolTip(texto)
+        self.lbl_lut_erro.setVisible(bool(texto))
+
+    def _refletir_cor(self) -> None:
+        cfg = self._cor
+        self.slider_brilho.definir_valor(cfg["brilho"])
+        self.slider_contraste.definir_valor(cfg["contraste"])
+        self.slider_saturacao.definir_valor(cfg["saturacao"])
+        self.slider_nitidez.definir_valor(cfg["nitidez"])
+        self.slider_lut.definir_valor(cfg["lut_intensidade"])
+        _refletir_arquivo(self.lbl_lut, self.btn_lut_limpar, cfg["lut_caminho"], "Nenhuma LUT escolhida.")
+        self.grupo_lut.setVisible(bool(cfg["lut_caminho"]))
+
+    def _alterar_cor(self, campo: str, valor: object) -> None:
+        self._cor = {**self._cor, campo: valor}
+        self._refletir_cor()
+        self.cor_alterada.emit(dict(self._cor))
+
+    def _resetar_cor(self, _marcado: bool = False) -> None:
+        self.definir_cor({})
+        self.cor_alterada.emit(dict(self._cor))
+
+    def _escolher_lut(self) -> None:
+        caminho, _filtro = QFileDialog.getOpenFileName(self, "Escolher LUT", "", "LUT (*.cube)")
+        if caminho:
+            self._alterar_cor("lut_caminho", caminho)
+
+    # ----------------------------------------------------------- overlays
+    def _card_overlays(self) -> QFrame:
+        card, lay = criar_card("Overlays (PC)")
+        self._overlays = ConfigOverlays().para_dict()
+        self._sliders_overlays: list[SliderRotulado] = []
+        self._timer_texto = QTimer(self)
+        self._timer_texto.setSingleShot(True)
+        self._timer_texto.setInterval(_ATRASO_TEXTO_MS)
+        self._timer_texto.timeout.connect(lambda: self.overlays_alterados.emit(dict(self._overlays)))
+
+        def slider(destino: QVBoxLayout, texto: str, campo: str, minimo: int, maximo: int, sufixo: str = "%"):
+            s = _slider(destino, texto, minimo, maximo, sufixo, lambda v: self._alterar_overlay(campo, v))
+            self._sliders_overlays.append(s)
+            return s
+
+        def combo(destino: QVBoxLayout, texto: str, campo: str, itens: list[tuple[str, object]]) -> QComboBox:
+            c = _combo(itens)
+            c.activated.connect(lambda i: self._alterar_overlay(campo, c.itemData(i)))
+            _linha_combo(destino, texto, c)
+            return c
+
+        def caixa(texto: str, campo: str) -> QCheckBox:
+            chk = QCheckBox(texto)
+            chk.toggled.connect(lambda on: self._alterar_overlay(campo, on))
+            lay.addWidget(chk)
+            return chk
+
+        def botao_cor(destino: QVBoxLayout, campo: str, titulo: str) -> QPushButton:
+            b = QPushButton()
+            b.clicked.connect(lambda _=False: self._escolher_cor_overlay(campo, titulo))
+            destino.addWidget(b)
+            return b
+
+        self.chk_logo = caixa("Exibir logo", "logo_ativo")
+        self.grupo_logo, interno = _grupo(lay)
+        self.btn_logo, self.btn_logo_limpar, self.lbl_logo = _linha_arquivo(
+            interno,
+            "Escolher logo…",
+            lambda: self._escolher_imagem_overlay("logo_caminho", "Escolher logo"),
+            lambda: self._alterar_overlay("logo_caminho", ""),
+        )
+        self.combo_logo_posicao = combo(
+            interno, "Posição", "logo_posicao", [(_ROTULOS_POSICAO[p], p) for p in POSICOES_LOGO]
+        )
+        self.slider_logo_escala = slider(interno, "Tamanho", "logo_escala_pct", 5, 40)
+        self.slider_logo_opacidade = slider(interno, "Opacidade", "logo_opacidade", 10, 100)
+
+        self.chk_texto = caixa("Exibir texto (Lower-Third)", "texto_ativo")
+        self.grupo_texto, interno = _grupo(lay)
+        self.campo_titulo = QLineEdit()
+        self.campo_titulo.setPlaceholderText("Título")
+        self.campo_titulo.setMaxLength(MAX_TITULO)
+        self.campo_subtitulo = QLineEdit()
+        self.campo_subtitulo.setPlaceholderText("Subtítulo")
+        self.campo_subtitulo.setMaxLength(MAX_SUBTITULO)
+        for campo_texto, chave in ((self.campo_titulo, "texto_titulo"), (self.campo_subtitulo, "texto_subtitulo")):
+            campo_texto.textEdited.connect(lambda texto, c=chave: self._digitou_overlay(c, texto))
+            interno.addWidget(campo_texto)
+        self.combo_texto_posicao = combo(
+            interno, "Posição", "texto_posicao", [(_ROTULOS_POSICAO[p], p) for p in POSICOES_TEXTO]
+        )
+        self.btn_cor_destaque = botao_cor(interno, "texto_cor_destaque", "Cor destaque")
+        self.slider_texto_opacidade = slider(interno, "Opacidade", "texto_opacidade", 20, 100)
+
+        self.combo_moldura = combo(lay, "Moldura", "moldura_modo", [(t, k) for k, t in _ROTULOS_MOLDURA.items()])
+        self.grupo_moldura_solida, interno = _grupo(lay)
+        self.btn_cor_moldura = botao_cor(interno, "moldura_cor", "Cor da moldura")
+        self.slider_moldura_espessura = slider(interno, "Espessura", "moldura_espessura", 2, 40, " px")
+        self.slider_moldura_opacidade = slider(interno, "Opacidade", "moldura_opacidade", 10, 100)
+        self.grupo_moldura_imagem, interno = _grupo(lay)
+        self.btn_moldura, self.btn_moldura_limpar, self.lbl_moldura = _linha_arquivo(
+            interno,
+            "Escolher imagem…",
+            lambda: self._escolher_imagem_overlay("moldura_imagem", "Escolher moldura"),
+            lambda: self._alterar_overlay("moldura_imagem", ""),
+        )
+        # mesma configuração da borda sólida, em um slider próprio do modo imagem
+        self.slider_moldura_imagem_opacidade = slider(interno, "Opacidade", "moldura_opacidade", 10, 100)
+        self._refletir_overlays()
+        return card
+
+    def definir_overlays(self, cfg: dict) -> None:
+        """Reflete a configuração sem emitir ``overlays_alterados``."""
+        self._overlays = ConfigOverlays.de_dict(cfg).para_dict()
+        self._timer_texto.stop()
+        for s in self._sliders_overlays:
+            s._timer.stop()  # descarta um ajuste pendente
+        self._refletir_overlays()
+
+    def _refletir_overlays(self) -> None:
+        cfg = self._overlays
+        _marcar(self.chk_logo, cfg["logo_ativo"])
+        _refletir_arquivo(self.lbl_logo, self.btn_logo_limpar, cfg["logo_caminho"], "Nenhum logo escolhido.")
+        _selecionar(self.combo_logo_posicao, cfg["logo_posicao"])
+        self.slider_logo_escala.definir_valor(cfg["logo_escala_pct"])
+        self.slider_logo_opacidade.definir_valor(cfg["logo_opacidade"])
+        _marcar(self.chk_texto, cfg["texto_ativo"])
+        for campo, chave in ((self.campo_titulo, "texto_titulo"), (self.campo_subtitulo, "texto_subtitulo")):
+            if campo.text() != cfg[chave]:  # setText moveria o cursor para o fim durante a digitação
+                campo.setText(cfg[chave])
+        _selecionar(self.combo_texto_posicao, cfg["texto_posicao"])
+        self.btn_cor_destaque.setText(f"Cor destaque… ({cfg['texto_cor_destaque']})")
+        self.slider_texto_opacidade.definir_valor(cfg["texto_opacidade"])
+        modo = cfg["moldura_modo"]
+        _selecionar(self.combo_moldura, modo)
+        self.btn_cor_moldura.setText(f"Cor… ({cfg['moldura_cor']})")
+        self.slider_moldura_espessura.definir_valor(cfg["moldura_espessura"])
+        self.slider_moldura_opacidade.definir_valor(cfg["moldura_opacidade"])
+        self.slider_moldura_imagem_opacidade.definir_valor(cfg["moldura_opacidade"])
+        _refletir_arquivo(
+            self.lbl_moldura, self.btn_moldura_limpar, cfg["moldura_imagem"], "Nenhuma imagem escolhida."
+        )
+        self.grupo_logo.setVisible(cfg["logo_ativo"])
+        self.grupo_texto.setVisible(cfg["texto_ativo"])
+        self.grupo_moldura_solida.setVisible(modo == "solida")
+        self.grupo_moldura_imagem.setVisible(modo == "imagem")
+
+    def _alterar_overlay(self, campo: str, valor: object) -> None:
+        self._overlays = {**self._overlays, campo: valor}
+        self._refletir_overlays()
+        self._timer_texto.stop()  # esta emissão já leva o texto pendente
+        self.overlays_alterados.emit(dict(self._overlays))
+
+    def _digitou_overlay(self, campo: str, texto: str) -> None:
+        self._overlays = {**self._overlays, campo: texto}
+        self._timer_texto.start()
+
+    def _escolher_imagem_overlay(self, campo: str, titulo: str) -> None:
+        caminho, _filtro = QFileDialog.getOpenFileName(self, titulo, "", "Imagens (*.png *.webp *.jpg *.jpeg)")
+        if caminho:
+            self._alterar_overlay(campo, caminho)
+
+    def _escolher_cor_overlay(self, campo: str, titulo: str) -> None:
+        cor = QColorDialog.getColor(QColor(self._overlays[campo]), self, titulo)
+        if cor.isValid():
+            self._alterar_overlay(campo, cor.name())
 
     def _card_exposicao(self) -> QFrame:
         card, lay = criar_card("Exposição (EV)")

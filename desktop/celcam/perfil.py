@@ -225,7 +225,7 @@ def _comandos(alvo: dict[str, Any], estado: dict) -> list[dict[str, Any]]:
 
 
 # Preferências do PC que não existem no estado_sync (preservadas por salvar_estado).
-CHAVES_LOCAIS = ("abr_ativo", "audio_dispositivo", "audio_ganho", "audio_noise_gate", "audio_atraso_ms", "focus_peaking", "efeitos_ia")
+CHAVES_LOCAIS = ("abr_ativo", "audio_dispositivo", "audio_ganho", "audio_noise_gate", "audio_atraso_ms", "focus_peaking", "efeitos_ia", "cor_video", "overlays")
 GANHO_AUDIO_PADRAO = 100  # em %
 GANHO_AUDIO_MAXIMO = 200
 ATRASO_AUDIO_MAXIMO_MS = 500
@@ -351,6 +351,34 @@ class RepositorioPerfis:
         chave = chave_dispositivo(estado)
         prefs = self.carregar(chave)
         prefs["efeitos_ia"] = ConfigEfeitosVisuais.de_dict(dados).para_dict()
+        return self.salvar(chave, prefs)
+
+    def cor_video(self, estado: dict | None) -> dict[str, Any]:
+        """Ajustes de cor e LUT do PC, sanitizados (padrão: neutros)."""
+        from .video.cor import ConfigCor
+
+        return ConfigCor.de_dict(self.carregar(chave_dispositivo(estado)).get("cor_video")).para_dict()
+
+    def definir_cor_video(self, estado: dict | None, dados: dict[str, Any]) -> bool:
+        from .video.cor import ConfigCor
+
+        chave = chave_dispositivo(estado)
+        prefs = self.carregar(chave)
+        prefs["cor_video"] = ConfigCor.de_dict(dados).para_dict()
+        return self.salvar(chave, prefs)
+
+    def overlays(self, estado: dict | None) -> dict[str, Any]:
+        """Logo, lower-third e moldura do PC, sanitizados (padrão: desligados)."""
+        from .video.overlays import ConfigOverlays
+
+        return ConfigOverlays.de_dict(self.carregar(chave_dispositivo(estado)).get("overlays")).para_dict()
+
+    def definir_overlays(self, estado: dict | None, dados: dict[str, Any]) -> bool:
+        from .video.overlays import ConfigOverlays
+
+        chave = chave_dispositivo(estado)
+        prefs = self.carregar(chave)
+        prefs["overlays"] = ConfigOverlays.de_dict(dados).para_dict()
         return self.salvar(chave, prefs)
 
     def dispositivo_audio(self, estado: dict | None) -> str | None:
