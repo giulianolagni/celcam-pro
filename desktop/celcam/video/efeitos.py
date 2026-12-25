@@ -174,13 +174,20 @@ class EfeitosVisuais:
         if not onnx_disponivel():
             return "ONNX Runtime indisponível: efeitos de IA desativados.", False
         faltando = False
+        falha = ""
         for chave, classe, processador, atributo in pendentes:
-            if not forcar_download and not self.gerenciador.modelo_disponivel(chave):
-                faltando = True
-                continue
-            if ao_status is not None:
-                ao_status("Baixando modelos de IA…" if forcar_download else "Carregando modelos de IA…")
-            setattr(processador, atributo, self._carregar(chave, classe, forcar_download))
+            try:
+                if not forcar_download and not self.gerenciador.modelo_disponivel(chave):
+                    faltando = True
+                    continue
+                if ao_status is not None:
+                    ao_status("Baixando modelos de IA…" if forcar_download else "Carregando modelos de IA…")
+                setattr(processador, atributo, self._carregar(chave, classe, forcar_download))
+            except Exception as erro:  # noqa: BLE001 - um modelo com falha não impede o outro
+                log.warning("Falha ao preparar o modelo '%s'", chave, exc_info=True)
+                falha = f"Falha ao carregar os modelos de IA: {erro}"
+        if falha:
+            return falha, True
         if faltando:
             return "Modelos de IA não baixados.", True
         return "", False
