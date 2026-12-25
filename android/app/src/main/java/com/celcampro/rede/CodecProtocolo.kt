@@ -1,5 +1,6 @@
 package com.celcampro.rede
 
+import com.celcampro.dominio.CodecVideo as CodecVideoDominio
 import com.celcampro.dominio.CodigoErro
 import com.celcampro.dominio.ComandoWebcam
 import com.celcampro.dominio.EixoEspelho
@@ -251,6 +252,7 @@ object CodecControle {
                 altura = l.intOpc("altura"),
                 fps = l.intOpc("fps"),
                 bitrateKbps = l.intOpc("bitrate_kbps"),
+                codec = l.codecOpc("codec"),
             )
             "config_orientacao" -> ComandoWebcam.ConfigOrientacao(
                 modo = l.enumOpc("modo", { ModoOrientacao.deValor(it) }),
@@ -365,6 +367,16 @@ object CodecControle {
             }
         }
 
+        /** Não texto = `comando_invalido`; texto desconhecido = `valor_fora_da_faixa`. */
+        fun codecOpc(nome: String): CodecVideoDominio? {
+            val v = campos[nome] ?: return null
+            if (v !is String) {
+                avisar(CodigoErro.COMANDO_INVALIDO, "$nome deve ser texto")
+                return null
+            }
+            return enumOpc(nome, { CodecVideoDominio.deValor(it) })
+        }
+
         fun <T> enumOpc(nome: String, converter: (String) -> T?): T? {
             val v = campos[nome] ?: return null
             val convertido = (v as? String)?.let(converter)
@@ -460,6 +472,8 @@ object CodecControle {
             "altura" to e.video.altura,
             "fps" to e.video.fps,
             "bitrate_kbps" to e.video.bitrateKbps,
+            "codec" to e.video.codec.valor,
+            "codecs_suportados" to e.video.codecsSuportados.map { it.valor },
         ),
         "orientacao" to linkedMapOf(
             "modo" to e.orientacao.modo.valor,

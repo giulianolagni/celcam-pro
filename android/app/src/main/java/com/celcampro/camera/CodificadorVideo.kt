@@ -2,6 +2,7 @@ package com.celcampro.camera
 
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
 import android.os.Bundle
@@ -9,6 +10,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
+import com.celcampro.dominio.CodecVideo
 import com.celcampro.dominio.ParametrosVideo
 import com.celcampro.dominio.Resolucao
 import com.celcampro.rede.TipoFrame
@@ -47,18 +49,37 @@ object NegociadorVideo {
         }
         return null
     }
+
+    /**
+     * Como [negociar], considerando o codec: em cada combinação `(resolução, fps)`, da maior para a
+     * menor (4K60 -> 4K30 -> 1080p60 -> 1080p30), tenta o codec pedido e depois H.264.
+     */
+    fun negociarComCodec(
+        pedido: ParametrosVideo,
+        candidatas: List<Resolucao>,
+        fpsPermitidos: List<Int>,
+        suporta: (codec: CodecVideo, largura: Int, altura: Int, fps: Int) -> Boolean,
+    ): ParametrosVideo? {
+        val codecs = listOf(pedido.codec, CodecVideo.H264).distinct()
+        var escolhido = pedido.codec
+        return negociar(pedido, candidatas, fpsPermitidos) { l, a, f ->
+            val codec = codecs.firstOrNull { suporta(it, l, a, f) }
+            if (codec != null) escolhido = codec
+            codec != null
+        }?.copy(codec = escolhido)
+    }
 }
 
 /** Resultado de [CodificadorVideo.iniciar]: a superfície que a câmera alimenta e o que foi efetivamente configurado. */
 class SessaoCodificador(val superficie: Surface, val efetivo: ParametrosVideo)
 
 /**
- * Encoder H.264 (`MediaCodec`) de baixa latência alimentado por `Surface` direto da
+ * Encoder H.264 ou HEVC (`MediaCodec`) de baixa latência alimentado por `Surface` direto da
  * `CameraCaptureSession`. Uma instância = um encoder; para mudar resolução ou FPS crie outra
  * instância (reconfiguração limpa), e para mudar só o bitrate use [alterarBitrate].
  *
  * A saída (Annex-B) sai por [aoSaida] na thread do encoder:
- * - `BUFFER_FLAG_CODEC_CONFIG` -> [TipoFrame.CONFIG] (SPS/PPS com start codes);
+ * - `BUFFER_FLAG_CODEC_CONFIG` -> [TipoFrame.CONFIG] (SPS/PPS, ou VPS/SPS/PPS, com start codes);
  * - `BUFFER_FLAG_KEY_FRAME` -> [TipoFrame.IDR]; demais -> [TipoFrame.P].
  * `aoSaida` nunca deve bloquear (o servidor só enfileira).
  *
@@ -89,23 +110,49 @@ class CodificadorVideo(
     /**
      * Cria, configura e inicia o encoder. Lança exceção se nenhum perfil/parâmetro funcionar;
      * nesse caso nada fica alocado.
+     *
+     * @param cameraSuporta a câmera entrega essa resolução nesse FPS?
+     * @param fallbackH264 se o HEVC falhar na inicialização, tenta H.264 (`efetivo.codec` informa).
      */
     fun iniciar(
         pedido: ParametrosVideo,
         candidatas: List<Resolucao> = Resolucao.PADRAO,
         fpsPermitidos: List<Int> = ParametrosVideo.FPS_PERMITIDOS,
+        cameraSuporta: (resolucao: Resolucao, fps: Int) -> Boolean = { _, _ -> true },
+        fallbackH264: Boolean = true,
     ): SessaoCodificador {
         check(codec == null) { "Encoder já iniciado" }
-        val novo = MediaCodec.createEncoderByType(MIME)
-        val t = HandlerThread("CodificadorVideo").apply { start() }
-        try {
-            val capacidades = novo.codecInfo.getCapabilitiesForType(MIME)
-            val video = capacidades.videoCapabilities
-            val efetivo = NegociadorVideo.negociar(pedido, candidatas, fpsPermitidos) { l, a, f ->
-                video == null || (video.isSizeSupported(l, a) && video.areSizeAndRateSupported(l, a, f.toDouble()))
-            } ?: pedido
-            if (efetivo != pedido) Log.w(TAG, "Pedido $pedido não suportado pelo encoder; usando $efetivo")
+        val capacidades = mutableMapOf<CodecVideo, MediaCodecInfo.VideoCapabilities?>()
+        fun negociar(p: ParametrosVideo): ParametrosVideo =
+            NegociadorVideo.negociarComCodec(p, candidatas, fpsPermitidos) { c, l, a, f ->
+                val video = capacidades.getOrPut(c) { capacidadesDeVideo(c) }
+                val encoderAceita = if (video == null) {
+                    c == CodecVideo.H264
+                } else {
+                    video.isSizeSupported(l, a) && video.areSizeAndRateSupported(l, a, f.toDouble())
+                }
+                encoderAceita && cameraSuporta(Resolucao(l, a), f)
+            } ?: p
 
+        val efetivo = negociar(pedido)
+        if (efetivo != pedido) Log.w(TAG, "Pedido $pedido não suportado; usando $efetivo")
+        return try {
+            abrir(efetivo)
+        } catch (e: Exception) {
+            if (efetivo.codec != CodecVideo.HEVC || !fallbackH264) throw e
+            Log.w(TAG, "HEVC falhou; usando H.264", e)
+            abrir(negociar(pedido.copy(codec = CodecVideo.H264)))
+        }
+    }
+
+    /** Uma tentativa completa com o codec de [efetivo]; em falha nada fica alocado. */
+    private fun abrir(efetivo: ParametrosVideo): SessaoCodificador {
+        val mime = mimeDe(efetivo.codec)
+        val novo = MediaCodec.createEncoderByType(mime)
+        val t = HandlerThread("CodificadorVideo").apply { start() }
+        var superficie: Surface? = null
+        try {
+            val capacidades = novo.codecInfo.getCapabilitiesForType(mime)
             val cbr = capacidades.encoderCapabilities
                 ?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) == true
             val lowLatency = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
@@ -113,7 +160,7 @@ class CodificadorVideo(
             val handler = Handler(t.looper)
 
             // Tenta perfis com extras de baixa latência; por fim tenta formato mínimo (compatível com qualquer SoC).
-            val tentativas = perfis().map { perfil -> formato(efetivo, perfil, cbr, lowLatency, extras = true) } +
+            val tentativas = perfis(efetivo.codec).map { perfil -> formato(efetivo, perfil, cbr, lowLatency, extras = true) } +
                 formato(efetivo, perfil = null, cbr = false, lowLatency = false, extras = false)
 
             var ultimaFalha: Exception? = null
@@ -131,19 +178,22 @@ class CodificadorVideo(
                     novo.reset()
                 }
             }
-            if (!configurado) throw IllegalStateException("Encoder H.264 não aceitou a configuração $efetivo", ultimaFalha)
+            if (!configurado) {
+                throw IllegalStateException("O encoder não aceitou a configuração $efetivo", ultimaFalha)
+            }
 
-            val superficie = novo.createInputSurface()
+            val entrada = novo.createInputSurface().also { superficie = it }
             publicando = false
             configAtual = null
             configDoFormato = null
             codec = novo
             thread = t
             novo.start()
-            return SessaoCodificador(superficie, efetivo)
+            return SessaoCodificador(entrada, efetivo)
         } catch (e: Exception) {
             codec = null
             thread = null
+            superficie?.release()
             runCatching { novo.release() }
             t.quitSafely()
             throw e
@@ -185,7 +235,7 @@ class CodificadorVideo(
         lowLatency: Boolean,
         extras: Boolean,
     ): MediaFormat =
-        MediaFormat.createVideoFormat(MIME, p.largura, p.altura).apply {
+        MediaFormat.createVideoFormat(mimeDe(p.codec), p.largura, p.altura).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, p.bitrateKbps * 1000)
             setInteger(MediaFormat.KEY_FRAME_RATE, p.fps)
@@ -226,18 +276,19 @@ class CodificadorVideo(
         }
 
         override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
-            val sps = format.getByteBuffer("csd-0")
-            val pps = format.getByteBuffer("csd-1")
-            if (sps != null && pps != null) {
-                val a = ByteArray(sps.remaining()).also { sps.duplicate().get(it) }
-                val b = ByteArray(pps.remaining()).also { pps.duplicate().get(it) }
-                configDoFormato = a + b
+            val partes = listOf("csd-0", "csd-1", "csd-2").mapNotNull { chave ->
+                format.getByteBuffer(chave)?.let { b -> ByteArray(b.remaining()).also { b.duplicate().get(it) } }
+            }
+            // HEVC traz VPS+SPS+PPS no csd-0; H.264 precisa de SPS (csd-0) e PPS (csd-1).
+            val hevc = format.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_HEVC
+            if (format.containsKey("csd-0") && (hevc || format.containsKey("csd-1"))) {
+                configDoFormato = partes.reduce { a, b -> a + b }
             }
         }
 
         override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
             Log.e(TAG, "Erro no encoder (transitório=${e.isTransient})", e)
-            aoErro("Erro no encoder H.264: ${e.diagnosticInfo}")
+            aoErro("Erro no encoder de vídeo: ${e.diagnosticInfo}")
         }
     }
 
@@ -266,16 +317,42 @@ class CodificadorVideo(
         publicando = false
     }
 
-    private companion object {
-        const val TAG = "CodificadorVideo"
-        const val MIME = MediaFormat.MIMETYPE_VIDEO_AVC
-        const val INTERVALO_IDR_S = 1
+    companion object {
+        private const val TAG = "CodificadorVideo"
+        private const val INTERVALO_IDR_S = 1
 
         /**
-         * Main, depois Baseline, depois o padrão do aparelho (`null`). Antes da API 29 não dá para
-         * proibir B-frames (`KEY_MAX_B_FRAMES`), então Baseline vem primeiro.
+         * H.264 sempre; HEVC só se há encoder que alcance ao menos 720p (o encoder HEVC por software
+         * do Android fica limitado a resoluções pequenas e não serve para webcam).
          */
-        fun perfis(): List<Int?> {
+        fun codecsDisponiveis(): List<CodecVideo> {
+            val hevc = runCatching {
+                capacidadesDeVideo(CodecVideo.HEVC)?.isSizeSupported(1280, 720) == true
+            }.getOrDefault(false)
+            return if (hevc) listOf(CodecVideo.H264, CodecVideo.HEVC) else listOf(CodecVideo.H264)
+        }
+
+        private fun mimeDe(codec: CodecVideo): String = when (codec) {
+            CodecVideo.H264 -> MediaFormat.MIMETYPE_VIDEO_AVC
+            CodecVideo.HEVC -> MediaFormat.MIMETYPE_VIDEO_HEVC
+        }
+
+        /** Capacidades do primeiro encoder do aparelho para [codec] (`null` se não houver). */
+        private fun capacidadesDeVideo(codec: CodecVideo): MediaCodecInfo.VideoCapabilities? {
+            val mime = mimeDe(codec)
+            val info = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { info ->
+                info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
+            }
+            return info?.getCapabilitiesForType(mime)?.videoCapabilities
+        }
+
+        /**
+         * HEVC: Main, depois o padrão do aparelho (`null`). H.264: Main, depois Baseline, depois o
+         * padrão. Antes da API 29 não dá para proibir B-frames (`KEY_MAX_B_FRAMES`), então Baseline
+         * vem primeiro.
+         */
+        private fun perfis(codec: CodecVideo): List<Int?> {
+            if (codec == CodecVideo.HEVC) return listOf(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain, null)
             val main = MediaCodecInfo.CodecProfileLevel.AVCProfileMain
             val baseline = MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

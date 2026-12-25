@@ -132,6 +132,10 @@ class EnumeradorCameras(private val gerenciador: CameraManager) {
                 ?.contains(CaptureRequest.CONTROL_SCENE_MODE_HDR) == true,
             suportaFocoManual = maxDioptrias > 0.0,
             maxDioptriasFoco = maxDioptrias,
+            fpsMaximoPorResolucao = tamanhos.mapNotNull { t ->
+                val duracao = mapa?.getOutputMinFrameDuration(MediaCodec::class.java, t) ?: 0L
+                MontadorPerfis.fpsMaximo(duracao)?.let { Resolucao(t.width, t.height) to it }
+            }.toMap(),
         )
     }
 
