@@ -1,12 +1,15 @@
 """Cadeia de efeitos (Auto-Framing → Fundo Virtual) no pipeline, só com fakes."""
 
+import threading
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from test_ui import WebcamFalsa, _gerar_stream_h264  # noqa: E402
+from test_ui import ESTADO, WebcamFalsa, _gerar_stream_h264, app, esperar_qt  # noqa: E402, F401
 
+from celcam.perfil import RepositorioPerfis, chave_dispositivo
 from celcam.rede.protocolo import FrameVideo, TipoFrame
+from celcam.ui.janela_principal import JanelaPrincipal
 from celcam.video import efeitos as modulo
 from celcam.video.efeitos import ConfigEfeitosVisuais, EfeitosVisuais
 from celcam.video.pipeline import PipelineVideo
@@ -186,3 +189,60 @@ def test_pipeline_sobrevive_a_excecao_no_efeito(cadeia):
     pipe, idr, webcam, previews, _ = _pipeline(cadeia)
     pipe.processar(idr)
     assert len(previews) == len(webcam.quadros) == 1
+
+
+# ------------------------------------------------------- integração com a janela
+def test_janela_integra_efeitos_sem_travar_e_persiste_no_perfil(app, tmp_path):
+    perfis = RepositorioPerfis(tmp_path / "perfis")
+    janela = JanelaPrincipal(usar_webcam=False, iniciar_servicos=False, perfis=perfis)
+    janela.efeitos = EfeitosVisuais(GerenciadorFalso(tmp_path))
+    liberar, chamadas = threading.Event(), []
+
+    def preparar(forcar_download=False, ao_status=None):
+        chamadas.append(forcar_download)
+        liberar.wait(5)
+        return "Modelos de IA não baixados.", True
+
+    janela.efeitos.preparar_modelos = preparar
+    painel = janela.painel_controles
+    try:
+        janela._estado = ESTADO
+        janela._conectar("127.0.0.1", 1, 2)  # portas fechadas: só monta o pipeline
+        assert janela._adaptador.pipeline.efeitos is janela.efeitos
+
+        painel.chk_auto_framing.setChecked(True)  # retorna com a preparação ainda bloqueada
+        assert janela.efeitos.config.auto_framing and perfis.efeitos_ia(ESTADO)["auto_framing"]
+        assert painel.btn_ia_baixar.isHidden()
+        liberar.set()
+        assert esperar_qt(app, lambda: not painel.btn_ia_baixar.isHidden())
+        assert painel.lbl_ia_status.text() == "Modelos de IA não baixados."
+
+        painel.slider_ia_zoom.slider.setValue(14)  # ajuste que não pede outro modelo
+        assert esperar_qt(app, lambda: janela.efeitos.config.auto_framing_zoom_max == 1.4)
+        assert chamadas == [False]
+        painel.setEnabled(True)
+        painel.btn_ia_baixar.click()
+        assert esperar_qt(app, lambda: chamadas == [False, True])
+
+        esperar_qt(app, lambda: False, 0.2)
+        liberar.clear()
+        painel.btn_ia_baixar.setVisible(True)
+        painel.btn_ia_baixar.click()
+        painel.chk_auto_framing.setChecked(False)  # desligou durante a preparação
+        liberar.set()
+        esperar_qt(app, lambda: False, 0.2)
+        assert painel.lbl_ia_status.isHidden() and painel.btn_ia_baixar.isHidden()
+
+        perfis.definir_efeitos_ia(ESTADO, {"fundo_modo": "desfoque"})
+        janela._perfil_reaplicado = False
+        janela._tratar_perfil(ESTADO)  # primeiro sync reaplica o perfil salvo
+        assert janela.efeitos.config.fundo_modo == "desfoque"
+        assert painel.combo_ia_fundo.currentData() == "desfoque"
+
+        janela.restaurar_padrao()
+        assert not janela.efeitos.config.ativo
+        assert painel.combo_ia_fundo.currentData() == "desligado" and not painel.chk_auto_framing.isChecked()
+        assert "efeitos_ia" not in perfis.carregar(chave_dispositivo(ESTADO))
+    finally:
+        liberar.set()
+        janela.close()

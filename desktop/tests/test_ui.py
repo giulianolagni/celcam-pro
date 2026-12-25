@@ -180,6 +180,101 @@ def test_status_captura_com_caminho_longo_nao_estoura_o_painel(app):
     assert painel.lbl_status.toolTip() == caminho
 
 
+def _grupos_ia_visiveis(painel):
+    nomes = ("desfoque", "imagem", "cor", "chroma", "framing")
+    return {n for n in nomes if not getattr(painel, f"grupo_ia_{n}").isHidden()}
+
+
+def _escolher_ia(combo, dado):
+    """Simula a escolha do usuário (``activated``)."""
+    indice = combo.findData(dado)
+    combo.setCurrentIndex(indice)
+    combo.activated.emit(indice)
+
+
+def test_card_de_efeitos_ia_mostra_so_os_subcontroles_do_modo(app):
+    painel = PainelControles()
+    assert _grupos_ia_visiveis(painel) == set()
+    assert painel.lbl_ia_status.isHidden() and painel.btn_ia_baixar.isHidden()
+    emitidos = []
+    painel.efeitos_ia_alterados.connect(emitidos.append)
+    esperado = {
+        "desfoque": {"desfoque"},
+        "imagem": {"imagem"},
+        "cor": {"cor"},
+        "chroma": {"imagem", "cor", "chroma"},
+        "desligado": set(),
+    }
+    for modo, grupos in esperado.items():
+        _escolher_ia(painel.combo_ia_fundo, modo)
+        assert emitidos[-1]["fundo_modo"] == modo
+        assert _grupos_ia_visiveis(painel) == grupos
+
+    painel.chk_auto_framing.setChecked(True)
+    assert emitidos[-1]["auto_framing"] is True and _grupos_ia_visiveis(painel) == {"framing"}
+    painel.slider_ia_zoom.slider.setValue(15)
+    assert painel.slider_ia_zoom.valor.text() == "1.5x"
+    assert esperar_qt(app, lambda: emitidos[-1]["auto_framing_zoom_max"] == 1.5)
+    _escolher_ia(painel.combo_ia_velocidade, "lenta")
+    assert emitidos[-1]["auto_framing_suavidade"] == "lenta"
+    painel.chk_auto_framing.setChecked(False)
+    assert _grupos_ia_visiveis(painel) == set()
+
+
+def test_efeitos_ia_refletidos_sem_emitir_e_dialogos(app, monkeypatch):
+    from PySide6.QtGui import QColor
+
+    from celcam.ui import painel_controles as modulo
+
+    painel = PainelControles()
+    painel.setEnabled(True)  # desabilitado até o 1º estado_sync: click() não faria nada
+    emitidos = []
+    painel.efeitos_ia_alterados.connect(emitidos.append)
+    painel.slider_ia_tolerancia.slider.setValue(90)  # ajuste pendente, descartado pelo perfil
+    painel.definir_efeitos_ia(
+        {"fundo_modo": "chroma", "chroma_cor": "#102030", "chroma_tolerancia": 40, "auto_framing": True,
+         "auto_framing_zoom_max": 2.5, "fundo_imagem": "/a/b/sala.png"}
+    )
+    esperar_qt(app, lambda: False, 0.2)
+    assert emitidos == []
+    assert painel.slider_ia_tolerancia.slider.value() == 40 and painel.slider_ia_zoom.slider.value() == 25
+    assert painel.combo_ia_chroma.currentData() == "personalizada"
+    assert painel.lbl_ia_imagem.text() == "sala.png" and painel.lbl_ia_imagem.toolTip() == "/a/b/sala.png"
+
+    monkeypatch.setattr(modulo.QFileDialog, "getOpenFileName", lambda *a: ("", ""))
+    monkeypatch.setattr(modulo.QColorDialog, "getColor", lambda *a: QColor())  # inválida = cancelado
+    painel.btn_ia_imagem.click()
+    painel.btn_ia_cor.click()
+    _escolher_ia(painel.combo_ia_chroma, "#0047bb")
+    assert emitidos[-1]["chroma_cor"] == "#0047bb"
+    emitidos.clear()
+    _escolher_ia(painel.combo_ia_chroma, "personalizada")
+    assert emitidos == [] and painel.combo_ia_chroma.currentData() == "#0047bb"
+
+    monkeypatch.setattr(modulo.QFileDialog, "getOpenFileName", lambda *a: ("/c/praia.jpg", ""))
+    monkeypatch.setattr(modulo.QColorDialog, "getColor", lambda *a: QColor("#aabbcc"))
+    painel.btn_ia_imagem.click()
+    assert emitidos[-1]["fundo_imagem"] == "/c/praia.jpg"
+    painel.btn_ia_cor.click()
+    assert emitidos[-1]["fundo_cor"] == "#aabbcc" and "#aabbcc" in painel.btn_ia_cor.text()
+    painel.btn_ia_limpar.click()
+    assert emitidos[-1]["fundo_imagem"] == "" and painel.lbl_ia_imagem.toolTip() == ""
+
+
+def test_card_de_efeitos_ia_nao_estoura_o_painel(app):
+    # a largura absoluta depende da fonte (a do offscreen é bem mais larga): compara texto curto x longo
+    painel = PainelControles()
+    config = {"fundo_modo": "chroma", "auto_framing": True, "fundo_imagem": "/x/a.png"}
+    painel.definir_efeitos_ia(config)
+    painel.definir_status_ia("Falha", True)
+    largura_base = painel.minimumSizeHint().width()
+
+    painel.definir_efeitos_ia({**config, "fundo_imagem": "/x/" + "nome_muito_longo_" * 12 + ".png"})
+    painel.definir_status_ia("Falha ao carregar os modelos de IA: " + "x" * 200, True)
+    assert not painel.btn_ia_baixar.isHidden()
+    assert painel.minimumSizeHint().width() <= largura_base
+
+
 def test_painel_conexao_ip_manual_valido_e_invalido(app):
     painel = PainelConexao()
     dispositivos = []

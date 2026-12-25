@@ -7,12 +7,15 @@ alternáveis voltam ao estado real e só mudam quando o celular confirma).
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QColorDialog,
     QComboBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -29,13 +32,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QWheelEvent
+from PySide6.QtGui import QColor, QWheelEvent
 
 from ..rede import protocolo as proto
 from ..rede.cliente import CONECTADO, CONECTANDO, DESCONECTADO, RECONECTANDO
 from ..rede.descoberta import DispositivoWifi, EnderecoInvalido, interpretar_endereco_manual
 from ..rede.ponte_adb import EstadoAdb
 from ..rede.pareamento import PareamentoInvalido, interpretar_uri_pareamento
+from ..video.efeitos import ConfigEfeitosVisuais
+from ..video.fundo_virtual import COR_CHROMA_AZUL, COR_CHROMA_VERDE
 from . import tema
 
 _ROTULOS_GRID = {"desligado": "Desligado", "tercos": "3x3", "mira_tercos": "Mira + Terços"}
@@ -50,6 +55,16 @@ _PASSO_ATRASO_MS = 10  # o atraso do áudio é um slider de 0 a 50 (passos de 10
 _PASSOS_FOCO = 10  # o slider de foco manual é inteiro, em décimos de dioptria
 _ROTULOS_ESTABILIZACAO = {"desligada": "Desligada", "ois": "Óptica (OIS)", "eis": "Eletrônica (EIS)"}
 _ROTULOS_REDUCAO_RUIDO = {"desligada": "Desligada", "rapida": "Rápida", "alta": "Alta"}
+_ROTULOS_FUNDO = {
+    "desligado": "Desligado",
+    "desfoque": "Desfoque (Bokeh)",
+    "imagem": "Troca de fundo (imagem)",
+    "cor": "Troca de fundo (cor)",
+    "chroma": "Chroma Key",
+}
+_ROTULOS_VELOCIDADE = {"lenta": "Lenta", "normal": "Normal", "rapida": "Rápida"}
+_PASSOS_ZOOM_FRAMING = 10  # slider inteiro, em décimos de x
+_CHAVE_PERSONALIZADA = "personalizada"
 
 
 # --------------------------------------------------------------------- helpers
@@ -407,6 +422,8 @@ class PainelControles(QWidget):
     audio_noise_gate_alterado = Signal(bool)  # redução de ruído no PC (salva no perfil)
     audio_atraso_alterado = Signal(int)  # atraso do áudio em ms (0 a 500, passos de 10)
     focus_peaking_alterado = Signal(bool)  # destaque de foco só no preview do PC
+    efeitos_ia_alterados = Signal(dict)  # configuração completa dos efeitos de IA do PC
+    baixar_modelos_ia = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -428,6 +445,7 @@ class PainelControles(QWidget):
             self._card_balanco_branco(),
             self._card_exposicao_manual(),
             self._card_processamento(),
+            self._card_efeitos_ia(),
             self._card_cenas(),
             self._card_perfil(),
         ):
@@ -677,6 +695,167 @@ class PainelControles(QWidget):
         self.btn_hdr.setEnabled(False)
         lay.addWidget(self.btn_hdr)
         return card
+
+    def _card_efeitos_ia(self) -> QFrame:
+        card, lay = criar_card("Efeitos de IA (PC)")
+        self._efeitos_ia = ConfigEfeitosVisuais().para_dict()
+
+        def grupo() -> tuple[QWidget, QVBoxLayout]:
+            caixa = QWidget()
+            interno = QVBoxLayout(caixa)
+            interno.setContentsMargins(0, 0, 0, 0)
+            interno.setSpacing(tema.ESPACO_M)
+            lay.addWidget(caixa)
+            return caixa, interno
+
+        def linha_combo(destino: QVBoxLayout, texto: str, combo: QComboBox) -> None:
+            linha = QHBoxLayout()
+            linha.addWidget(rotulo_secundario(texto), 1)
+            linha.addWidget(combo, 2)
+            destino.addLayout(linha)
+
+        def slider(destino: QVBoxLayout, texto: str, campo: str, minimo: int, maximo: int) -> SliderRotulado:
+            destino.addWidget(rotulo_secundario(texto))
+            s = SliderRotulado(minimo, maximo, "%")
+            s.valor_confirmado.connect(lambda v: self._alterar_efeito_ia(campo, v))
+            destino.addWidget(s)
+            return s
+
+        self.combo_ia_fundo = _combo([(t, k) for k, t in _ROTULOS_FUNDO.items()])
+        self.combo_ia_fundo.activated.connect(
+            lambda i: self._alterar_efeito_ia("fundo_modo", self.combo_ia_fundo.itemData(i))
+        )
+        linha_combo(lay, "Fundo", self.combo_ia_fundo)
+
+        self.grupo_ia_desfoque, interno = grupo()
+        self.slider_ia_desfoque = slider(interno, "Intensidade", "desfoque_intensidade", 10, 100)
+
+        self.grupo_ia_imagem, interno = grupo()
+        self.btn_ia_imagem = QPushButton("Escolher imagem…")
+        self.btn_ia_imagem.clicked.connect(self._escolher_imagem_ia)
+        self.btn_ia_limpar = QPushButton("Limpar")
+        self.btn_ia_limpar.clicked.connect(lambda _=False: self._alterar_efeito_ia("fundo_imagem", ""))
+        linha = QHBoxLayout()
+        linha.addWidget(self.btn_ia_imagem, 1)
+        linha.addWidget(self.btn_ia_limpar)
+        interno.addLayout(linha)
+        self.lbl_ia_imagem = rotulo_secundario("")
+        interno.addWidget(self.lbl_ia_imagem)
+
+        self.grupo_ia_cor, interno = grupo()
+        self.btn_ia_cor = QPushButton("Cor de fundo…")
+        self.btn_ia_cor.clicked.connect(self._escolher_cor_ia)
+        interno.addWidget(self.btn_ia_cor)
+
+        self.grupo_ia_chroma, interno = grupo()
+        self.combo_ia_chroma = _combo(
+            [("Verde", COR_CHROMA_VERDE), ("Azul", COR_CHROMA_AZUL), ("Personalizada…", _CHAVE_PERSONALIZADA)]
+        )
+        self.combo_ia_chroma.activated.connect(self._escolheu_chroma_ia)
+        linha_combo(interno, "Cor-chave", self.combo_ia_chroma)
+        self.slider_ia_tolerancia = slider(interno, "Tolerância", "chroma_tolerancia", 0, 100)
+        self.slider_ia_suavizacao = slider(interno, "Suavização", "chroma_suavizacao", 0, 100)
+
+        self.chk_auto_framing = QCheckBox("Auto-Framing (enquadramento facial)")
+        self.chk_auto_framing.toggled.connect(lambda on: self._alterar_efeito_ia("auto_framing", on))
+        lay.addWidget(self.chk_auto_framing)
+
+        self.grupo_ia_framing, interno = grupo()
+        interno.addWidget(rotulo_secundario("Zoom máximo"))
+        self.slider_ia_zoom = SliderRotulado(12, 25)
+        self.slider_ia_zoom.definir_formatador(lambda v: f"{v / _PASSOS_ZOOM_FRAMING:.1f}x")
+        self.slider_ia_zoom.valor_confirmado.connect(
+            lambda v: self._alterar_efeito_ia("auto_framing_zoom_max", v / _PASSOS_ZOOM_FRAMING)
+        )
+        interno.addWidget(self.slider_ia_zoom)
+        self.combo_ia_velocidade = _combo([(t, k) for k, t in _ROTULOS_VELOCIDADE.items()])
+        self.combo_ia_velocidade.activated.connect(
+            lambda i: self._alterar_efeito_ia("auto_framing_suavidade", self.combo_ia_velocidade.itemData(i))
+        )
+        linha_combo(interno, "Velocidade", self.combo_ia_velocidade)
+
+        self.lbl_ia_status = rotulo_secundario("")
+        lay.addWidget(self.lbl_ia_status)
+        self.btn_ia_baixar = QPushButton("Baixar modelos de IA")
+        self.btn_ia_baixar.clicked.connect(lambda _=False: self.baixar_modelos_ia.emit())
+        lay.addWidget(self.btn_ia_baixar)
+        self.definir_status_ia("")
+        self._refletir_efeitos_ia()
+        return card
+
+    def definir_efeitos_ia(self, config: dict) -> None:
+        """Reflete a configuração sem emitir ``efeitos_ia_alterados``."""
+        self._efeitos_ia = ConfigEfeitosVisuais.de_dict(config).para_dict()
+        for s in (
+            self.slider_ia_desfoque,
+            self.slider_ia_tolerancia,
+            self.slider_ia_suavizacao,
+            self.slider_ia_zoom,
+        ):
+            s._timer.stop()  # descarta um ajuste pendente do aparelho anterior
+        self._refletir_efeitos_ia()
+
+    def definir_status_ia(self, texto: str, mostrar_baixar: bool = False) -> None:
+        self.lbl_ia_status.setText(texto)
+        self.lbl_ia_status.setToolTip(texto)
+        self.lbl_ia_status.setVisible(bool(texto))
+        self.btn_ia_baixar.setVisible(mostrar_baixar)
+
+    def _refletir_efeitos_ia(self) -> None:
+        cfg = self._efeitos_ia
+        modo = cfg["fundo_modo"]
+        _selecionar(self.combo_ia_fundo, modo)
+        self.slider_ia_desfoque.definir_valor(cfg["desfoque_intensidade"])
+        imagem = cfg["fundo_imagem"]
+        self.lbl_ia_imagem.setText(Path(imagem).name if imagem else "Nenhuma imagem escolhida.")
+        self.lbl_ia_imagem.setToolTip(imagem)
+        self.btn_ia_limpar.setEnabled(bool(imagem))
+        self.btn_ia_cor.setText(f"Cor de fundo… ({cfg['fundo_cor']})")
+        chroma = cfg["chroma_cor"]
+        _selecionar(
+            self.combo_ia_chroma,
+            chroma if chroma in (COR_CHROMA_VERDE, COR_CHROMA_AZUL) else _CHAVE_PERSONALIZADA,
+        )
+        self.slider_ia_tolerancia.definir_valor(cfg["chroma_tolerancia"])
+        self.slider_ia_suavizacao.definir_valor(cfg["chroma_suavizacao"])
+        bloqueado = self.chk_auto_framing.blockSignals(True)
+        self.chk_auto_framing.setChecked(cfg["auto_framing"])
+        self.chk_auto_framing.blockSignals(bloqueado)
+        self.slider_ia_zoom.definir_valor(round(cfg["auto_framing_zoom_max"] * _PASSOS_ZOOM_FRAMING))
+        _selecionar(self.combo_ia_velocidade, cfg["auto_framing_suavidade"])
+
+        self.grupo_ia_desfoque.setVisible(modo == "desfoque")
+        self.grupo_ia_imagem.setVisible(modo in ("imagem", "chroma"))
+        self.grupo_ia_cor.setVisible(modo in ("cor", "chroma"))
+        self.grupo_ia_chroma.setVisible(modo == "chroma")
+        self.grupo_ia_framing.setVisible(cfg["auto_framing"])
+
+    def _alterar_efeito_ia(self, campo: str, valor: object) -> None:
+        self._efeitos_ia = {**self._efeitos_ia, campo: valor}
+        self._refletir_efeitos_ia()
+        self.efeitos_ia_alterados.emit(dict(self._efeitos_ia))
+
+    def _escolher_imagem_ia(self, _marcado: bool = False) -> None:
+        caminho, _filtro = QFileDialog.getOpenFileName(
+            self, "Escolher imagem de fundo", "", "Imagens (*.png *.jpg *.jpeg *.bmp *.webp)"
+        )
+        if caminho:
+            self._alterar_efeito_ia("fundo_imagem", caminho)
+
+    def _escolher_cor_ia(self, _marcado: bool = False) -> None:
+        cor = QColorDialog.getColor(QColor(self._efeitos_ia["fundo_cor"]), self, "Cor de fundo")
+        if cor.isValid():
+            self._alterar_efeito_ia("fundo_cor", cor.name())
+
+    def _escolheu_chroma_ia(self, indice: int) -> None:
+        dado = self.combo_ia_chroma.itemData(indice)
+        if dado == _CHAVE_PERSONALIZADA:
+            cor = QColorDialog.getColor(QColor(self._efeitos_ia["chroma_cor"]), self, "Cor-chave")
+            if not cor.isValid():
+                self._refletir_efeitos_ia()  # cancelado: volta à cor atual
+                return
+            dado = cor.name()
+        self._alterar_efeito_ia("chroma_cor", dado)
 
     def _card_exposicao(self) -> QFrame:
         card, lay = criar_card("Exposição (EV)")

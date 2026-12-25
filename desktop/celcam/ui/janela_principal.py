@@ -41,6 +41,7 @@ from ..rede.cliente import CONECTADO, DESCONECTADO, ClienteCelCam
 from ..rede.descoberta import DispositivoWifi
 from ..rede.metricas import DiagnosticoRede, linhas_hud
 from ..rede.ponte_adb import EstadoAdb
+from ..video.efeitos import ConfigEfeitosVisuais, EfeitosVisuais
 from ..video.gravador import Gravador, salvar_snapshot
 from ..video.pipeline import PipelineVideo
 from ..video.processador import ALTURA_PADRAO, LARGURA_PADRAO, ProcessadorFrame
@@ -125,6 +126,7 @@ class JanelaPrincipal(QMainWindow):
     _ativacao_concluida = Signal(object)  # ResultadoAtivacao (emitido por thread auxiliar)
     _atualizacao_evento = Signal(object)  # EventoAtualizacao (emitido pela thread do atualizador)
     _foto_concluida = Signal(str, str)  # mensagem de resultado e dica (emitidas pela thread da foto)
+    _ia_status_atualizado = Signal(str, bool)  # status e botão de download (thread dos modelos de IA)
 
     def __init__(
         self,
@@ -153,6 +155,8 @@ class JanelaPrincipal(QMainWindow):
         self.diagnostico = DiagnosticoRede()
         self.audio = ControladorAudio()
         self.gravador = Gravador()
+        self.efeitos = EfeitosVisuais()
+        self._geracao_ia = 0  # descarta o status de uma preparação de modelos já superada
         self._abr_ativo = False
         self._porta_audio = proto.PORTA_AUDIO
         self._perfil_reaplicado = False  # só captura/salva depois de reaplicar o perfil da sessão
@@ -294,6 +298,9 @@ class JanelaPrincipal(QMainWindow):
         self.painel_controles.audio_noise_gate_alterado.connect(self._ao_audio_noise_gate)
         self.painel_controles.audio_atraso_alterado.connect(self._ao_audio_atraso)
         self.painel_controles.focus_peaking_alterado.connect(self._ao_focus_peaking)
+        self.painel_controles.efeitos_ia_alterados.connect(self._ao_efeitos_ia)
+        self.painel_controles.baixar_modelos_ia.connect(lambda: self._preparar_modelos_ia(forcar=True))
+        self._ia_status_atualizado.connect(self.painel_controles.definir_status_ia)
         self._atualizar_saidas_audio()
         self.painel_controles.restaurar_padrao.connect(self.restaurar_padrao)
         self.painel_controles.aplicar_cena.connect(self.aplicar_cena)
@@ -592,7 +599,9 @@ class JanelaPrincipal(QMainWindow):
             largura_saida=self.largura_saida,
             altura_saida=self.altura_saida,
             usar_gpu=self.perfis.decodificacao_gpu(),
+            efeitos=self.efeitos,
         )
+        self.efeitos.reiniciar()  # máscara e enquadramento não passam de uma conexão para outra
         pipeline.definir_pausado(self._pausado)  # a pausa persiste entre conexões
         pipeline.gravador = self.gravador
         adaptador = AdaptadorCliente(cliente, pipeline, self)
@@ -708,6 +717,7 @@ class JanelaPrincipal(QMainWindow):
                 self._aplicar_noise_gate(self.perfis.noise_gate_audio(estado))
                 self._aplicar_atraso_audio(self.perfis.atraso_audio(estado))
                 self._aplicar_focus_peaking(self.perfis.focus_peaking(estado))
+                self._aplicar_efeitos_ia(self.perfis.efeitos_ia(estado))
                 self._atualizar_saidas_audio()
             elif not (self._abr_ativo and self.abr.degradado):  # não grava a qualidade degradada pelo ABR
                 self.perfis.salvar_estado(estado)
@@ -760,6 +770,46 @@ class JanelaPrincipal(QMainWindow):
     def _ao_focus_peaking(self, ativo: bool) -> None:
         self._aplicar_focus_peaking(ativo)
         self.perfis.definir_focus_peaking(self._estado, ativo)
+
+    # ---------------------------------------------------------- efeitos de IA
+    def _aplicar_efeitos_ia(self, dados: dict) -> None:
+        """Reflete na UI e nos efeitos, sem persistir."""
+        self.painel_controles.definir_efeitos_ia(dados)
+        self._usar_efeitos_ia(ConfigEfeitosVisuais.de_dict(dados))
+
+    def _ao_efeitos_ia(self, dados: dict) -> None:
+        self._usar_efeitos_ia(ConfigEfeitosVisuais.de_dict(dados))
+        self.perfis.definir_efeitos_ia(self._estado, dados)
+
+    def _usar_efeitos_ia(self, config: ConfigEfeitosVisuais) -> None:
+        anterior = self.efeitos.config
+        self.efeitos.definir_config(config)
+        # só quando muda o modelo necessário: ajustar um slider não abre outra thread
+        if (anterior.precisa_segmentacao, anterior.precisa_rosto) != (config.precisa_segmentacao, config.precisa_rosto):
+            self._preparar_modelos_ia()
+
+    def _preparar_modelos_ia(self, forcar: bool = False) -> None:
+        """Carrega (ou baixa, com ``forcar``) os modelos fora da thread da UI."""
+        self._geracao_ia += 1
+        geracao = self._geracao_ia
+        self.painel_controles.definir_status_ia("")
+        config = self.efeitos.config
+        if not (config.precisa_segmentacao or config.precisa_rosto):
+            return
+        efeitos = self.efeitos
+
+        def _emitir(texto: str, mostrar_baixar: bool = False) -> None:
+            if geracao != self._geracao_ia or self._encerrando:
+                return
+            try:
+                self._ia_status_atualizado.emit(texto, mostrar_baixar)
+            except RuntimeError:  # janela destruída durante um download
+                pass
+
+        def _tarefa() -> None:
+            _emitir(*efeitos.preparar_modelos(forcar_download=forcar, ao_status=_emitir))
+
+        threading.Thread(target=_tarefa, name="celcam-modelos-ia", daemon=True).start()
 
     def _tratar_audio(self, estado: dict) -> None:
         """Liga/desliga o receptor de áudio (porta 5546) conforme ``audio.ativo`` do ``estado_sync``."""
@@ -829,6 +879,7 @@ class JanelaPrincipal(QMainWindow):
         self._aplicar_noise_gate(False)
         self._aplicar_atraso_audio(0)
         self._aplicar_focus_peaking(False)
+        self._aplicar_efeitos_ia(ConfigEfeitosVisuais().para_dict())
 
     # ------------------------------------------------------------------ cenas
     def _atualizar_cenas(self, selecionada: str = "") -> None:
