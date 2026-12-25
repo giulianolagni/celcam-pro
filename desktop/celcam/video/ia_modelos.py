@@ -143,7 +143,13 @@ class SegmentadorPessoa(Protocol):
 
 def _redimensionar(imagem: np.ndarray, largura: int, altura: int, formato: str) -> np.ndarray:
     quadro = av.VideoFrame.from_ndarray(np.ascontiguousarray(imagem), format=formato)
-    return quadro.reformat(width=largura, height=altura, format=formato, interpolation="BILINEAR").to_ndarray()
+    opcoes = {"width": largura, "height": altura, "format": formato, "interpolation": "BILINEAR"}
+    try:
+        # threads=0 (automático): em 1080p o swscale de uma thread só é várias vezes mais lento
+        ampliado = quadro.reformat(threads=0, **opcoes)
+    except TypeError:  # PyAV antigo, sem o parâmetro
+        ampliado = quadro.reformat(**opcoes)
+    return ampliado.to_ndarray()
 
 
 def _probabilidade_pessoa(saida: np.ndarray) -> np.ndarray:
@@ -174,12 +180,16 @@ class SegmentadorONNX:
         self._sessao = sessao
         self._entrada = sessao.get_inputs()[0].name
 
-    def segmentar(self, imagem_rgb: np.ndarray) -> np.ndarray:
-        altura, largura = imagem_rgb.shape[:2]
+    def segmentar_bruto(self, imagem_rgb: np.ndarray) -> np.ndarray:
+        """Probabilidade de pessoa ``float32`` na resolução do modelo (``192x192``), sem ampliar."""
         reduzida = _redimensionar(imagem_rgb, self.LADO_ENTRADA, self.LADO_ENTRADA, "rgb24")
         tensor = (reduzida.astype(np.float32) / 255.0 - 0.5) / 0.5
         saida = self._sessao.run(None, {self._entrada: tensor.transpose(2, 0, 1)[np.newaxis]})[0]
-        mascara = np.clip(_probabilidade_pessoa(saida) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        return np.array(_probabilidade_pessoa(saida), dtype=np.float32)
+
+    def segmentar(self, imagem_rgb: np.ndarray) -> np.ndarray:
+        altura, largura = imagem_rgb.shape[:2]
+        mascara = np.clip(self.segmentar_bruto(imagem_rgb) * 255.0 + 0.5, 0, 255).astype(np.uint8)
         return _redimensionar(mascara, largura, altura, "gray").astype(np.float32) / 255.0
 
 

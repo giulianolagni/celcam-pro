@@ -1,3 +1,5 @@
+import time
+
 import av
 import numpy as np
 import pytest
@@ -6,6 +8,7 @@ from celcam.video.fundo_virtual import (
     COR_CHROMA_AZUL,
     COR_CHROMA_VERDE,
     ProcessadorFundoVirtual,
+    _suprimir_vazamento_u8,
     calcular_mascara_chroma,
     carregar_imagem_fundo,
     compor_fundo,
@@ -141,3 +144,126 @@ def test_imagem_invalida_usa_cor(tmp_path, conteudo):
     imagem = _lisa(parsear_cor_hex(COR_CHROMA_VERDE))
     for _ in range(2):
         assert processador.processar(imagem)[0, 0].tolist() == [1, 2, 3]
+
+
+def _cena_1080p():
+    """Silhueta de borda suave sobre tela verde com ruído."""
+    yy, xx = np.mgrid[0:1080, 0:1920].astype(np.float32)
+    distancia = np.hypot((xx - 960) / 460, (yy - 700) / 640)
+    mascara = np.clip((1.02 - distancia) / 0.04, 0.0, 1.0).astype(np.float32)
+    ruido = np.random.default_rng(2).integers(-6, 7, (1080, 1920, 3))
+    tela = np.where(mascara[..., None] > 0.5, (180, 140, 120), parsear_cor_hex(COR_CHROMA_VERDE))
+    return np.clip(tela + ruido, 0, 255).astype(np.uint8), mascara
+
+
+def _melhor_ms(funcao, repeticoes=7):
+    funcao()
+    tempos = []
+    for _ in range(repeticoes):
+        inicio = time.perf_counter()
+        funcao()
+        tempos.append(time.perf_counter() - inicio)
+    return min(tempos) * 1000
+
+
+def test_desempenho_1080p():
+    imagem, mascara = _cena_1080p()
+    alfa = (mascara * 255.0 + 0.5).astype(np.uint8)
+    fundo = gerar_fundo_cor("#1e2430", 1920, 1080)
+    chave = parsear_cor_hex(COR_CHROMA_VERDE)
+    chroma = ProcessadorFundoVirtual()
+    chroma.fundo_modo = "chroma"
+    pessoa = ProcessadorFundoVirtual(SegmentadorBrutoFake(mascara[::5, ::10][:192, :192]))
+    pessoa.fundo_modo = "desfoque"
+    tempos = {
+        "desfoque": _melhor_ms(lambda: desfocar_imagem(imagem, 60)),
+        "compor": _melhor_ms(lambda: compor_fundo(imagem, fundo, alfa)),
+        "ema_192": _melhor_ms(lambda: pessoa._suavizar(np.ones((192, 192), np.float32))),
+        "mascara_chroma": _melhor_ms(lambda: chroma._mascara_chroma(imagem, chave)),
+        "spill": _melhor_ms(lambda: _suprimir_vazamento_u8(imagem, alfa, 1)),
+        "chroma_total": _melhor_ms(lambda: chroma.processar(imagem)),
+        "desfoque_total_sem_inferencia": _melhor_ms(lambda: pessoa.processar(imagem)),
+    }
+    tempos["desfoque_mais_compor"] = _melhor_ms(
+        lambda: compor_fundo(imagem, desfocar_imagem(imagem, 60), alfa)
+    )
+    print("\n1080p (ms):", {nome: round(valor, 1) for nome, valor in tempos.items()})
+    # limites com folga para máquinas de CI; a meta real é 9 e 15 ms
+    assert tempos["desfoque_mais_compor"] < 33
+    assert tempos["chroma_total"] < 50
+
+
+class SegmentadorBrutoFake:
+    """Como o ``SegmentadorONNX``: entrega a probabilidade ``192x192``."""
+
+    def __init__(self, *mapas):
+        self.mapas = list(mapas)
+
+    def segmentar_bruto(self, imagem):
+        return self.mapas.pop(0) if len(self.mapas) > 1 else self.mapas[0]
+
+    def segmentar(self, imagem):
+        raise AssertionError("deveria usar segmentar_bruto")
+
+
+def _probabilidade(valor):
+    return np.full((192, 192), valor, np.float32)
+
+
+def test_ema_em_baixa_resolucao_reinicia_ao_trocar_tamanho():
+    segmentador = SegmentadorBrutoFake(*[_probabilidade(v) for v in (1.0, 0.0, 0.0)])
+    processador = ProcessadorFundoVirtual(segmentador)
+    processador.fundo_modo, processador.fundo_cor = "cor", "#000000"
+    imagem = _lisa((200, 200, 200))
+    original = imagem.copy()
+    assert processador.processar(imagem)[0, 0, 0] == 200
+    assert processador.processar(imagem)[0, 0, 0] == 60  # 0.7 * 0 + 0.3 * 1
+    assert processador._mascara.shape == (192, 192)
+    assert processador.processar(_lisa((200, 200, 200), 72, 128)).max() == 0
+    np.testing.assert_array_equal(imagem, original)
+
+
+def test_ruido_nos_extremos_da_mascara_vira_opaco_ou_transparente():
+    for probabilidade, esperado in ((0.99, 200), (0.01, 0)):
+        processador = ProcessadorFundoVirtual(SegmentadorBrutoFake(_probabilidade(probabilidade)))
+        processador.fundo_modo, processador.fundo_cor = "cor", "#000000"
+        assert np.all(processador.processar(_lisa((200, 200, 200))) == esperado)
+
+
+def test_fundo_de_cor_solida_e_cacheado_e_nunca_devolvido():
+    processador = ProcessadorFundoVirtual(SegmentadorBrutoFake(_probabilidade(0.0)))
+    processador.fundo_modo, processador.fundo_cor = "cor", "#010203"
+    imagem = _lisa((200, 200, 200))
+    fundo = processador._fundo_estatico(imagem, usar_imagem=False)
+    assert processador._fundo_estatico(imagem, usar_imagem=False) is fundo
+    assert not fundo.flags.writeable
+    saida = processador.processar(imagem)
+    assert saida is not fundo and saida.flags.writeable
+    assert gerar_fundo_cor("#010203", 64, 36).flags.writeable
+
+
+@pytest.mark.parametrize(("altura", "largura"), [(1, 3), (37, 61), (135, 241)])
+def test_composicao_exata_e_sem_mutar(altura, largura):
+    aleatorio = np.random.default_rng(3)
+    frente, fundo = (aleatorio.integers(0, 256, (altura, largura, 3), np.uint8) for _ in range(2))
+    for _ in range(2):  # o grafo reutilizado devolve o quadro atual, não o anterior
+        alfa = aleatorio.integers(0, 256, (altura, largura), np.uint8)
+        alfa.flat[:2] = 0, 255
+        originais = frente.copy(), fundo.copy(), alfa.copy()
+        peso = alfa[..., None].astype(np.uint32)
+        esperado = (frente * peso + fundo * (255 - peso) + 127) // 255
+        np.testing.assert_array_equal(compor_fundo(frente, fundo, alfa), esperado)
+        np.testing.assert_array_equal(compor_fundo(frente, fundo, alfa.astype(np.float32) / 255), esperado)
+        for atual, antes in zip((frente, fundo, alfa), originais):
+            np.testing.assert_array_equal(atual, antes)
+        frente = frente[::-1]  # entrada não contígua
+
+
+def test_supressao_inteira_equivale_a_publica():
+    imagem = _lisa((100, 200, 90), 1, 3)
+    alfa = np.array([[255, 128, 3]], np.uint8)
+    chave = parsear_cor_hex(COR_CHROMA_VERDE)
+    publica = suprimir_vazamento_chroma(imagem, alfa.astype(np.float32) / 255, chave)
+    np.testing.assert_allclose(_suprimir_vazamento_u8(imagem, alfa, 1), publica, atol=1)
+    assert _suprimir_vazamento_u8(imagem, np.full((1, 3), 255, np.uint8), 1) is imagem
+    assert imagem[0, 1].tolist() == [100, 200, 90]
