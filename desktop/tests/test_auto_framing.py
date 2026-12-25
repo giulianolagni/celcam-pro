@@ -80,6 +80,14 @@ def test_timeout_sem_rosto_volta_ao_quadro_completo():
     assert aplicar_recorte(imagem, controlador.calcular_recorte(128, 72)) is imagem
 
 
+def test_retomar_de_pausa_nao_da_salto():
+    controlador = ControladorAutoFraming()
+    _avancar(controlador, [_rosto(0.7, 0.4)], 5)
+    antes = controlador.atual
+    controlador.atualizar(None, 10.0)
+    assert controlador.atual == antes
+
+
 @pytest.mark.parametrize("cx", [0.02, 0.98])
 @pytest.mark.parametrize("cy", [0.02, 0.98])
 @pytest.mark.parametrize(("largura", "altura"), [(1920, 1080), (720, 1280), (641, 479)])
