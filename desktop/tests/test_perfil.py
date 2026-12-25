@@ -159,6 +159,66 @@ def test_cenas_em_arquivo_corrompido_nao_quebram(tmp_path):
         assert repo.listar_cenas() == ["Nova"]
 
 
+def _proc(**extra) -> dict:
+    bloco = {
+        "estabilizacao": "desligada",
+        "estabilizacao_modos": ["desligada", "ois", "eis"],
+        "reducao_ruido": "rapida",
+        "reducao_ruido_modos": ["desligada", "rapida", "alta"],
+        "hdr": False,
+        "hdr_suportado": True,
+    }
+    bloco.update(extra)
+    return bloco
+
+
+def _cmds_proc(cmds: list) -> list:
+    return [c for c in cmds if c["tipo"] == "config_processamento"]
+
+
+def test_processamento_persiste_e_reaplica(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    repo.salvar_estado(_estado(processamento=_proc(estabilizacao="ois", reducao_ruido="alta", hdr=True)))
+    assert _cmds_proc(repo.comandos_reaplicacao(_estado(processamento=_proc()))) == [
+        {"tipo": "config_processamento", "estabilizacao": "ois"},
+        {"tipo": "config_processamento", "reducao_ruido": "alta"},
+        {"tipo": "config_processamento", "hdr": True},
+    ]
+    limitado = _proc(
+        estabilizacao_modos=["desligada", "eis"], reducao_ruido_modos=["desligada", "rapida"], hdr_suportado=False
+    )
+    assert _cmds_proc(repo.comandos_reaplicacao(_estado(processamento=limitado))) == []
+    assert _cmds_proc(repo.comandos_reaplicacao(_estado())) == []  # servidor sem o bloco
+
+
+def test_processamento_reenviado_ao_trocar_camera(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    ligado = _proc(estabilizacao="ois", hdr=True)
+    repo.salvar_estado(_estado(camera_ativa="1", processamento=ligado))
+    assert _cmds_proc(repo.comandos_reaplicacao(_estado(processamento=ligado))) == [
+        {"tipo": "config_processamento", "estabilizacao": "ois"},
+        {"tipo": "config_processamento", "hdr": True},
+    ]
+
+
+def test_restaurar_padrao_desliga_estabilizacao_e_hdr(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    cmds = repo.comandos_restaurar_padrao(_estado(processamento=_proc(estabilizacao="eis", hdr=True)))
+    assert _cmds_proc(cmds) == [
+        {"tipo": "config_processamento", "estabilizacao": "desligada"},
+        {"tipo": "config_processamento", "hdr": False},
+    ]
+
+
+def test_preferencias_gpu_e_focus_peaking(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    assert repo.decodificacao_gpu() is True and repo.focus_peaking(_estado()) is False
+    assert repo.definir_decodificacao_gpu(False) and repo.definir_focus_peaking(_estado(), True)
+    repo.salvar_estado(_estado())
+    outro = RepositorioPerfis(tmp_path)
+    assert outro.decodificacao_gpu() is False and outro.focus_peaking(_estado()) is True
+
+
 def test_restaurar_padrao_remove_perfil_e_envia_padroes(tmp_path):
     repo = RepositorioPerfis(tmp_path)
     atual = _estado(

@@ -39,11 +39,12 @@ class PipelineVideo:
         ao_imagem: OuvinteImagem | None = None,
         largura_saida: int = LARGURA_PADRAO,
         altura_saida: int = ALTURA_PADRAO,
+        usar_gpu: bool = True,
     ) -> None:
         self.processador = processador or ProcessadorFrame()
         self.webcam = webcam
         self.ao_imagem = ao_imagem
-        self.decodificador = DecodificadorH264()
+        self.decodificador = DecodificadorH264(usar_gpu=usar_gpu)
         self.metricas = MetricasVideo()
         # Modo privacidade "Volto já": flag thread-safe (UI escreve, thread de rede lê).
         self._pausado = threading.Event()
@@ -54,6 +55,10 @@ class PipelineVideo:
         self.gravador: Gravador | None = None
         # Último frame emitido (para o snapshot). Os frames não são alterados depois de emitidos.
         self.ultimo_quadro: np.ndarray | None = None
+
+    @property
+    def aceleracao_hw(self) -> str | None:
+        return self.decodificador.aceleracao_hw
 
     @property
     def fps_real(self) -> float:

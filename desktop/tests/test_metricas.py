@@ -56,6 +56,12 @@ def test_linhas_do_hud():
     assert "—" in linhas_hud(None, None, None, 0)[0]
 
 
+def test_hud_com_decoder():
+    assert len(linhas_hud(30, 8000, 42, 0)) == 4
+    assert linhas_hud(30, 8000, 42, 0, decoder="GPU (d3d11va)")[-1] == "Decoder     GPU (d3d11va)"
+    assert linhas_hud(None, None, None, 0, "CPU")[-1] == "Decoder     CPU"
+
+
 def test_preferencia_mostrar_hud(tmp_path):
     repo = RepositorioPerfis(tmp_path)
     assert repo.mostrar_hud() is False

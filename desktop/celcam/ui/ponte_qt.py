@@ -18,6 +18,7 @@ from ..rede.cliente import ClienteCelCam, Evento
 from ..rede.descoberta import DescobertaMdns, DispositivoWifi
 from ..rede.ponte_adb import EstadoAdb, PonteAdb
 from ..rede.protocolo import FrameVideo
+from ..video.focus_peaking import aplicar_focus_peaking
 from ..video.pipeline import PipelineVideo
 
 
@@ -51,6 +52,7 @@ class AdaptadorCliente(QObject):
         self._trava = threading.Lock()
         self._pendente: tuple[QImage, int, int] | None = None
         self._ultimo_estado: dict | None = None
+        self.focus_peaking = threading.Event()  # UI escreve, thread de vídeo lê
         pipeline.ao_imagem = self._ao_imagem
         cliente.ouvir(self._ao_evento)
         cliente.ouvir_frames(self._ao_frame)
@@ -81,6 +83,9 @@ class AdaptadorCliente(QObject):
         self.pipeline.processar(frame)
 
     def _ao_imagem(self, imagem: np.ndarray, larg_img: int, alt_img: int) -> None:
+        # Overlay só no preview: o array do pipeline (webcam/gravador/snapshot) fica intacto.
+        if self.focus_peaking.is_set():
+            imagem = aplicar_focus_peaking(imagem)
         qimg = imagem_de_array(imagem)
         with self._trava:
             ja_pendente = self._pendente is not None
@@ -89,6 +94,12 @@ class AdaptadorCliente(QObject):
             self.frame_disponivel.emit()
 
     # ---------------------------------------------------------- thread da UI
+    def definir_focus_peaking(self, ativo: bool) -> None:
+        if ativo:
+            self.focus_peaking.set()
+        else:
+            self.focus_peaking.clear()
+
     def pegar_frame(self) -> tuple[QImage, int, int] | None:
         """Último frame pendente (e libera o próximo sinal)."""
         with self._trava:

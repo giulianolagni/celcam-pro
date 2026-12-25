@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 from dataclasses import dataclass
 
 import av
@@ -80,6 +81,7 @@ class DecodificadorH264:
     def __init__(self, *, usar_gpu: bool = True) -> None:
         self._usar_gpu = usar_gpu
         self._hw_falhou = False
+        self._recriar_pendente = threading.Event()
         self._aceleracao_hw: str | None = None
         self._ctx: av.CodecContext | None = None
         self._config: bytes | None = None  # último SPS/PPS recebido
@@ -95,6 +97,10 @@ class DecodificadorH264:
     # ------------------------------------------------------------------ API
     def decodificar(self, frame: FrameVideo) -> list[FrameDecodificado]:
         """Decodifica um frame do protocolo. Retorna 0 ou mais imagens."""
+        if self._recriar_pendente.is_set():
+            self._recriar_pendente.clear()
+            self._hw_falhou = False  # zerado aqui, na thread do decodificador
+            self._recriar_contexto()
         if frame.tipo == TipoFrame.CONFIG:
             if frame.payload != self._config:
                 self._config = frame.payload
@@ -113,6 +119,11 @@ class DecodificadorH264:
             return []  # P antes do primeiro IDR: descartar
 
         return self._alimentar(frame.payload, frame)
+
+    def definir_usar_gpu(self, ativo: bool) -> None:
+        """Liga/desliga a GPU (thread-safe); o contexto é recriado no próximo ``decodificar()``."""
+        self._usar_gpu = bool(ativo)
+        self._recriar_pendente.set()
 
     def reiniciar(self) -> None:
         """Descarta o estado e aguarda novo IDR (ex.: nova conexão)."""

@@ -7,7 +7,9 @@ import numpy as np
 import pytest
 
 from celcam.rede.protocolo import FrameVideo, TipoFrame
+from celcam.video import decodificador
 from celcam.video.decodificador import DecodificadorH264
+from celcam.video.pipeline import PipelineVideo
 
 
 def _gerar_stream(largura=320, altura=240, quadros=6):
@@ -92,3 +94,65 @@ def test_reiniciar_exige_novo_idr(stream):
     dec.decodificar(FrameVideo(TipoFrame.IDR, 1, 0, idr))
     dec.reiniciar()
     assert dec.decodificar(FrameVideo(TipoFrame.P, 2, 0, ps[0])) == []
+
+
+@pytest.mark.parametrize(
+    "plataforma, esperado",
+    [
+        ("win32", ("d3d11va", "dxva2", "cuda")),
+        ("linux", ("vaapi", "cuda", "vdpau")),
+        ("darwin", ("videotoolbox",)),
+        ("outra", ()),
+    ],
+)
+def test_candidatos_de_gpu_por_plataforma(plataforma, esperado):
+    assert decodificador.dispositivos_hw_candidatos(plataforma) == esperado
+
+
+class _ContextoGpuQuebrado:
+    def decode(self, _pacote):
+        raise av.error.FFmpegError(1, "falha simulada")
+
+
+def _simular_gpu(monkeypatch):
+    chamadas = []
+
+    def criar(candidatos):
+        chamadas.append(candidatos)
+        return _ContextoGpuQuebrado(), "d3d11va"
+
+    monkeypatch.setattr(decodificador, "_criar_contexto_hw", criar)
+    return chamadas
+
+
+def test_sem_gpu_forca_cpu(stream, monkeypatch):
+    chamadas = _simular_gpu(monkeypatch)
+    dec = DecodificadorH264(usar_gpu=False)
+    assert len(dec.decodificar(FrameVideo(TipoFrame.IDR, 1, 0, stream[0]))) == 1
+    assert dec.aceleracao_hw is None and chamadas == []
+
+
+def test_erro_na_gpu_cai_para_cpu_e_definir_usar_gpu_reativa(stream, monkeypatch):
+    chamadas = _simular_gpu(monkeypatch)
+    idr, ps = stream
+    dec = DecodificadorH264()
+    assert dec.decodificar(FrameVideo(TipoFrame.IDR, 1, 0, idr)) == []
+    assert dec.erros == 1 and dec.aceleracao_hw is None
+    assert len(dec.decodificar(FrameVideo(TipoFrame.IDR, 2, 0, idr))) == 1
+    assert len(chamadas) == 1  # não tenta a GPU de novo sozinho
+
+    dec.definir_usar_gpu(False)
+    assert dec.decodificar(FrameVideo(TipoFrame.P, 3, 0, ps[0])) == []  # aguarda novo IDR
+    assert len(dec.decodificar(FrameVideo(TipoFrame.IDR, 4, 0, idr))) == 1
+    assert len(chamadas) == 1
+
+    dec.definir_usar_gpu(True)
+    dec.decodificar(FrameVideo(TipoFrame.P, 5, 0, ps[0]))
+    assert len(chamadas) == 2 and dec.aceleracao_hw == "d3d11va"
+
+
+def test_pipeline_repassa_usar_gpu(monkeypatch):
+    chamadas = _simular_gpu(monkeypatch)
+    pipe = PipelineVideo(usar_gpu=False)
+    pipe.decodificador.decodificar(FrameVideo(TipoFrame.CONFIG, 0, 0, b"\x00\x00\x00\x01\x67"))
+    assert pipe.aceleracao_hw is None and chamadas == []
