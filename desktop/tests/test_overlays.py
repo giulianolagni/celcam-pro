@@ -146,6 +146,18 @@ def test_logo_preserva_transparencia_e_aplica_opacidade(tmp_path):
     assert 140 <= saida[25, 70, 0] <= 155
 
 
+def test_redimensionar_logo_nao_escurece_as_bordas(tmp_path):
+    y, x = np.mgrid[:400, :400]
+    rgba = np.zeros((400, 400, 4), dtype=np.uint8)  # fundo preto transparente
+    rgba[(x - 200) ** 2 + (y - 200) ** 2 <= 180**2] = 255
+    caminho = _salvar_png(tmp_path / "circulo.png", rgba)
+    logo = ov.carregar_overlay_rgba(caminho, 47, 100)
+    alfa = logo[..., 3]
+    bordas = (alfa >= 32) & (alfa < 255)
+    assert bordas.any()
+    assert logo[..., :3][bordas].min() >= 240
+
+
 # --- Moldura ----------------------------------------------------------------
 
 
@@ -326,6 +338,9 @@ def test_desempenho_1080p(tmp_path):
     com_logo = {"logo_ativo": True, "logo_caminho": str(logo)}
     casos = {
         "solida": ConfigOverlays(moldura_modo="solida"),
+        "solida_40px_50pct": ConfigOverlays(
+            moldura_modo="solida", moldura_espessura=40, moldura_opacidade=50
+        ),
         "logo": ConfigOverlays(**com_logo),
         "texto": ConfigOverlays(**texto),
         "moldura_png": ConfigOverlays(moldura_modo="imagem", moldura_imagem=str(moldura)),

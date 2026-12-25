@@ -226,10 +226,23 @@ def _ler_imagem(caminho: str, dimensionar: Callable[[int, int], tuple[int, int]]
         if quadro is None:
             raise ValueError("Imagem sem quadros")
         largura, altura = dimensionar(quadro.width, quadro.height)
-        rgba = quadro.reformat(
-            width=largura, height=altura, format="rgba", interpolation="BICUBIC"
-        ).to_ndarray()
-    rgba = np.ascontiguousarray(rgba)
+        original = quadro.reformat(format="rgba").to_ndarray()
+    # Redimensiona com alfa pré-multiplicado: o RGB dos pixels transparentes
+    # (em geral preto) não pode vazar para as bordas.
+    alfa = original[..., 3:].astype(np.uint16)
+    transparente = bool((alfa < 255).any())
+    if transparente:
+        original = original.copy()
+        original[..., :3] = (original[..., :3] * alfa + 127) // 255
+    quadro = av.VideoFrame.from_ndarray(np.ascontiguousarray(original), format="rgba")
+    rgba = quadro.reformat(
+        width=largura, height=altura, format="rgba", interpolation="BICUBIC"
+    ).to_ndarray()
+    rgba = np.array(rgba)  # cópia própria e contígua
+    if transparente:
+        alfa = rgba[..., 3:].astype(np.uint32)
+        cor = (rgba[..., :3] * np.uint32(255) + alfa // 2) // np.maximum(alfa, 1)
+        rgba[..., :3] = np.minimum(cor, 255)
     rgba.flags.writeable = False
     return rgba
 
