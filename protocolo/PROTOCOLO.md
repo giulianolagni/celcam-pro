@@ -6,7 +6,7 @@ O **celular é o servidor** e a **fonte única de verdade** do estado. O PC cone
 
 | Canal | Porta TCP | Conteúdo |
 |---|---|---|
-| Vídeo | `5544` | H.264 Annex-B emoldurado (binário), sentido celular -> PC |
+| Vídeo | `5544` | H.264 ou HEVC (H.265) Annex-B emoldurado (binário), sentido celular -> PC |
 | Controle | `5545` | NDJSON bidirecional |
 | Áudio | `5546` | PCM 16-bit LE, 48 kHz, mono, emoldurado (binário), sentido celular -> PC. **Opcional** |
 
@@ -37,16 +37,16 @@ Cabeçalho = **15 bytes** fixos. Tamanho total do frame = `15 + tamanho_payload`
 ### Campos
 - `tamanho_payload`: 0 < N <= 16 777 216 (16 MiB). Valor fora disso = erro de protocolo (fechar conexão).
 - `tipo`:
-  - `0` = SPS/PPS (NAL units de configuração, com start codes, `00 00 00 01 [SPS] 00 00 00 01 [PPS]`)
+  - `0` = configuração (NAL units com start codes): em H.264 `SPS/PPS` (`00 00 00 01 [SPS] 00 00 00 01 [PPS]`); em HEVC `VPS/SPS/PPS` (`00 00 00 01 [VPS] 00 00 00 01 [SPS] 00 00 00 01 [PPS]`)
   - `1` = IDR (quadro-chave)
   - `2` = P-FRAME (quadro não-chave)
 - `timestamp_us`: microssegundos, relógio monotônico do celular (`presentationTimeUs` do `MediaCodec`). Base arbitrária, apenas crescente. Frames tipo 0 repetem o timestamp do IDR seguinte (ou 0 se enviado isoladamente).
 - `rotacao_graus`: rotação **horária**, em graus, que o PC deve aplicar ao frame decodificado para exibi-lo em pé. Valores válidos: `0`, `90`, `180`, `270`. Mudanças de orientação do aparelho atualizam apenas esse metadado (o stream não é recodificado).
-- `payload`: bitstream H.264 **Annex-B** (start codes `00 00 00 01`). Perfil Baseline ou Main, sem B-frames. Um payload tipo 1 ou 2 contém exatamente um access unit.
+- `payload`: bitstream **Annex-B** (start codes `00 00 00 01`), H.264 (perfil Baseline ou Main) ou HEVC/H.265 (perfil Main), conforme `estado_sync.video.codec`, sempre sem B-frames. Um payload tipo 1 ou 2 contém exatamente um access unit. O cabeçalho de 15 bytes é o mesmo nos dois codecs; o cliente pode identificar o codec pelas NAL units do frame tipo `0`, já que as portas 5544 e 5545 não são sincronizadas entre si.
 
 ### Regras
-1. Ao conectar um novo cliente de vídeo, o servidor envia imediatamente um frame tipo `0` (SPS/PPS em cache) e pede um IDR ao encoder; o primeiro frame de imagem enviado a esse cliente deve ser tipo `1`. Frames P anteriores ao primeiro IDR não são enviados.
-2. SPS/PPS também são reenviados (tipo `0`) antes de cada IDR após reconfiguração do encoder (mudança de resolução, FPS ou bitrate).
+1. Ao conectar um novo cliente de vídeo, o servidor envia imediatamente um frame tipo `0` (configuração do codec em cache) e pede um IDR ao encoder; o primeiro frame de imagem enviado a esse cliente deve ser tipo `1`. Frames P anteriores ao primeiro IDR não são enviados.
+2. A configuração (`SPS/PPS` ou `VPS/SPS/PPS`) também é reenviada (tipo `0`) antes de cada IDR após reconfiguração do encoder (mudança de resolução, FPS, bitrate ou codec).
 3. O cliente deve acumular bytes e fazer o parse de forma robusta a fragmentação TCP (um frame pode chegar em vários `recv`, e vários frames em um `recv`).
 4. Se o cliente for lento, o servidor descarta frames P pendentes e envia um novo IDR em vez de acumular latência.
 5. Não há mensagens do cliente para o servidor neste canal.
@@ -163,9 +163,9 @@ Campos:
 | `camera_ativa` | string | `id` de uma das `cameras` |
 | `flash` | objeto | `{ligado: bool, nivel: int, maximo: int}`. `nivel` em `1..maximo`; `maximo` = 1 se o aparelho só liga/desliga; `maximo` = 0 e `ligado` = false se a câmera ativa não tem flash |
 | `ring_light` | objeto | `{ligado: bool, brilho: int 10..100, espessura: int 1..100, temperatura: "quente"\|"neutra"\|"fria", kelvin: int}`. Quente = 3200, neutra = 5000, fria = 6500 (`kelvin` é derivado) |
-| `espelho` | objeto | `{horizontal: bool, vertical: bool}` — aplicado pelo PC na imagem exibida/enviada à webcam virtual e pelo celular no preview local; o stream H.264 **não** é espelhado |
+| `espelho` | objeto | `{horizontal: bool, vertical: bool}` — aplicado pelo PC na imagem exibida/enviada à webcam virtual e pelo celular no preview local; o stream de vídeo **não** é espelhado |
 | `grid` | string | `"desligado"` \| `"tercos"` \| `"mira_tercos"` (somente visual) |
-| `video` | objeto | `{largura: int, altura: int, fps: int, bitrate_kbps: int}` — valores efetivos do encoder (sem aplicar rotação; ex.: 1920x1080 mesmo com celular em retrato) |
+| `video` | objeto | `{largura: int, altura: int, fps: int, bitrate_kbps: int, codec?: "h264"\|"hevc", codecs_suportados?: [..]}` — valores efetivos do encoder (sem aplicar rotação; ex.: 1920x1080 mesmo com celular em retrato). `codec` é o codec em uso no canal de vídeo (ausente = `"h264"`, servidor antigo); `codecs_suportados` é uma lista não vazia do que o aparelho codifica e sempre inclui `"h264"` (ausente = `["h264"]`). Os dois são **opcionais na leitura**; o servidor atual **sempre** emite |
 | `orientacao` | objeto | `{modo: "automatico"\|"paisagem"\|"retrato", enquadramento: "fit"\|"fill", rotacao_graus: 0\|90\|180\|270}` — `rotacao_graus` é o valor corrente enviado nos frames |
 | `dim` | objeto | `{ligado: bool, timer_s: 0\|30\|60}` — `0` = sem timer (desligado) |
 | `foco` | objeto | `{modo: "continuo"\|"travado"\|"ponto"\|"manual", distancia_dioptrias?: number, max_dioptrias?: number, suportado_manual?: bool}` — `"ponto"` = foco em ponto escolhido (AF/AE regiões); `"travado"` = AF/AE lock; `"manual"` = `CONTROL_AF_MODE_OFF` + `LENS_FOCUS_DISTANCE`. `distancia_dioptrias` (>= 0, `0.0` = infinito) é a última distância manual; `max_dioptrias` (>= 0, `0.0` = foco fixo) é o limite da lente (foco mais próximo). Só `modo` é obrigatório: os demais são **opcionais na leitura** (ausente = sem foco manual); o servidor atual **sempre** emite. Ao trocar/inverter câmera, `modo` volta a `"continuo"` e `distancia_dioptrias` a `0.0` |
@@ -207,7 +207,7 @@ Exemplo (Galaxy S24, câmera principal ativa; quebrado em linhas aqui só para l
  "ring_light":{"ligado":false,"brilho":80,"espessura":40,"temperatura":"neutra","kelvin":5000},
  "espelho":{"horizontal":false,"vertical":false},
  "grid":"desligado",
- "video":{"largura":1920,"altura":1080,"fps":30,"bitrate_kbps":5000},
+ "video":{"largura":1920,"altura":1080,"fps":30,"bitrate_kbps":5000,"codec":"h264","codecs_suportados":["h264","hevc"]},
  "orientacao":{"modo":"automatico","enquadramento":"fit","rotacao_graus":0},
  "dim":{"ligado":false,"timer_s":0},
  "foco":{"modo":"continuo","distancia_dioptrias":0.0,"max_dioptrias":10.0,"suportado_manual":true},
@@ -251,7 +251,7 @@ Referencial de coordenadas de `foco_ponto` e `evento_foco`: imagem **como o usu�
 | `inverter_camera` | — | Alterna traseira <-> frontal (volta à última lente usada em cada lado; padrão: `tras_principal` / `frontal_fechada`) |
 | `config_flash` | `ligado` (bool), `nivel` (int 1..maximo) — ambos opcionais | Liga/desliga torch e ajusta `FLASH_STRENGTH_LEVEL` (API 35+; abaixo disso apenas liga/desliga) |
 | `config_ring_light` | `ligado` (bool), `brilho` (10..100), `espessura` (1..100), `temperatura` (`"quente"`\|`"neutra"`\|`"fria"`) — opcionais | Ligar desliga o Dim Screen automaticamente |
-| `config_video` | `largura`, `altura` (int, par suportado em `resolucoes`), `fps` (24\|30\|60), `bitrate_kbps` (2000\|5000\|10000\|18000) — opcionais | Reconfigura o encoder; `largura` e `altura` devem vir juntas |
+| `config_video` | `largura`, `altura` (int, par suportado em `resolucoes`), `fps` (24\|30\|60), `bitrate_kbps` (2000\|5000\|10000\|18000\|30000\|45000), `codec` (`"h264"`\|`"hevc"`) — opcionais | Reconfigura o encoder; `largura` e `altura` devem vir juntas. `codec` deve estar em `video.codecs_suportados`. 30000 e 45000 kbps atendem 4K60 |
 | `config_orientacao` | `modo` (`"automatico"`\|`"paisagem"`\|`"retrato"`), `enquadramento` (`"fit"`\|`"fill"`) — opcionais | |
 | `alternar_espelho` | `eixo` (`"horizontal"`\|`"vertical"`, obrigatório) | Inverte o estado do eixo |
 | `alternar_grid` | `modo` (`"desligado"`\|`"tercos"`\|`"mira_tercos"`, opcional) | Com `modo`: define; sem `modo`: cicla desligado -> tercos -> mira_tercos -> desligado |
@@ -261,7 +261,7 @@ Referencial de coordenadas de `foco_ponto` e `evento_foco`: imagem **como o usu�
 | `foco_travar` | `travar` (bool, opcional, padrão `true`) | Trava/destrava AF e AE no estado atual; `foco.modo` vira `"travado"` / `"continuo"` |
 | `config_processamento` | `estabilizacao` (`"desligada"`\|`"ois"`\|`"eis"`), `reducao_ruido` (`"desligada"`\|`"rapida"`\|`"alta"`), `hdr` (bool) — todos opcionais | Comando parcial. Só vale o que estiver em `processamento.estabilizacao_modos` / `reducao_ruido_modos`; `hdr: true` exige `hdr_suportado`. O HDR atua com exposição e balanço de branco automáticos |
 | `config_foco_manual` | `distancia_dioptrias` (number, obrigatório) | Foco manual na distância dada, na faixa `0.0..foco.max_dioptrias` (`0.0` = infinito); `foco.modo` vira `"manual"`. `foco_auto` volta ao AF contínuo |
-| `config_bitrate` | `bitrate_kbps` (int, obrigatório, 500..50000) | Ajuste fino de bitrate para o ABR do PC: aplicado **ao vivo** no encoder (`PARAMETER_KEY_VIDEO_BITRATE`), sem reiniciar o encoder nem a sessão; `video.bitrate_kbps` do `estado_sync` reflete o valor (que pode não ser um dos 4 degraus de `config_video`). Fora da faixa: `valor_fora_da_faixa` |
+| `config_bitrate` | `bitrate_kbps` (int, obrigatório, 500..50000) | Ajuste fino de bitrate para o ABR do PC: aplicado **ao vivo** no encoder (`PARAMETER_KEY_VIDEO_BITRATE`), sem reiniciar o encoder nem a sessão; `video.bitrate_kbps` do `estado_sync` reflete o valor (que pode não ser um dos 6 degraus de `config_video`). Fora da faixa: `valor_fora_da_faixa` |
 | `config_exposicao` | `ev` (int, obrigatório) | Define a compensação de exposição em **passos** (`CONTROL_AE_EXPOSURE_COMPENSATION`), na faixa `exposicao.min_ev..exposicao.max_ev` do `estado_sync`. `0` = sem compensação (reset). Aplica-se também aos requests de foco por ponto e AF/AE travado (com AE travado o efeito visível só ocorre ao destravar) |
 | `config_zoom` | `zoom` (number, obrigatório) | Define o zoom contínuo (razão), na faixa `zoom.min..zoom.max` do `estado_sync`. `1.0` = reset. Aplicado como `CONTROL_ZOOM_RATIO` (API 30+) ou `SCALER_CROP_REGION` centralizado (API 26–29); o foco por ponto continua coerente com o recorte |
 | `config_balanco_branco` | `modo` (`"auto"`\|`"travado"`\|`"manual"`, obrigatório), `kelvin` (int, opcional) | Define o balanço de branco. `"travado"` congela o AWB atual (AWB lock); `"manual"` usa `kelvin` na faixa `balanco_branco.min_kelvin..max_kelvin`. `kelvin` pode vir com qualquer `modo` (é lembrado) |
@@ -278,6 +278,7 @@ Exemplos (cada um em uma linha, terminado por `\n`):
 {"tipo":"config_flash","ligado":true,"nivel":3}
 {"tipo":"config_ring_light","ligado":true,"brilho":90,"espessura":50,"temperatura":"quente"}
 {"tipo":"config_video","largura":1280,"altura":720,"fps":60,"bitrate_kbps":10000}
+{"tipo":"config_video","largura":3840,"altura":2160,"fps":60,"bitrate_kbps":45000,"codec":"hevc"}
 {"tipo":"config_orientacao","modo":"paisagem","enquadramento":"fill"}
 {"tipo":"alternar_espelho","eixo":"horizontal"}
 {"tipo":"alternar_grid","modo":"mira_tercos"}
@@ -306,6 +307,7 @@ Exemplos (cada um em uma linha, terminado por `\n`):
 - Valores fora da faixa: o servidor ignora o campo inválido, emite `erro` com `valor_fora_da_faixa` e um `estado_sync`.
 - `trocar_camera` com `camera_id` inexistente: `erro` `camera_indisponivel`.
 - `config_flash` em câmera sem flash: `erro` `nao_suportado`.
+- `config_video` com `codec`: valor que não é string (inclusive `null`): `erro` `comando_invalido`; codec desconhecido: `erro` `valor_fora_da_faixa`; `"hevc"` ausente de `video.codecs_suportados`: `erro` `nao_suportado`. Nos três casos o codec atual é mantido e os demais campos válidos são aplicados. Se o encoder HEVC ou o modo 4K60 falhar no hardware, o servidor faz fallback automático (para H.264 e/ou para uma resolução/FPS suportados) e emite o `estado_sync` com os valores efetivos. Em todos os casos o servidor também emite `estado_sync`.
 - `config_exposicao` em câmera sem compensação de exposição (`min_ev == max_ev`): `erro` `nao_suportado` (checado antes da faixa). `ev` fora de `min_ev..max_ev`: `erro` `valor_fora_da_faixa` (o `ev` atual é mantido). `ev` ausente ou não inteiro (ex.: `1.5`, texto): `erro` `comando_invalido`. Em todos os casos o servidor também emite `estado_sync`.
 - `config_zoom` em câmera sem zoom contínuo (`zoom.min == zoom.max`): `erro` `nao_suportado` (checado antes da faixa). `zoom` fora de `min..max`: `erro` `valor_fora_da_faixa` (o zoom atual é mantido). `zoom` ausente, não numérico ou não finito: `erro` `comando_invalido`. Em todos os casos o servidor também emite `estado_sync`.
 - `config_balanco_branco`: o campo obrigatório `modo` ausente é `erro` `comando_invalido` e com valor desconhecido (ou não string) é `erro` `valor_fora_da_faixa`; nos dois casos o comando é descartado. Em seguida, `modo: "manual"` ou qualquer `kelvin` em câmera sem balanço manual (`suportado_manual = false`): `erro` `nao_suportado` (checado antes da faixa; o `"travado"` e o `"auto"` sem `kelvin` valem em qualquer câmera). `kelvin` fora de `min_kelvin..max_kelvin`: `erro` `valor_fora_da_faixa` (o `kelvin` atual é mantido, o `modo` é aplicado). `kelvin` que não é inteiro (ex.: `4500.5`, texto): `erro` `comando_invalido` (o campo é descartado, o `modo` é aplicado). Em todos os casos o servidor também emite `estado_sync`.
@@ -318,4 +320,4 @@ Exemplos (cada um em uma linha, terminado por `\n`):
 ### 2.4 Resumo de prioridades (regras de domínio)
 1. Ring Light ligado => Dim Screen desligado e brilho da tela elevado (e vice-versa: ligar Dim desliga o Ring Light). O `estado_sync` já reflete a regra.
 2. O grid é puramente visual: nunca é gravado no stream de vídeo nem na webcam virtual.
-3. Espelhamento nunca altera o H.264 transmitido.
+3. Espelhamento nunca altera o vídeo transmitido (H.264 ou HEVC).

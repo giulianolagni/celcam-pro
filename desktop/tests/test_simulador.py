@@ -1,10 +1,23 @@
 """Testes do simulador de celular (S24): estado/regras, cena, encoder e framing real."""
 
+import json
+import socket
+import time
+from pathlib import Path
+
+import av
 import numpy as np
 import pytest
 
 import simulador_celular as sim
-from celcam.rede.protocolo import DecodificadorFrames, FrameVideo, TipoFrame, codificar_frame
+from celcam.rede.protocolo import (
+    DecodificadorFrames,
+    DecodificadorLinhas,
+    FrameVideo,
+    TipoFrame,
+    codificar_frame,
+    codificar_mensagem,
+)
 from celcam.video.decodificador import DecodificadorH264
 from celcam.video.processador import espelhar, rotacionar
 
@@ -31,7 +44,8 @@ def test_estado_inicial_e_snapshot_completo():
     snap = s.snapshot(1)
     assert snap["camera_ativa"] == "tras_principal" and len(snap["cameras"]) == 5
     assert snap["flash"] == {"ligado": False, "nivel": 1, "maximo": 5}
-    assert snap["video"] == {"largura": 1920, "altura": 1080, "fps": 30, "bitrate_kbps": 5000}
+    assert snap["video"] == {"largura": 1920, "altura": 1080, "fps": 30, "bitrate_kbps": 5000,
+                             "codec": "h264", "codecs_suportados": ["h264", "hevc"]}
     assert snap["ring_light"]["kelvin"] == 5000
     assert snap["foco"] == {"modo": "continuo", "distancia_dioptrias": 0.0, "max_dioptrias": 10.0, "suportado_manual": True}
 
@@ -339,3 +353,133 @@ def test_simulador_recusa_pin_que_nao_tem_6_digitos(pin):
 
 def test_simulador_aceita_pin_com_zeros_a_esquerda():
     assert sim.SimuladorCelular("127.0.0.1", 0, 0, pin="000123").pin == "000123"
+
+
+# --------------------------------------------------------------- HEVC e 4K60
+
+precisa_x265 = pytest.mark.skipif(not sim.hevc_disponivel(), reason="PyAV sem libx265")
+
+
+def _validar_no_schema(msg):
+    jsonschema = pytest.importorskip("jsonschema")
+    caminho = Path(__file__).resolve().parents[2] / "protocolo" / "comandos.schema.json"
+    jsonschema.validate(msg, json.loads(caminho.read_text(encoding="utf-8")))
+
+
+def test_troca_de_codec_4k60_e_snapshot_no_schema():
+    s = sim.EstadoCelular()
+    cmd = {"tipo": "config_video", "largura": 3840, "altura": 2160, "fps": 60, "bitrate_kbps": 45000,
+           "codec": "hevc"}
+    _validar_no_schema(cmd)
+    extras, sync = s.aplicar(cmd)
+    assert not extras and sync
+    assert s.configuracao_encoder() == (3840, 2160, 60, 45000) and s.codec == "hevc"
+    assert s.snapshot_render()["codec"] == "hevc"
+    _validar_no_schema(s.snapshot(1))
+    s.aplicar({"tipo": "inverter_camera"})
+    assert s.codec == "hevc"  # o codec não depende da lente
+    extras, _ = s.aplicar({"tipo": "config_video", "bitrate_kbps": 30000, "codec": "h264"})
+    assert not extras and (s.bitrate_kbps, s.codec) == (30000, "h264")
+
+
+@pytest.mark.parametrize(
+    "codec,codigo",
+    [(1, "comando_invalido"), (None, "comando_invalido"), ("av1", "valor_fora_da_faixa"),
+     ("hevc", "nao_suportado")],
+)
+def test_erros_de_codec_em_aparelho_so_h264(codec, codigo):
+    servidor = sim.SimuladorCelular("127.0.0.1", 0, 0, sem_hevc=True)
+    s = servidor.estado
+    snap = s.snapshot(1)
+    assert snap["video"]["codecs_suportados"] == ["h264"]
+    _validar_no_schema(snap)
+    extras, sync = s.aplicar({"tipo": "config_video", "fps": 24, "codec": codec})
+    assert _erros(extras) == [codigo] and extras[0]["comando"] == "config_video" and sync
+    assert (s.codec, s.fps) == ("h264", 24)  # os outros campos valem
+
+
+def test_sem_libx265_anuncia_apenas_h264(monkeypatch):
+    monkeypatch.setattr(sim, "hevc_disponivel", lambda: False)
+    assert sim.SimuladorCelular("127.0.0.1", 0, 0).estado.codecs_suportados == ("h264",)
+
+
+def test_cena_mostra_o_codec_ativo():
+    s = sim.EstadoCelular()
+    h264 = sim.renderizar_cena(s.snapshot_render(), 5.0, 640, 360)
+    s.codec = "hevc"
+    assert not np.array_equal(h264, sim.renderizar_cena(s.snapshot_render(), 5.0, 640, 360))
+
+
+@precisa_x265
+def test_encoder_hevc_gera_config_idr_e_p_decodificaveis():
+    estado = sim.EstadoCelular().snapshot_render()
+    cod = sim.CodificadorVideo(640, 480, 30, 2000, "hevc")
+    saida = []
+    for i in range(6):
+        cena = sim.renderizar_cena(estado, 100.0 + i / 30, 640, 480)
+        saida += cod.codificar(cena, forcar_idr=i in (0, 3))
+    c, i_, p_ = TipoFrame.CONFIG, TipoFrame.IDR, TipoFrame.P
+    assert [t for t, _ in saida] == [c, i_, p_, p_, c, i_, p_, p_]
+    tipos_config = [sim._tipo_nal(n, "hevc") for n in sim.separar_nals(saida[0][1])]
+    assert tipos_config == [32, 33, 34]
+    assert all(n.startswith(b"\x00\x00\x00\x01") for _, d in saida for n in sim.separar_nals(d))
+    for tipo, dados in saida:
+        if tipo != c:
+            assert not {32, 33, 34} & {sim._tipo_nal(n, "hevc") for n in sim.separar_nals(dados)}
+
+    decodificador = av.CodecContext.create("hevc", "r")
+    imagens, config = [], b""
+    for tipo, dados in saida:
+        if tipo == c:
+            config = dados
+            continue
+        imagens += decodificador.decode(av.Packet(config + dados))
+        config = b""
+    imagens += decodificador.decode(None)
+    assert [(q.width, q.height) for q in imagens] == [(640, 480)] * 6
+
+
+@pytest.mark.parametrize("codec", ["h264", pytest.param("hevc", marks=precisa_x265)])
+def test_encoder_4k60(codec):
+    cod = sim.CodificadorVideo(3840, 2160, 60, 45000, codec)
+    saida = cod.codificar(np.zeros((2160, 3840, 3), dtype=np.uint8), forcar_idr=True)
+    assert [t for t, _ in saida] == [TipoFrame.CONFIG, TipoFrame.IDR]
+
+
+def _ler_ate(sock, decodificador, condicao, prazo_s=10.0):
+    fim = time.monotonic() + prazo_s
+    while time.monotonic() < fim:
+        for item in decodificador.alimentar(sock.recv(65536)):
+            if condicao(item):
+                return item
+    raise AssertionError("condição não atendida no prazo")
+
+
+def _config_hevc(frame):
+    return frame.tipo == TipoFrame.CONFIG and sim._tipo_nal(frame.payload, "hevc") == 32
+
+
+@precisa_x265
+@pytest.mark.parametrize("falha", [False, True])
+def test_troca_para_hevc_ao_vivo_e_fallback_quando_o_encoder_falha(monkeypatch, falha):
+    if falha:
+        original = sim.CodificadorVideo.__init__
+
+        def quebrado(self, *args, **kwargs):
+            if kwargs.get("codec") == "hevc":
+                raise RuntimeError("sem HEVC no hardware")
+            original(self, *args, **kwargs)
+
+        monkeypatch.setattr(sim.CodificadorVideo, "__init__", quebrado)
+    with sim.SimuladorCelular("127.0.0.1", 0, 0, video=(640, 480, 30, 2000)) as servidor:
+        with socket.create_connection(("127.0.0.1", servidor.porta_controle), 5) as controle, \
+                socket.create_connection(("127.0.0.1", servidor.porta_video), 5) as video:
+            linhas, frames = DecodificadorLinhas(), DecodificadorFrames()
+            _ler_ate(video, frames, lambda f: f.tipo == TipoFrame.IDR)
+            controle.sendall(codificar_mensagem({"tipo": "config_video", "codec": "hevc"}))
+            if falha:
+                _ler_ate(controle, linhas, lambda m: m.get("tipo") == "estado_sync"
+                         and m["video"]["codecs_suportados"] == ["h264"] and m["video"]["codec"] == "h264")
+                _ler_ate(video, frames, lambda f: f.tipo == TipoFrame.IDR)  # o vídeo continua
+            else:
+                _ler_ate(video, frames, _config_hevc)

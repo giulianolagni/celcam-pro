@@ -3,8 +3,9 @@
 
 Servidor real do protocolo v1 (``protocolo/PROTOCOLO.md``), sem precisar de aparelho:
 
-- porta 5544: vídeo H.264 Annex-B emoldurado, gerado ao vivo com PyAV/libx264
-  (Baseline, sem B-frames, zerolatency), com ``SPS/PPS`` antes de cada IDR;
+- porta 5544: vídeo Annex-B emoldurado, gerado ao vivo com PyAV (H.264 pelo libx264 Baseline
+  ou HEVC pelo libx265; sem B-frames, zerolatency), com ``SPS/PPS`` (ou ``VPS/SPS/PPS``) antes
+  de cada IDR;
 - porta 5545: controle NDJSON bidirecional; o simulador é a fonte única de verdade e
   emite ``estado_sync`` completo ao conectar, a cada alteração e periodicamente;
 - porta 5546 (opcional): áudio PCM 16-bit LE, 48 kHz, mono, pacotes de 20 ms (1920 bytes) com
@@ -26,6 +27,7 @@ Uso::
     python scripts/simulador_celular.py --porta-audio 0      # áudio em porta efêmera (testes)
     python scripts/simulador_celular.py --sem-audio          # sem canal de áudio (servidor antigo)
     python scripts/simulador_celular.py --pin 042917         # exige PIN nas 3 portas (até em loopback)
+    python scripts/simulador_celular.py --sem-hevc           # aparelho só H.264
 
 Depois abra o app desktop (``python -m celcam``) e conecte por IP manual ``127.0.0.1``.
 """
@@ -54,6 +56,8 @@ if str(_RAIZ / "desktop") not in sys.path:  # permite rodar sem instalar o pacot
     sys.path.insert(0, str(_RAIZ / "desktop"))
 
 from celcam.rede.protocolo import (  # noqa: E402
+    BITRATES_VIDEO_KBPS,
+    CODECS_VIDEO,
     MODOS_ESTABILIZACAO,
     MODOS_REDUCAO_RUIDO,
     PORTA_CONTROLE,
@@ -126,7 +130,7 @@ COR_LUZ = {  # cor física aproximada de cada temperatura (RGB)
     "neutra": (255, 228, 206),
     "fria": (220, 230, 255),
 }
-BITRATES_KBPS = (2000, 5000, 10000, 18000)
+BITRATES_KBPS = BITRATES_VIDEO_KBPS
 FPS_VALIDOS = (24, 30, 60)
 COR_FOCO = (0, 255, 80)
 COR_FLASH = (255, 220, 60)
@@ -230,7 +234,10 @@ class EstadoCelular:
         video: tuple[int, int, int, int] = (1920, 1080, 30, 5000),
         conexao: str = "usb",
         audio_suportado: bool = False,
+        codecs_suportados: tuple[str, ...] = CODECS_VIDEO,
     ) -> None:
+        self.codec = "h264"
+        self.codecs_suportados = tuple(codecs_suportados)
         self.cameras = catalogo_s24()
         self.camera_ativa = "tras_principal"
         self._ultima = {"traseira": "tras_principal", "frontal": "frontal_fechada"}
@@ -377,6 +384,8 @@ class EstadoCelular:
                 "altura": self.altura,
                 "fps": self.fps,
                 "bitrate_kbps": self.bitrate_kbps,
+                "codec": self.codec,
+                "codecs_suportados": list(self.codecs_suportados),
             },
             "orientacao": {
                 "modo": self.modo_orientacao,
@@ -449,6 +458,7 @@ class EstadoCelular:
             "ring": dict(self.ring),
             "espelho": dict(self.espelho),
             "video": self.configuracao_encoder(),
+            "codec": self.codec,
             "rotacao": self.rotacao_graus,
             "dim": self.dim["ligado"],
             "foco_modo": self.foco_modo,
@@ -584,6 +594,21 @@ class EstadoCelular:
                 self.bitrate_kbps = msg["bitrate_kbps"]
             else:
                 erro("valor_fora_da_faixa", f"bitrate_kbps deve estar em {list(BITRATES_KBPS)}")
+        if "codec" in msg:
+            codec = msg["codec"]
+            if not isinstance(codec, str):
+                erro("comando_invalido", "codec deve ser texto")
+            elif codec not in CODECS_VIDEO:
+                erro("valor_fora_da_faixa", f"codec deve ser um de {list(CODECS_VIDEO)}")
+            elif codec not in self.codecs_suportados:
+                erro("nao_suportado", f"este aparelho não codifica em {codec}")
+            else:
+                self.codec = codec
+
+    def recuar_para_h264(self) -> None:
+        """Fallback quando o encoder HEVC falha: volta a H.264 e deixa de anunciar HEVC."""
+        self.codec = "h264"
+        self.codecs_suportados = ("h264",)
 
     def _cmd_config_orientacao(self, msg, erro, extras) -> None:
         if "modo" in msg:
@@ -978,7 +1003,9 @@ def renderizar_cena(estado: dict[str, Any], agora_s: float, largura: int, altura
     y += desenhar_texto(img, f"{hora}.{ms:03d}", margem, y, esc * 2, (255, 255, 255))
     y += desenhar_texto(img, estado["rotulo"], margem, y, esc, (230, 230, 230))
     larg, alt, fps, kbps = estado["video"]
-    y += desenhar_texto(img, f"{larg}X{alt} {fps}FPS {kbps}KBPS ROT {estado['rotacao']}", margem, y, esc, (200, 200, 200))
+    codec = "HEVC" if estado.get("codec") == "hevc" else "H.264"
+    y += desenhar_texto(img, f"{larg}X{alt} {fps}FPS {kbps}KBPS {codec} ROT {estado['rotacao']}", margem, y, esc,
+                        (200, 200, 200))
     if estado["dim"]:
         y += desenhar_texto(img, "DIM SCREEN", margem, y, esc, (255, 255, 255))
 
@@ -1104,9 +1131,18 @@ def separar_nals(annexb: bytes) -> list[bytes]:
     return [annexb[posicoes[k] : posicoes[k + 1]] for k in range(len(posicoes) - 1)]
 
 
-def _tipo_nal(nal: bytes) -> int:
+def _tipo_nal(nal: bytes, codec: str = "h264") -> int:
     inicio = 4 if nal.startswith(b"\x00\x00\x00\x01") else 3
-    return nal[inicio] & 0x1F
+    return (nal[inicio] >> 1) & 0x3F if codec == "hevc" else nal[inicio] & 0x1F
+
+
+_NALS_CONFIG = {"h264": (7, 8), "hevc": (32, 33, 34)}  # SPS/PPS e VPS/SPS/PPS
+_NALS_IDR = {"h264": (5,), "hevc": (19, 20)}  # IDR_W_RADL e IDR_N_LP no HEVC
+
+
+def hevc_disponivel() -> bool:
+    """O PyAV deste ambiente traz o encoder ``libx265``?"""
+    return "libx265" in av.codecs_available
 
 
 def _com_start_code_de_4_bytes(nal: bytes) -> bytes:
@@ -1114,28 +1150,35 @@ def _com_start_code_de_4_bytes(nal: bytes) -> bytes:
     return nal if nal.startswith(b"\x00\x00\x00\x01") else b"\x00" + nal
 
 
-class CodificadorH264:
-    """libx264 Baseline sem B-frames, mesma configuração do encoder do celular."""
+class CodificadorVideo:
+    """libx264 Baseline ou libx265 Main, sem B-frames, como o encoder do celular."""
 
-    def __init__(self, largura: int, altura: int, fps: int, bitrate_kbps: int) -> None:
+    def __init__(self, largura: int, altura: int, fps: int, bitrate_kbps: int, codec: str = "h264") -> None:
+        if codec not in CODECS_VIDEO:
+            raise ValueError(f"codec de vídeo inválido: {codec}")
         self.largura, self.altura, self.fps, self.bitrate_kbps = largura, altura, fps, bitrate_kbps
-        ctx = av.CodecContext.create("libx264", "w")
+        self.codec = codec
+        ctx = av.CodecContext.create("libx265" if codec == "hevc" else "libx264", "w")
         ctx.width, ctx.height = largura, altura
         ctx.pix_fmt = "yuv420p"
         ctx.framerate = fps
         ctx.time_base = Fraction(1, fps)
         ctx.bit_rate = bitrate_kbps * 1000
-        ctx.options = {
-            "profile": "baseline",
+        opcoes = {
             "preset": "ultrafast",
             "tune": "zerolatency",
             "g": str(fps * 2),
             "bf": "0",
             "forced-idr": "1",
         }
+        if codec == "hevc":  # GOP fechado: quadros-chave são sempre IDR (nunca CRA)
+            opcoes["x265-params"] = "open-gop=0:scenecut=0:repeat-headers=1:log-level=error"
+        else:
+            opcoes["profile"] = "baseline"
+        ctx.options = opcoes
         self._ctx = ctx
         self._pts = 0
-        self.config: bytes | None = None  # último SPS/PPS
+        self.config: bytes | None = None  # último SPS/PPS (ou VPS/SPS/PPS)
 
     def codificar(self, rgb: np.ndarray, forcar_idr: bool) -> list[tuple[TipoFrame, bytes]]:
         """Codifica um quadro e devolve ``[(tipo, payload)]`` (CONFIG antes de cada IDR)."""
@@ -1148,18 +1191,22 @@ class CodificadorH264:
         for pacote in self._ctx.encode(quadro):
             dados = bytes(pacote)
             nals = [_com_start_code_de_4_bytes(n) for n in separar_nals(dados)]
-            tipos = [_tipo_nal(n) for n in nals]
-            config = b"".join(n for n, t in zip(nals, tipos) if t in (7, 8))
-            imagem = b"".join(n for n, t in zip(nals, tipos) if t not in (7, 8))
+            tipos = [_tipo_nal(n, self.codec) for n in nals]
+            de_config = _NALS_CONFIG[self.codec]
+            config = b"".join(n for n, t in zip(nals, tipos) if t in de_config)
+            imagem = b"".join(n for n, t in zip(nals, tipos) if t not in de_config)
             if config:
                 self.config = config
-            if 5 in tipos:
+            if any(t in _NALS_IDR[self.codec] for t in tipos):
                 if self.config:
                     saida.append((TipoFrame.CONFIG, self.config))
                 saida.append((TipoFrame.IDR, imagem))
             elif imagem:
                 saida.append((TipoFrame.P, imagem))
         return saida
+
+
+CodificadorH264 = CodificadorVideo  # nome anterior, ainda usado por quem só quer H.264
 
 
 # ---------------------------------------------------------------- servidor
@@ -1190,6 +1237,7 @@ class SimuladorCelular:
         porta_audio: int | None = None,
         pin: str | None = None,
         timeout_autenticacao_s: float = 5.0,
+        sem_hevc: bool = False,
     ) -> None:
         if pin is not None and not (len(pin) == 6 and pin.isascii() and pin.isdigit()):
             raise ValueError("pin deve ter exatamente 6 dígitos")
@@ -1203,7 +1251,9 @@ class SimuladorCelular:
         self.porta_controle = porta_controle
         self.porta_audio = porta_audio
         self.intervalo_telemetria_s = intervalo_telemetria_s
-        self.estado = EstadoCelular(rotacao_dispositivo, video, conexao, audio_suportado=porta_audio is not None)
+        codecs = ("h264",) if sem_hevc or not hevc_disponivel() else CODECS_VIDEO
+        self.estado = EstadoCelular(rotacao_dispositivo, video, conexao, audio_suportado=porta_audio is not None,
+                                    codecs_suportados=codecs)
 
         self._parar = threading.Event()
         self._trava = threading.RLock()  # estado + seq
@@ -1462,7 +1512,7 @@ class SimuladorCelular:
             log.info("Vídeo: cliente conectado")
 
     def _laco_video(self) -> None:
-        codificador: CodificadorH264 | None = None
+        codificador: CodificadorVideo | None = None
         proximo = time.monotonic()
         t0 = time.monotonic()
         while not self._parar.is_set():
@@ -1475,20 +1525,32 @@ class SimuladorCelular:
             with self._trava:
                 render = self.estado.snapshot_render()
             cfg = render["video"]
-            if codificador is None or (codificador.largura, codificador.altura, codificador.fps,
-                                       codificador.bitrate_kbps) != cfg:
-                codificador = CodificadorH264(*cfg)
-                self._idr_pendente.set()  # reconfiguração: SPS/PPS novos + IDR
+            codec = render["codec"]
             largura, altura, fps, _ = cfg
             rot = render["rotacao"]
             w_cena, h_cena = (altura, largura) if rot % 180 == 90 else (largura, altura)
             agora = time.time()
             cena = renderizar_cena(render, agora, w_cena, h_cena)
             sensor = cena_para_sensor(cena, rot)
-            forcar = self._idr_pendente.is_set()
-            self._idr_pendente.clear()
             try:
-                for tipo, payload in codificador.codificar(sensor, forcar):
+                if codificador is None or (codificador.largura, codificador.altura, codificador.fps,
+                                           codificador.bitrate_kbps, codificador.codec) != (*cfg, codec):
+                    codificador = CodificadorVideo(*cfg, codec=codec)
+                    self._idr_pendente.set()  # reconfiguração: configuração nova + IDR
+                forcar = self._idr_pendente.is_set()
+                self._idr_pendente.clear()
+                pacotes = codificador.codificar(sensor, forcar)
+            except Exception:
+                if codec != "hevc":
+                    raise
+                log.warning("Encoder HEVC falhou; voltando para H.264", exc_info=True)
+                with self._trava:
+                    self.estado.recuar_para_h264()
+                codificador = None
+                self._enviar_sync()
+                continue
+            try:
+                for tipo, payload in pacotes:
                     ts = int((time.monotonic() - t0) * 1_000_000)
                     sock.sendall(codificar_frame(FrameVideo(tipo, ts, rot, payload)))
                     if tipo != TipoFrame.CONFIG:
@@ -1599,13 +1661,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pin", type=_pin, default=None,
                     help="exige autenticação por PIN de 6 dígitos nas 3 portas, inclusive em loopback "
                          "(exceção do simulador; o app real isenta loopback)")
+    ap.add_argument("--sem-hevc", action="store_true",
+                    help="simula um aparelho que só codifica H.264")
     ap.add_argument("-v", "--verboso", action="store_true")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verboso else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
     sim = SimuladorCelular(args.host, args.porta_video, args.porta_controle, args.rotacao,
                            (*args.resolucao, args.fps, args.bitrate),
-                           porta_audio=None if args.sem_audio else args.porta_audio, pin=args.pin)
+                           porta_audio=None if args.sem_audio else args.porta_audio, pin=args.pin,
+                           sem_hevc=args.sem_hevc)
     try:
         sim.iniciar()
     except OSError as e:

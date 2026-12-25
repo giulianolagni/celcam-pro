@@ -42,6 +42,7 @@
     "modo_balanco_branco": { "enum": ["auto", "travado", "manual"] },
     "modo_exposicao_manual": { "enum": ["auto", "manual"] },
     "rotacao": { "enum": [0, 90, 180, 270] },
+    "codec_video": { "enum": ["h264", "hevc"] },
     "modo_estabilizacao": { "enum": ["desligada", "ois", "eis"] },
     "modo_reducao_ruido": { "enum": ["desligada", "rapida", "alta"] },
     "resolucao": {
@@ -117,7 +118,14 @@
             "largura": { "type": "integer", "minimum": 1 },
             "altura": { "type": "integer", "minimum": 1 },
             "fps": { "enum": [24, 30, 60] },
-            "bitrate_kbps": { "type": "integer", "minimum": 1 }
+            "bitrate_kbps": { "type": "integer", "minimum": 1 },
+            "codec": { "$ref": "#/$defs/codec_video" },
+            "codecs_suportados": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/codec_video" },
+              "contains": { "const": "h264" }
+            }
           },
           "additionalProperties": true
         },
@@ -349,7 +357,8 @@
         "largura": { "type": "integer", "minimum": 1 },
         "altura": { "type": "integer", "minimum": 1 },
         "fps": { "enum": [24, 30, 60] },
-        "bitrate_kbps": { "enum": [2000, 5000, 10000, 18000] }
+        "bitrate_kbps": { "enum": [2000, 5000, 10000, 18000, 30000, 45000] },
+        "codec": { "$ref": "#/$defs/codec_video" }
       },
       "dependentRequired": { "largura": ["altura"], "altura": ["largura"] },
       "additionalProperties": true

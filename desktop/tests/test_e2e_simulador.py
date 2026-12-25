@@ -315,7 +315,7 @@ def test_dim_screen_com_timer(sessao):
 
 def test_resolucao_fps_e_bitrate_reconfiguram_o_encoder(sessao):
     sessao.comandar(p.cmd_config_video(640, 480, 24, 2000),
-                    lambda e: e["video"] == {"largura": 640, "altura": 480, "fps": 24, "bitrate_kbps": 2000},
+                    lambda e: {"largura": 640, "altura": 480, "fps": 24, "bitrate_kbps": 2000}.items() <= e["video"].items(),
                     "480p24 2Mbps")
     sessao.esperar_imagem(lambda img, rot: img.shape == (480, 640, 3), "frames 640x480")
     # após reconfigurar: novo SPS/PPS (CONFIG) imediatamente antes de um IDR

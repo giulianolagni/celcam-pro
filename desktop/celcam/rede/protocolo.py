@@ -24,6 +24,8 @@ VERSAO_PROTOCOLO = 1
 TAMANHO_CABECALHO = 15
 TAMANHO_MAXIMO_PAYLOAD = 16 * 1024 * 1024  # 16 MiB
 ROTACOES_VALIDAS = (0, 90, 180, 270)
+CODECS_VIDEO = ("h264", "hevc")
+BITRATES_VIDEO_KBPS = (2000, 5000, 10000, 18000, 30000, 45000)
 
 _FORMATO_CABECALHO = struct.Struct(">IBqH")
 assert _FORMATO_CABECALHO.size == TAMANHO_CABECALHO
@@ -34,7 +36,7 @@ class ErroProtocolo(Exception):
 
 
 class TipoFrame(IntEnum):
-    CONFIG = 0  # SPS/PPS
+    CONFIG = 0  # SPS/PPS (H.264) ou VPS/SPS/PPS (HEVC)
     IDR = 1
     P = 2
 
@@ -189,10 +191,27 @@ def cmd_config_video(
     altura: int | None = None,
     fps: int | None = None,
     bitrate_kbps: int | None = None,
+    codec: str | None = None,
 ) -> dict[str, Any]:
     if (largura is None) != (altura is None):
         raise ValueError("largura e altura devem vir juntas")
-    return _sem_nulos("config_video", largura=largura, altura=altura, fps=fps, bitrate_kbps=bitrate_kbps)
+    if codec is not None and codec not in CODECS_VIDEO:
+        raise ValueError(f"codec de vídeo inválido: {codec}")
+    return _sem_nulos(
+        "config_video", largura=largura, altura=altura, fps=fps, bitrate_kbps=bitrate_kbps, codec=codec
+    )
+
+
+def ler_codec_video(estado: dict[str, Any] | None) -> tuple[str, tuple[str, ...]]:
+    """``(codec, codecs_suportados)`` de ``estado_sync.video``; ausente/inválido vira só ``h264``."""
+    bloco = (estado or {}).get("video")
+    if not isinstance(bloco, dict):
+        return "h264", ("h264",)
+    lista = bloco.get("codecs_suportados")
+    lista = lista if isinstance(lista, list) else []
+    suportados = tuple(c for c in CODECS_VIDEO if c == "h264" or c in lista)
+    codec = bloco.get("codec")
+    return (codec if codec in suportados else "h264"), suportados
 
 
 def cmd_config_bitrate(bitrate_kbps: int) -> dict[str, Any]:
