@@ -1,0 +1,179 @@
+"""Modelos de IA do Desktop: registro, download/cache e segmentação de pessoa.
+
+O ``onnxruntime`` é opcional em runtime: só é importado quando usado, e a sua
+ausência apenas desativa os efeitos que dependem de IA.
+"""
+
+from __future__ import annotations
+
+import importlib
+import os
+import shutil
+import sys
+import threading
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+import av
+import numpy as np
+
+from celcam.perfil import diretorio_dados
+
+TAMANHO_MINIMO_MODELO = 50 * 1024
+TEMPO_LIMITE_DOWNLOAD_S = 30
+_PREFIXO_LFS = b"version https://git-lfs"
+
+
+@dataclass(frozen=True)
+class ModeloIA:
+    arquivo: str
+    url: str
+
+
+MODELOS_IA: dict[str, ModeloIA] = {
+    "segmentacao": ModeloIA(
+        "human_segmentation_pphumanseg_2023mar.onnx",
+        "https://github.com/opencv/opencv_zoo/raw/main/models/human_segmentation_pphumanseg/"
+        "human_segmentation_pphumanseg_2023mar.onnx",
+    ),
+    "rosto": ModeloIA(
+        "version-RFB-320.onnx",
+        "https://github.com/Linzaer/Ultra-Light-Fast-Generic-Face-Detector-1MB/raw/master/models/onnx/"
+        "version-RFB-320.onnx",
+    ),
+}
+
+
+class ErroModeloIA(RuntimeError):
+    """Modelo indisponível (falha de download ou arquivo inválido)."""
+
+
+def onnx_disponivel() -> bool:
+    try:
+        importlib.import_module("onnxruntime")
+    except Exception:  # DLL ausente/incompatível também conta como indisponível
+        return False
+    return True
+
+
+def arquivo_modelo_valido(caminho: Path) -> bool:
+    """Rejeita arquivo ausente, pequeno demais, ponteiro Git LFS ou página HTML."""
+    try:
+        if caminho.stat().st_size <= TAMANHO_MINIMO_MODELO:
+            return False
+        with caminho.open("rb") as f:
+            inicio = f.read(64)
+    except OSError:
+        return False
+    return not inicio.startswith(_PREFIXO_LFS) and not inicio.lstrip().startswith(b"<")
+
+
+def _diretorios_embutidos() -> list[Path]:
+    diretorios = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        diretorios.append(Path(meipass) / "modelos")
+    diretorios.append(Path(__file__).resolve().parents[2] / "vendor" / "modelos")
+    return diretorios
+
+
+def _baixar_url(url: str, destino: Path) -> None:
+    pedido = urllib.request.Request(url, headers={"User-Agent": "CelCamPro"})
+    with urllib.request.urlopen(pedido, timeout=TEMPO_LIMITE_DOWNLOAD_S) as resposta, destino.open("wb") as f:
+        shutil.copyfileobj(resposta, f)
+
+
+class GerenciadorModelosIA:
+    """Resolve modelos embutidos ou em cache e baixa sob demanda (chamar fora da thread da UI)."""
+
+    def __init__(
+        self,
+        diretorios_embutidos: list[Path] | None = None,
+        diretorio_cache: Path | None = None,
+        baixar: Callable[[str, Path], None] = _baixar_url,
+    ) -> None:
+        self.diretorios_embutidos = (
+            _diretorios_embutidos() if diretorios_embutidos is None else list(diretorios_embutidos)
+        )
+        self.diretorio_cache = diretorio_cache or diretorio_dados() / "modelos"
+        self._baixar = baixar
+        self._travas = {chave: threading.Lock() for chave in MODELOS_IA}
+
+    def caminho_modelo(self, chave: str) -> Path:
+        """Primeiro arquivo válido (embutido, depois cache); sem nenhum, o destino no cache."""
+        arquivo = MODELOS_IA[chave].arquivo
+        for diretorio in self.diretorios_embutidos:
+            if arquivo_modelo_valido(diretorio / arquivo):
+                return diretorio / arquivo
+        return self.diretorio_cache / arquivo
+
+    def modelo_disponivel(self, chave: str) -> bool:
+        return arquivo_modelo_valido(self.caminho_modelo(chave))
+
+    def garantir_modelo(self, chave: str) -> Path:
+        """Retorna o caminho do modelo, baixando se preciso. Levanta ``ErroModeloIA``."""
+        with self._travas[chave]:
+            caminho = self.caminho_modelo(chave)
+            if arquivo_modelo_valido(caminho):
+                return caminho
+            temporario = caminho.with_name(caminho.name + ".tmp")
+            try:
+                caminho.parent.mkdir(parents=True, exist_ok=True)
+                self._baixar(MODELOS_IA[chave].url, temporario)
+                if not arquivo_modelo_valido(temporario):
+                    raise ErroModeloIA(f"download inválido do modelo '{chave}'")
+                temporario.replace(caminho)
+            except ErroModeloIA:
+                raise
+            except Exception as erro:
+                raise ErroModeloIA(f"falha ao baixar o modelo '{chave}': {erro}") from erro
+            finally:
+                temporario.unlink(missing_ok=True)
+            return caminho
+
+
+class SegmentadorPessoa(Protocol):
+    def segmentar(self, imagem_rgb: np.ndarray) -> np.ndarray:
+        """Máscara ``float32`` ``HxW`` em ``[0, 1]`` (1 = pessoa)."""
+        ...
+
+
+def _redimensionar(imagem: np.ndarray, largura: int, altura: int, formato: str) -> np.ndarray:
+    quadro = av.VideoFrame.from_ndarray(np.ascontiguousarray(imagem), format=formato)
+    return quadro.reformat(width=largura, height=altura, format=formato, interpolation="BILINEAR").to_ndarray()
+
+
+def _probabilidade_pessoa(saida: np.ndarray) -> np.ndarray:
+    """Converte a saída ``1xCxHxW`` (C = 1 ou 2) na probabilidade de pessoa ``HxW``."""
+    mapa = np.asarray(saida, dtype=np.float32)[0]
+    if mapa.shape[0] == 1:
+        return 1.0 / (1.0 + np.exp(-np.clip(mapa[0], -50.0, 50.0)))
+    fundo, pessoa = mapa[0], mapa[1]
+    # Há exportações que já terminam em softmax: aplicar de novo achataria a máscara.
+    if mapa.min() >= 0.0 and mapa.max() <= 1.0 and np.allclose(fundo + pessoa, 1.0, atol=1e-3):
+        return pessoa
+    return 1.0 / (1.0 + np.exp(np.clip(fundo - pessoa, -50.0, 50.0)))
+
+
+class SegmentadorONNX:
+    LADO_ENTRADA = 192
+
+    def __init__(self, caminho: Path | None = None, sessao: Any = None) -> None:
+        if sessao is None:
+            ort = importlib.import_module("onnxruntime")
+            opcoes = ort.SessionOptions()
+            opcoes.intra_op_num_threads = min(4, os.cpu_count() or 2)
+            sessao = ort.InferenceSession(str(caminho), sess_options=opcoes, providers=["CPUExecutionProvider"])
+        self._sessao = sessao
+        self._entrada = sessao.get_inputs()[0].name
+
+    def segmentar(self, imagem_rgb: np.ndarray) -> np.ndarray:
+        altura, largura = imagem_rgb.shape[:2]
+        reduzida = _redimensionar(imagem_rgb, self.LADO_ENTRADA, self.LADO_ENTRADA, "rgb24")
+        tensor = (reduzida.astype(np.float32) / 255.0 - 0.5) / 0.5
+        saida = self._sessao.run(None, {self._entrada: tensor.transpose(2, 0, 1)[np.newaxis]})[0]
+        mascara = np.clip(_probabilidade_pessoa(saida) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        return _redimensionar(mascara, largura, altura, "gray").astype(np.float32) / 255.0
