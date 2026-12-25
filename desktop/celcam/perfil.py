@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .i18n import IDIOMAS
 from .rede import protocolo as proto
 
 log = logging.getLogger(__name__)
@@ -511,6 +512,16 @@ class RepositorioPerfis:
     def definir_decodificacao_gpu(self, ativo: bool) -> bool:
         prefs = self.carregar(CHAVE_APP)
         prefs["decodificacao_gpu"] = bool(ativo)
+        return self.salvar(CHAVE_APP, prefs)
+
+    def idioma(self) -> str:
+        """Idioma da interface: ``auto`` (padrão), ``pt_BR``, ``en`` ou ``es``."""
+        valor = self.carregar(CHAVE_APP).get("idioma")
+        return valor if valor in IDIOMAS else "auto"
+
+    def definir_idioma(self, codigo: str) -> bool:
+        prefs = self.carregar(CHAVE_APP)
+        prefs["idioma"] = codigo if codigo in IDIOMAS else "auto"
         return self.salvar(CHAVE_APP, prefs)
 
     def ultimo_destino(self) -> tuple[str, int] | None:

@@ -48,9 +48,12 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
 
+    from . import i18n
+    from .perfil import RepositorioPerfis
     from .ui import tema
     from .ui.janela_principal import JanelaPrincipal
 
+    i18n.aplicar_idioma_inicial(RepositorioPerfis().idioma())  # antes de criar a interface
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("CelCam Pro")
     app.setQuitOnLastWindowClosed(True)  # o X encerra de vez; a bandeja só recebe a janela minimizada
