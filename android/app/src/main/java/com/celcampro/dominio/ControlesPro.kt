@@ -81,6 +81,96 @@ data class EstadoExposicaoManual(
     val rotuloObturador: String get() = ExposicaoManualCamera.formatarObturador(obturadorNs)
 }
 
+/** `processamento.estabilizacao`: desligada, óptica (OIS) ou eletrônica (EIS). */
+enum class ModoEstabilizacao(val valor: String) {
+    DESLIGADA("desligada"),
+    OIS("ois"),
+    EIS("eis");
+
+    companion object {
+        fun deValor(valor: String): ModoEstabilizacao? = entries.firstOrNull { it.valor == valor }
+    }
+}
+
+/** `processamento.reducao_ruido`: desligada, rápida ou alta qualidade. */
+enum class ModoReducaoRuido(val valor: String) {
+    DESLIGADA("desligada"),
+    RAPIDA("rapida"),
+    ALTA("alta");
+
+    companion object {
+        fun deValor(valor: String): ModoReducaoRuido? = entries.firstOrNull { it.valor == valor }
+    }
+}
+
+/** Processamento de imagem (`estado_sync.processamento`) da câmera ativa. */
+data class EstadoProcessamento(
+    val estabilizacao: ModoEstabilizacao = ModoEstabilizacao.DESLIGADA,
+    val modosEstabilizacao: List<ModoEstabilizacao> = listOf(ModoEstabilizacao.DESLIGADA),
+    val reducaoRuido: ModoReducaoRuido = ModoReducaoRuido.DESLIGADA,
+    val modosReducaoRuido: List<ModoReducaoRuido> = listOf(ModoReducaoRuido.DESLIGADA),
+    val hdr: Boolean = false,
+    val hdrSuportado: Boolean = false,
+) {
+    companion object {
+        /**
+         * Capacidades de [perfil] com as escolhas de [base] preservadas quando suportadas; sem
+         * [base] (troca de câmera) vale o padrão: estabilização desligada, redução de ruído
+         * rápida (se houver) e HDR desligado.
+         */
+        fun paraCamera(perfil: PerfilCamera, base: EstadoProcessamento? = null): EstadoProcessamento {
+            val ruidoPadrao = if (ModoReducaoRuido.RAPIDA in perfil.modosReducaoRuido) {
+                ModoReducaoRuido.RAPIDA
+            } else {
+                ModoReducaoRuido.DESLIGADA
+            }
+            return EstadoProcessamento(
+                estabilizacao = base?.estabilizacao?.takeIf { it in perfil.modosEstabilizacao }
+                    ?: ModoEstabilizacao.DESLIGADA,
+                modosEstabilizacao = perfil.modosEstabilizacao,
+                reducaoRuido = base?.reducaoRuido?.takeIf { it in perfil.modosReducaoRuido } ?: ruidoPadrao,
+                modosReducaoRuido = perfil.modosReducaoRuido,
+                hdr = perfil.suportaHdr && base?.hdr == true,
+                hdrSuportado = perfil.suportaHdr,
+            )
+        }
+    }
+}
+
+/** Regras puras do foco manual por distância (`LENS_FOCUS_DISTANCE`, em dioptrias). */
+object FocoManualCamera {
+    /**
+     * Rótulo da distância: "∞", "1.5 m" ou "25 cm". Empates arredondam para o par, como no
+     * `formatar_distancia_foco` do Desktop.
+     */
+    fun formatarDistancia(dioptrias: Double): String {
+        if (dioptrias <= 0.01) return "∞"
+        val metros = 1.0 / dioptrias
+        return if (metros >= 1.0) {
+            "${java.math.BigDecimal(metros).setScale(1, java.math.RoundingMode.HALF_EVEN).toPlainString()} m"
+        } else {
+            "${Math.rint(100.0 / dioptrias).toInt()} cm"
+        }
+    }
+
+    /**
+     * Estado do foco com a faixa da lente de [perfil]. Com [manterModo] (mesma câmera) preserva o
+     * modo e a distância de [base]; senão volta ao AF contínuo com distância no infinito.
+     */
+    fun paraCamera(perfil: PerfilCamera, base: EstadoFoco?, manterModo: Boolean): EstadoFoco {
+        val suportado = perfil.suportaFocoManual && perfil.maxDioptriasFoco > 0.0
+        val maximo = if (suportado) perfil.maxDioptriasFoco else 0.0
+        val anterior = base?.takeIf { manterModo } ?: EstadoFoco()
+        val modo = if (anterior.modo == ModoFoco.MANUAL && !suportado) ModoFoco.CONTINUO else anterior.modo
+        return anterior.copy(
+            modo = modo,
+            distanciaDioptrias = anterior.distanciaDioptrias.coerceIn(0.0, maximo),
+            maxDioptrias = maximo,
+            suportadoManual = suportado,
+        )
+    }
+}
+
 /** Ganhos por canal do Bayer RGGB (espelha `android.hardware.camera2.params.RggbChannelVector`). */
 data class GanhosRggb(val vermelho: Float, val verdePar: Float, val verdeImpar: Float, val azul: Float)
 

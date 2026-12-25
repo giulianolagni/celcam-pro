@@ -8,11 +8,16 @@ import com.celcampro.dominio.ErroComando
 import com.celcampro.dominio.EstadoDispositivo
 import com.celcampro.dominio.EstadoExposicao
 import com.celcampro.dominio.EstadoFlash
+import com.celcampro.dominio.EstadoFoco
+import com.celcampro.dominio.EstadoProcessamento
 import com.celcampro.dominio.EstadoWebcam
 import com.celcampro.dominio.EstadoZoom
 import com.celcampro.dominio.IdsCamera
+import com.celcampro.dominio.ModoEstabilizacao
+import com.celcampro.dominio.ModoFoco
 import com.celcampro.dominio.ModoGrid
 import com.celcampro.dominio.ModoOrientacao
+import com.celcampro.dominio.ModoReducaoRuido
 import com.celcampro.dominio.OrigemFoco
 import com.celcampro.dominio.PerfilCamera
 import com.celcampro.dominio.PosicaoCamera
@@ -309,7 +314,7 @@ class CodecProtocoloTest {
         assertEquals(1L, m["versao_protocolo"])
         assertEquals(7L, m["seq"])
         assertEquals(IdsCamera.TRAS_ULTRA_WIDE, m["camera_ativa"])
-        for (k in listOf("cameras", "flash", "ring_light", "espelho", "grid", "video", "orientacao", "dim", "foco", "exposicao", "zoom", "dispositivo")) {
+        for (k in listOf("cameras", "flash", "ring_light", "espelho", "grid", "video", "orientacao", "dim", "foco", "exposicao", "zoom", "dispositivo", "processamento")) {
             assertTrue("falta $k", m.containsKey(k))
         }
 
@@ -326,7 +331,10 @@ class CodecProtocoloTest {
         assertEquals(5000L, m.obj("ring_light")["kelvin"])
         assertEquals("neutra", m.obj("ring_light")["temperatura"])
         assertEquals("desligado", m["grid"])
-        assertEquals(mapOf("modo" to "continuo"), m.obj("foco"))
+        assertEquals(
+            mapOf("modo" to "continuo", "distancia_dioptrias" to 0.0, "max_dioptrias" to 0.0, "suportado_manual" to false),
+            m.obj("foco"),
+        )
         assertEquals(
             mapOf("largura" to 1920L, "altura" to 1080L, "fps" to 30L, "bitrate_kbps" to 5000L),
             m.obj("video"),
@@ -453,6 +461,55 @@ class CodecProtocoloTest {
             assertEquals(linha, CodigoErro.COMANDO_INVALIDO, r.erro.codigo)
             assertEquals("config_zoom", r.erro.comando)
         }
+    }
+
+    @Test
+    fun interpretaConfigProcessamentoEConfigFocoManual() {
+        assertEquals(
+            ComandoWebcam.ConfigProcessamento(ModoEstabilizacao.EIS, ModoReducaoRuido.ALTA, true),
+            comando("""{"tipo":"config_processamento","estabilizacao":"eis","reducao_ruido":"alta","hdr":true}"""),
+        )
+        assertEquals(ComandoWebcam.ConfigProcessamento(), comando("""{"tipo":"config_processamento"}"""))
+        assertEquals(ComandoWebcam.ConfigFocoManual(4.0), comando("""{"tipo":"config_foco_manual","distancia_dioptrias":4}"""))
+
+        // O aviso do enum inválido tem precedência sobre o do `hdr` mal tipado.
+        val l = CodecControle.interpretar("""{"tipo":"config_processamento","hdr":"sim","reducao_ruido":"x"}""")
+        l as LeituraControle.Comando
+        assertEquals(ComandoWebcam.ConfigProcessamento(), l.comando)
+        assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, l.aviso?.codigo)
+
+        for (linha in listOf(
+            """{"tipo":"config_foco_manual"}""",
+            """{"tipo":"config_foco_manual","distancia_dioptrias":"2"}""",
+        )) {
+            val r = CodecControle.interpretar(linha) as LeituraControle.Rejeitado
+            assertEquals(linha, CodigoErro.COMANDO_INVALIDO, r.erro.codigo)
+        }
+    }
+
+    @Test
+    fun estadoSyncEmiteProcessamentoEFocoManualIdaEVolta() {
+        val pro = estado.copy(
+            foco = EstadoFoco(ModoFoco.MANUAL, null, 1.0 / 3.0, 10.0, true),
+            processamento = EstadoProcessamento(
+                ModoEstabilizacao.OIS, ModoEstabilizacao.entries,
+                ModoReducaoRuido.RAPIDA, ModoReducaoRuido.entries,
+                hdr = true, hdrSuportado = true,
+            ),
+        )
+        val m = analisar(CodecControle.linhaEstadoSync(1, pro))
+        assertEquals(
+            mapOf("modo" to "manual", "distancia_dioptrias" to 0.3333, "max_dioptrias" to 10.0, "suportado_manual" to true),
+            m.obj("foco"),
+        )
+        assertEquals(
+            mapOf(
+                "estabilizacao" to "ois", "estabilizacao_modos" to listOf("desligada", "ois", "eis"),
+                "reducao_ruido" to "rapida", "reducao_ruido_modos" to listOf("desligada", "rapida", "alta"),
+                "hdr" to true, "hdr_suportado" to true,
+            ),
+            m.obj("processamento"),
+        )
     }
 
     @Test

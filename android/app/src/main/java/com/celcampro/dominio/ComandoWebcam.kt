@@ -75,6 +75,20 @@ sealed interface ComandoWebcam {
         override val tipo get() = "foco_travar"
     }
 
+    /** Processamento de imagem: comando parcial; `null` = campo ausente. */
+    data class ConfigProcessamento(
+        val estabilizacao: ModoEstabilizacao? = null,
+        val reducaoRuido: ModoReducaoRuido? = null,
+        val hdr: Boolean? = null,
+    ) : ComandoWebcam {
+        override val tipo get() = "config_processamento"
+    }
+
+    /** Foco manual na distância dada (`0.0..foco.max_dioptrias`; `0.0` = infinito). */
+    data class ConfigFocoManual(val distanciaDioptrias: Double) : ComandoWebcam {
+        override val tipo get() = "config_foco_manual"
+    }
+
     /** Compensação de exposição em passos (`exposicao.min_ev..max_ev`); `0` = sem compensação. */
     data class ConfigExposicao(val ev: Int) : ComandoWebcam {
         override val tipo get() = "config_exposicao"
