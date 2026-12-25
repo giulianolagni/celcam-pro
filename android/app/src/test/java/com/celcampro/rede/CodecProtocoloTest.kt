@@ -1,6 +1,8 @@
 package com.celcampro.rede
 
+import com.celcampro.dominio.CodecVideo as CodecVideoDominio
 import com.celcampro.dominio.CodigoErro
+import com.celcampro.dominio.ParametrosVideo
 import com.celcampro.dominio.ComandoWebcam
 import com.celcampro.dominio.EixoEspelho
 import com.celcampro.dominio.Enquadramento
@@ -269,6 +271,33 @@ class CodecProtocoloTest {
         assertEquals(ComandoWebcam.FocoPonto(1.5, -1.0, OrigemFoco.PC), comando("""{"tipo":"foco_ponto","x":1.5,"y":-1}"""))
     }
 
+    @Test
+    fun configVideoLeCodecOpcionalEBitrates4k() {
+        assertEquals(
+            ComandoWebcam.ConfigVideo(bitrateKbps = 45000, codec = CodecVideoDominio.HEVC),
+            comando("""{"tipo":"config_video","bitrate_kbps":45000,"codec":"hevc"}"""),
+        )
+        assertEquals(ComandoWebcam.ConfigVideo(codec = CodecVideoDominio.H264), comando("""{"tipo":"config_video","codec":"h264"}"""))
+        for ((valor, codigo) in listOf("5" to CodigoErro.COMANDO_INVALIDO, "\"av1\"" to CodigoErro.VALOR_FORA_DA_FAIXA)) {
+            val l = CodecControle.interpretar("""{"tipo":"config_video","fps":30,"codec":$valor}""") as LeituraControle.Comando
+            assertEquals(ComandoWebcam.ConfigVideo(fps = 30), l.comando)
+            assertEquals(codigo, l.aviso?.codigo)
+        }
+    }
+
+    @Test
+    fun estadoSyncEmiteCodecECodecsSuportados() {
+        val hevc = estado.copy(
+            video = ParametrosVideo(
+                3840, 2160, 60, 30000,
+                CodecVideoDominio.HEVC, listOf(CodecVideoDominio.H264, CodecVideoDominio.HEVC),
+            ),
+        )
+        val v = analisar(CodecControle.linhaEstadoSync(1, hevc)).obj("video")
+        assertEquals("hevc", v["codec"])
+        assertEquals(listOf("h264", "hevc"), v["codecs_suportados"])
+    }
+
     // ------------------------------------------------------------ celular -> PC
 
     private fun perfil(id: String, zoom: Float, posicao: PosicaoCamera, tipo: TipoLente, flash: Int) = PerfilCamera(
@@ -336,7 +365,10 @@ class CodecProtocoloTest {
             m.obj("foco"),
         )
         assertEquals(
-            mapOf("largura" to 1920L, "altura" to 1080L, "fps" to 30L, "bitrate_kbps" to 5000L),
+            mapOf(
+                "largura" to 1920L, "altura" to 1080L, "fps" to 30L, "bitrate_kbps" to 5000L,
+                "codec" to "h264", "codecs_suportados" to listOf("h264"),
+            ),
             m.obj("video"),
         )
         assertEquals(mapOf("modo" to "automatico", "enquadramento" to "fit", "rotacao_graus" to 0L), m.obj("orientacao"))

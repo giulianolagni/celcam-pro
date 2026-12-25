@@ -251,6 +251,68 @@ class MaquinaEstadoWebcamTest {
         assertEquals(ParametrosVideo(1920, 1080, 30, 5000), estado.video)
     }
 
+    @Test
+    fun `config_video aceita os bitrates de 4K60`() {
+        for (kbps in listOf(30000, 45000)) {
+            assertNull(maquina.aplicar(ComandoWebcam.ConfigVideo(bitrateKbps = kbps)))
+            assertEquals(kbps, estado.video.bitrateKbps)
+        }
+    }
+
+    @Test
+    fun `codec hevc sem suporte gera nao_suportado e aplica os demais campos`() {
+        val erro = maquina.aplicar(ComandoWebcam.ConfigVideo(bitrateKbps = 10000, codec = CodecVideo.HEVC))
+        assertEquals(CodigoErro.NAO_SUPORTADO, erro?.codigo)
+        assertEquals("config_video", erro?.comando)
+        assertEquals(CodecVideo.H264, estado.video.codec)
+        assertEquals(10000, estado.video.bitrateKbps)
+    }
+
+    @Test
+    fun `codecs suportados sobrevivem a troca de camera e ao video efetivo`() {
+        maquina.definirCodecsSuportados(listOf(CodecVideo.HEVC))
+        val ambos = listOf(CodecVideo.H264, CodecVideo.HEVC)
+        assertEquals(ambos, estado.video.codecsSuportados)
+
+        assertNull(maquina.aplicar(ComandoWebcam.ConfigVideo(codec = CodecVideo.HEVC)))
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.TRAS_TELE))
+        assertEquals(CodecVideo.HEVC, estado.video.codec)
+        assertEquals(ambos, estado.video.codecsSuportados)
+
+        maquina.atualizarVideoEfetivo(ParametrosVideo())
+        assertEquals(CodecVideo.H264, estado.video.codec)
+        assertEquals(ambos, estado.video.codecsSuportados)
+
+        maquina.aplicar(ComandoWebcam.ConfigVideo(codec = CodecVideo.HEVC))
+        maquina.definirCodecsSuportados(emptyList())
+        assertEquals(CodecVideo.H264, estado.video.codec)
+    }
+
+    @Test
+    fun `4K sem 60 fps no sensor reduz o fps herdado e recusa o pedido explicito`() {
+        maquina.definirCameras(camerasS24.map { it.copy(fpsMaximoPorResolucao = mapOf(Resolucao.UHD_4K to 30)) })
+        maquina.aplicar(ComandoWebcam.ConfigVideo(fps = 60))
+        assertNull(maquina.aplicar(ComandoWebcam.ConfigVideo(3840, 2160)))
+        assertEquals(30, estado.video.fps)
+
+        val erro = maquina.aplicar(ComandoWebcam.ConfigVideo(fps = 60))
+        assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, erro?.codigo)
+        assertEquals(30, estado.video.fps)
+    }
+
+    @Test
+    fun `trocar para lente sem 4K60 reduz o fps`() {
+        maquina.definirCameras(
+            camerasS24.map {
+                if (it.id == IdsCamera.TRAS_ULTRA_WIDE) it.copy(fpsMaximoPorResolucao = mapOf(Resolucao.UHD_4K to 30)) else it
+            },
+        )
+        assertNull(maquina.aplicar(ComandoWebcam.ConfigVideo(3840, 2160, 60)))
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.TRAS_ULTRA_WIDE))
+        assertEquals(Resolucao.UHD_4K, estado.video.resolucao)
+        assertEquals(30, estado.video.fps)
+    }
+
     // ---------------------------------------------------------------- visuais
 
     @Test

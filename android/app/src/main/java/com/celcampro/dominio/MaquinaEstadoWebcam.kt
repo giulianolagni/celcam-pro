@@ -132,7 +132,16 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
 
     /** Ajusta os parâmetros efetivos do encoder (ex.: após o encoder recusar uma resolução). */
     fun atualizarVideoEfetivo(video: ParametrosVideo) = synchronized(trava) {
-        _estado.value = comVideo(_estado.value, video)
+        val e = _estado.value
+        _estado.value = comVideo(e, video.copy(codecsSuportados = e.video.codecsSuportados))
+    }
+
+    /** Codecs que o aparelho codifica. H.264 sempre presente; codec atual ausente volta para H.264. */
+    fun definirCodecsSuportados(codecs: List<CodecVideo>) = synchronized(trava) {
+        val e = _estado.value
+        val lista = (listOf(CodecVideo.H264) + codecs).distinct()
+        val codec = e.video.codec.takeIf { it in lista } ?: CodecVideo.H264
+        _estado.value = e.copy(video = e.video.copy(codec = codec, codecsSuportados = lista))
     }
 
     // ---------------------------------------------------------------- câmeras
@@ -243,11 +252,13 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
             else -> perfil.resolucoes.filter { it.area <= video.resolucao.area }.maxByOrNull { it.area }
                 ?: perfil.resolucoes.minBy { it.area }
         }
-        val fps = when {
-            perfil.fps.isEmpty() || video.fps in perfil.fps -> video.fps
-            else -> perfil.fps.filter { it <= video.fps }.maxOrNull() ?: perfil.fps.min()
-        }
+        val fps = ajustarFps(video.fps, perfil.fpsPara(resolucao))
         return video.copy(largura = resolucao.largura, altura = resolucao.altura, fps = fps)
+    }
+
+    private fun ajustarFps(fps: Int, suportados: List<Int>): Int = when {
+        suportados.isEmpty() || fps in suportados -> fps
+        else -> suportados.filter { it <= fps }.maxOrNull() ?: suportados.min()
     }
 
     // ---------------------------------------------------------------- flash e luzes
@@ -328,7 +339,8 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
             }
         }
         if (c.fps != null) {
-            val suportados = perfil?.fps?.takeIf { it.isNotEmpty() } ?: ParametrosVideo.FPS_PERMITIDOS
+            val suportados = perfil?.fpsPara(video.resolucao)?.takeIf { it.isNotEmpty() }
+                ?: ParametrosVideo.FPS_PERMITIDOS
             if (c.fps in ParametrosVideo.FPS_PERMITIDOS && c.fps in suportados) {
                 video = video.copy(fps = c.fps)
             } else {
@@ -339,9 +351,23 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
             if (c.bitrateKbps in ParametrosVideo.BITRATES_KBPS) {
                 video = video.copy(bitrateKbps = c.bitrateKbps)
             } else {
-                erro = erro ?: erroFaixa("bitrate_kbps deve ser 2000, 5000, 10000 ou 18000")
+                erro = erro ?: erroFaixa(
+                    "bitrate_kbps deve ser um de ${ParametrosVideo.BITRATES_KBPS.joinToString()}",
+                )
             }
         }
+        if (c.codec != null) {
+            if (c.codec in video.codecsSuportados) {
+                video = video.copy(codec = c.codec)
+            } else {
+                erro = erro ?: ErroComando(
+                    CodigoErro.NAO_SUPORTADO,
+                    "O aparelho não codifica ${c.codec.valor}",
+                )
+            }
+        }
+        // FPS herdado que a nova resolução não alcança (ex.: 4K sem 60 fps) é reduzido.
+        if (perfil != null) video = video.copy(fps = ajustarFps(video.fps, perfil.fpsPara(video.resolucao)))
         return comVideo(e, video) to erro
     }
 

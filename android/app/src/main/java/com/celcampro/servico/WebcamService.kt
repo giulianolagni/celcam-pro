@@ -75,7 +75,7 @@ sealed interface EstadoServico {
 
 /**
  * Serviço em primeiro plano (`camera|connectedDevice`) que mantém a webcam viva com a tela
- * apagada ou o app em segundo plano: câmera (Camera2) -> encoder H.264 -> servidor TCP, mais o
+ * apagada ou o app em segundo plano: câmera (Camera2) -> encoder H.264/HEVC -> servidor TCP, mais o
  * anúncio mDNS, `WakeLock` parcial e a telemetria real de bateria/temperatura.
  *
  * A [maquina] é a fonte única de verdade: o serviço observa o estado e traduz cada mudança em
@@ -219,6 +219,8 @@ class WebcamService : Service() {
                 return
             }
 
+            maquina.definirCodecsSuportados(CodificadorVideo.codecsDisponiveis())
+
             val pin = PinDoAparelho.obter(this)
             val novoServidor = ServidorStream(
                 maquina,
@@ -307,7 +309,7 @@ class WebcamService : Service() {
         val estado = maquina.atual
         val perfil = checkNotNull(estado.perfilAtivo) { "Sem câmera ativa" }
         val sessao = novoCodificador().let { enc ->
-            val s = enc.iniciar(estado.video, resolucoesDe(perfil), fpsDe(perfil))
+            val s = iniciarCodificador(enc, estado.video, perfil)
             codificador = enc
             s
         }
@@ -328,6 +330,19 @@ class WebcamService : Service() {
     private fun novoCodificador() = CodificadorVideo(
         aoSaida = { tipo: TipoFrame, ts: Long, bytes: ByteArray -> servidor?.publicarFrame(tipo, ts, bytes) },
         aoErro = { servidor?.enviarErro(ErroComando(CodigoErro.INTERNO, it)) },
+    )
+
+    private fun iniciarCodificador(
+        codificador: CodificadorVideo,
+        pedido: ParametrosVideo,
+        perfil: PerfilCamera,
+        fallbackH264: Boolean = true,
+    ) = codificador.iniciar(
+        pedido,
+        resolucoesDe(perfil),
+        fpsDe(perfil),
+        cameraSuporta = { resolucao, fps -> perfil.fps.isEmpty() || fps in perfil.fpsPara(resolucao) },
+        fallbackH264 = fallbackH264,
     )
 
     private fun superficies(): List<Surface> = listOfNotNull(superficieEncoder, superficiePreview)
@@ -486,14 +501,15 @@ class WebcamService : Service() {
         val antigo = codificador
         val novo = novoCodificador()
         val sessao = try {
-            // Ideal: o novo encoder sobe com o antigo ainda vivo (stream sem buraco).
-            novo.iniciar(pedido, resolucoesDe(perfil), fpsDe(perfil))
+            // Ideal: o novo encoder sobe com o antigo ainda vivo (stream sem buraco). Sem fallback de
+            // codec aqui: a falha pode ser só falta de um segundo encoder.
+            iniciarCodificador(novo, pedido, perfil, fallbackH264 = false)
         } catch (e: Exception) {
             // Hardware com um único encoder disponível: libera o antigo e tenta de novo.
             antigo?.parar()
             codificador = null
             try {
-                novo.iniciar(pedido, resolucoesDe(perfil), fpsDe(perfil))
+                iniciarCodificador(novo, pedido, perfil)
             } catch (e2: Exception) {
                 restaurarVideo(motor, atual, perfil)
                 throw e2
@@ -517,7 +533,7 @@ class WebcamService : Service() {
         if (anterior == null) return
         val recuperado = novoCodificador()
         try {
-            val s = recuperado.iniciar(anterior, resolucoesDe(perfil), fpsDe(perfil))
+            val s = iniciarCodificador(recuperado, anterior, perfil)
             codificador = recuperado
             superficieEncoder = s.superficie
             videoAplicado = s.efetivo

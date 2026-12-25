@@ -119,7 +119,15 @@ data class PerfilCamera(
     val suportaFocoManual: Boolean = false,
     /** `LENS_INFO_MINIMUM_FOCUS_DISTANCE` em dioptrias; `0.0` = foco fixo. */
     val maxDioptriasFoco: Double = 0.0,
+    /** FPS máximo que o sensor entrega ao encoder em cada resolução; sem entrada = sem restrição. */
+    val fpsMaximoPorResolucao: Map<Resolucao, Int> = emptyMap(),
 ) {
+    /** FPS de [fps] possíveis em [resolucao] (ao menos o menor, para nunca ficar vazio). */
+    fun fpsPara(resolucao: Resolucao): List<Int> {
+        val maximo = fpsMaximoPorResolucao[resolucao] ?: return fps
+        return fps.filter { it <= maximo }.ifEmpty { listOfNotNull(fps.minOrNull()) }
+    }
+
     /** Mesma câmera aberta e mesmo roteamento físico: troca fluida só por zoom. */
     fun mesmaSessaoQue(outro: PerfilCamera?): Boolean =
         outro != null && outro.idCamera == idCamera && outro.idFisico == idFisico
@@ -179,18 +187,31 @@ enum class ModoGrid(val valor: String) {
     }
 }
 
+/** Codec do stream de vídeo (`video.codec`). */
+enum class CodecVideo(val valor: String) {
+    H264("h264"),
+    HEVC("hevc");
+
+    companion object {
+        fun deValor(valor: String): CodecVideo? = entries.firstOrNull { it.valor == valor }
+    }
+}
+
 /** Parâmetros efetivos do encoder (`estado_sync.video`). */
 data class ParametrosVideo(
     val largura: Int = 1920,
     val altura: Int = 1080,
     val fps: Int = 30,
     val bitrateKbps: Int = 5000,
+    val codec: CodecVideo = CodecVideo.H264,
+    /** Codecs que o aparelho codifica; sempre inclui H.264. */
+    val codecsSuportados: List<CodecVideo> = listOf(CodecVideo.H264),
 ) {
     val resolucao: Resolucao get() = Resolucao(largura, altura)
 
     companion object {
         val FPS_PERMITIDOS = listOf(24, 30, 60)
-        val BITRATES_KBPS = listOf(2000, 5000, 10000, 18000)
+        val BITRATES_KBPS = listOf(2000, 5000, 10000, 18000, 30000, 45000)
 
         /** Faixa aceita por `config_bitrate` (ABR). */
         val FAIXA_BITRATE_ABR_KBPS = 500..50000

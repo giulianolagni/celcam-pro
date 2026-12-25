@@ -61,6 +61,8 @@ data class DadosLente(
     /** Foco manual: ver [MontadorPerfis.maxDioptriasFocoManual] (`0.0` = sem suporte). */
     val suportaFocoManual: Boolean = false,
     val maxDioptriasFoco: Double = 0.0,
+    /** Ver [MontadorPerfis.fpsMaximo]; só resoluções com duração mínima declarada. */
+    val fpsMaximoPorResolucao: Map<Resolucao, Int> = emptyMap(),
 ) {
     val temFaixaZoom: Boolean get() = zoomMinimo != null && zoomMaximo != null
 
@@ -324,6 +326,9 @@ object MontadorPerfis {
             nivelMaximoFlash = if (camera.temFlash) camera.nivelMaximoFlash.coerceAtLeast(1) else 0,
             resolucoes = resolucoes,
             fps = fpsSuportados(faixas),
+            // Mesma fonte das resoluções: stream físico, com reserva na câmera aberta.
+            fpsMaximoPorResolucao = (if (dadosStream.resolucoes.isEmpty()) camera else dadosStream)
+                .fpsMaximoPorResolucao,
             idCamera = camera.id,
             idFisico = idFisico,
             orientacaoSensor = dadosStream.orientacaoSensor,
@@ -368,6 +373,13 @@ object MontadorPerfis {
         if (faixas.isEmpty()) return listOf(30)
         return FPS_PADRAO.filter { fps -> faixas.any { fps in it } }.ifEmpty { listOf(30) }
     }
+
+    /**
+     * FPS máximo a partir de `getOutputMinFrameDuration` (ns). Arredondado (16_666_667 ns = 60 fps);
+     * `null` quando o aparelho não informa (0).
+     */
+    fun fpsMaximo(duracaoMinimaNs: Long): Int? =
+        if (duracaoMinimaNs > 0) (1_000_000_000.0 / duracaoMinimaNs).roundToInt() else null
 
     /**
      * Faixa para `CONTROL_AE_TARGET_FPS_RANGE`: prefere [fps, fps] (taxa fixa, ideal para o

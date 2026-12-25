@@ -321,6 +321,24 @@ class MontadorPerfisTest {
         assertEquals(0.0, MontadorPerfis.maxDioptriasFocoManual(10f, afOffDisponivel = false), 0.0)
     }
 
+    // ---------------------------------------------------------------- 4K60
+
+    @Test
+    fun `fps maximo vem da duracao minima do quadro e zero nao restringe`() {
+        assertNull(MontadorPerfis.fpsMaximo(0L))
+        assertEquals(60, MontadorPerfis.fpsMaximo(16_666_667L))
+        assertEquals(30, MontadorPerfis.fpsMaximo(33_333_333L))
+    }
+
+    @Test
+    fun `4K60 so e oferecido se o sensor declarar suporte`() {
+        val limitada = s24Traseira.copy(fpsMaximoPorResolucao = mapOf(Resolucao.UHD_4K to 30, Resolucao.P1080 to 60))
+        val perfil = MontadorPerfis.montar(listOf(limitada, s24Frontal), s24Fisicas).porId(IdsCamera.TRAS_PRINCIPAL)
+        assertEquals(listOf(24, 30), perfil.fpsPara(Resolucao.UHD_4K))
+        assertEquals(listOf(24, 30, 60), perfil.fpsPara(Resolucao.P1080))
+        assertEquals("sem duração informada não restringe", listOf(24, 30, 60), perfil.fpsPara(Resolucao.P720))
+    }
+
     // ---------------------------------------------------------------- regras auxiliares
 
     @Test

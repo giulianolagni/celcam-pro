@@ -18,6 +18,7 @@ import com.celcampro.atualizacao.MotivoFalha
 import com.celcampro.databinding.ItemCameraBinding
 import com.celcampro.databinding.ItemChipBinding
 import com.celcampro.databinding.SheetControlesBinding
+import com.celcampro.dominio.CodecVideo
 import com.celcampro.dominio.ComandoWebcam
 import com.celcampro.dominio.Enquadramento
 import com.celcampro.dominio.EstadoExposicao
@@ -357,7 +358,12 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
     private fun aplicarVideo(e: EstadoWebcam) = with(binding) {
         val perfil = e.perfilAtivo
         val resolucoes = perfil?.resolucoes?.takeIf { it.isNotEmpty() } ?: Resolucao.PADRAO
-        val fps = perfil?.fps?.takeIf { it.isNotEmpty() } ?: ParametrosVideo.FPS_PERMITIDOS
+        val fps = perfil?.fpsPara(e.video.resolucao)?.takeIf { it.isNotEmpty() } ?: ParametrosVideo.FPS_PERMITIDOS
+        preencherChips(
+            chipsCodec,
+            e.video.codecsSuportados.map { rotuloCodec(it) to it },
+            e.video.codec,
+        ) { viewModel.enviar(ComandoWebcam.ConfigVideo(codec = it)) }
         preencherChips(chipsResolucao, resolucoes.map { rotuloResolucao(it) to it }, e.video.resolucao) {
             viewModel.enviar(ComandoWebcam.ConfigVideo(largura = it.largura, altura = it.altura))
         }
@@ -370,6 +376,13 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
             e.video.bitrateKbps,
         ) { viewModel.enviar(ComandoWebcam.ConfigVideo(bitrateKbps = it)) }
     }
+
+    private fun rotuloCodec(c: CodecVideo): String = getString(
+        when (c) {
+            CodecVideo.H264 -> R.string.codec_h264
+            CodecVideo.HEVC -> R.string.codec_hevc
+        },
+    )
 
     private fun rotuloResolucao(r: Resolucao): String = when (r) {
         Resolucao.P480 -> getString(R.string.resolucao_480p)

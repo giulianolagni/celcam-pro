@@ -76,6 +76,9 @@
     <string name="ring_neutra">Neutra 5000K</string>
     <string name="ring_fria">Fria 6500K</string>
     <string name="percentual">%1$d%%</string>
+    <string name="video_codec">Codec</string>
+    <string name="codec_h264">H.264</string>
+    <string name="codec_hevc">HEVC (H.265)</string>
     <string name="video_resolucao">Resolução</string>
     <string name="video_fps">FPS</string>
     <string name="video_bitrate">Bitrate</string>

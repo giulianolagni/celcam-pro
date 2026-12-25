@@ -35,6 +35,7 @@ sealed interface ComandoWebcam {
         val altura: Int? = null,
         val fps: Int? = null,
         val bitrateKbps: Int? = null,
+        val codec: CodecVideo? = null,
     ) : ComandoWebcam {
         override val tipo get() = "config_video"
     }
