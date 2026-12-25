@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_nome">CelCam Pro</string>
+
+    <!-- Notificación del servicio de webcam -->
+    <string name="notificacao_canal_nome">Webcam activa</string>
+    <string name="notificacao_canal_descricao">Mantiene la cámara transmitiendo al PC con la pantalla apagada.</string>
+    <string name="notificacao_titulo">CelCam Pro</string>
+    <string name="notificacao_aguardando">Esperando conexión del PC</string>
+    <string name="notificacao_conectado_usb">Conectado por USB · %1$s</string>
+    <string name="notificacao_conectado_wifi">Conectado por Wi-Fi · %1$s</string>
+    <string name="notificacao_acao_parar">Detener</string>
+    <string name="notificacao_sem_camera">No hay ninguna cámara disponible en este dispositivo.</string>
+    <string name="notificacao_sem_permissao_camera">Se requiere permiso de cámara.</string>
+    <string name="notificacao_porta_ocupada">Los puertos 5544/5545 están en uso por otra aplicación.</string>
+
+    <!-- Permisos -->
+    <string name="permissao_camera_necessaria">La cámara es necesaria para transmitir al PC. Concede el permiso para continuar.</string>
+    <string name="permissao_camera_abrir_ajustes">Abrir ajustes</string>
+    <string name="permissao_camera_pedir">Conceder permiso</string>
+
+    <!-- Barra superior -->
+    <string name="status_aguardando_pc">Esperando PC</string>
+    <string name="status_usb">USB</string>
+    <string name="status_wifi">Wi-Fi</string>
+    <string name="status_servico_iniciando">Iniciando…</string>
+    <string name="status_sem_ip">Sin IP</string>
+    <string name="status_video">%1$d×%2$d · %3$d fps</string>
+    <string name="status_bateria">%1$d%%</string>
+    <string name="status_foco_travado">AF/AE bloqueado</string>
+    <string name="status_servico_falha">Error: %1$s</string>
+
+    <!-- Atajos -->
+    <string name="atalho_inverter_camera">Cambiar cámara</string>
+    <string name="atalho_espelhar">Reflejar imagen</string>
+    <string name="atalho_grade">Cuadrícula de encuadre</string>
+    <string name="atalho_ring_light">Ring Light</string>
+    <string name="atalho_flash">Flash</string>
+    <string name="atalho_dim">Dim Screen</string>
+    <string name="atalho_controles">Abrir controles completos</string>
+    <string name="grade_rotulo_desligada">Cuadrícula desactivada</string>
+    <string name="grade_rotulo_tercos">Cuadrícula: regla de tercios</string>
+    <string name="grade_rotulo_mira_tercos">Cuadrícula: mira y tercios</string>
+
+    <!-- Dim Screen -->
+    <string name="dim_toque_duplo_para_acordar">Toca 2 veces para despertar</string>
+
+    <!-- Controles (hoja inferior) -->
+    <string name="controles_titulo">Controles</string>
+    <string name="secao_pareamento">Emparejamiento Wi-Fi</string>
+    <string name="pareamento_qr_descricao">Código QR de emparejamiento</string>
+    <string name="pareamento_dica">Escanea el código QR o introduce el PIN en el PC · %1$s</string>
+    <string name="pareamento_sem_ip">Sin red Wi-Fi: conéctate para generar el código QR.</string>
+    <string name="pareamento_novo_pin">Nuevo PIN</string>
+    <string name="secao_cameras">Cámaras</string>
+    <string name="secao_flash">Flash</string>
+    <string name="secao_ring_light">Ring Light</string>
+    <string name="secao_video">Vídeo</string>
+    <string name="secao_orientacao">Orientación y encuadre</string>
+    <string name="secao_foco">Enfoque</string>
+    <string name="secao_dim">Dim Screen</string>
+    <string name="camera_subtitulo">%1$s · zoom %2$.2fx</string>
+    <string name="camera_subtitulo_flash">%1$s · zoom %2$.2fx · flash</string>
+    <string name="camera_posicao_traseira">Trasera</string>
+    <string name="camera_posicao_frontal">Frontal</string>
+    <string name="camera_selecionada">Cámara seleccionada</string>
+    <string name="flash_ligado">Flash encendido</string>
+    <string name="flash_forca">Intensidad del flash</string>
+    <string name="flash_nivel">Nivel %1$d de %2$d</string>
+    <string name="flash_sem_suporte">La cámara activa no tiene flash.</string>
+    <string name="ring_ligado">Ring Light encendido</string>
+    <string name="ring_brilho">Brillo</string>
+    <string name="ring_espessura">Grosor</string>
+    <string name="ring_temperatura">Temperatura de color</string>
+    <string name="ring_quente">Cálida 3200K</string>
+    <string name="ring_neutra">Neutra 5000K</string>
+    <string name="ring_fria">Fría 6500K</string>
+    <string name="percentual">%1$d%%</string>
+    <string name="video_codec">Códec</string>
+    <string name="codec_h264">H.264</string>
+    <string name="codec_hevc">HEVC (H.265)</string>
+    <string name="video_resolucao">Resolución</string>
+    <string name="video_fps">FPS</string>
+    <string name="video_bitrate">Tasa de bits</string>
+    <string name="valor_fps">%1$d fps</string>
+    <string name="valor_bitrate">%1$d Mbps</string>
+    <string name="resolucao_480p">480p</string>
+    <string name="resolucao_720p">720p</string>
+    <string name="resolucao_1080p">1080p</string>
+    <string name="resolucao_4k">4K</string>
+    <string name="resolucao_outra">%1$d×%2$d</string>
+    <string name="orientacao_modo">Orientación</string>
+    <string name="orientacao_automatico">Automática</string>
+    <string name="orientacao_paisagem">Horizontal</string>
+    <string name="orientacao_retrato">Vertical</string>
+    <string name="enquadramento_titulo">Encuadre</string>
+    <string name="enquadramento_fit">Fit</string>
+    <string name="enquadramento_fill">Fill</string>
+    <string name="foco_continuo">AF continuo</string>
+    <string name="foco_travar">Bloquear enfoque</string>
+    <string name="foco_dica">Toca la imagen para enfocar; mantén pulsado para bloquear AF/AE.</string>
+    <string name="foco_manual">Manual</string>
+    <string name="foco_distancia">Distancia de enfoque</string>
+    <string name="secao_processamento">Procesamiento de imagen</string>
+    <string name="estabilizacao_titulo">Estabilización</string>
+    <string name="estabilizacao_desligada">Desactivada</string>
+    <string name="estabilizacao_ois">Óptica (OIS)</string>
+    <string name="estabilizacao_eis">Electrónica (EIS)</string>
+    <string name="ruido_titulo">Reducción de ruido</string>
+    <string name="ruido_desligada">Desactivada</string>
+    <string name="ruido_rapida">Rápida</string>
+    <string name="ruido_alta">Alta</string>
+    <string name="hdr_titulo">HDR</string>
+    <string name="hdr_dica">En pausa mientras la exposición, el balance de blancos o el enfoque estén en manual.</string>
+    <string name="exposicao_titulo">Exposición</string>
+    <string name="exposicao_reset">0 EV</string>
+    <string name="exposicao_reset_descricao">Restablecer la compensación de exposición</string>
+    <string name="zoom_titulo">Zoom</string>
+    <string name="zoom_reset">1.0x</string>
+    <string name="zoom_reset_descricao">Volver el zoom a 1.0x</string>
+    <string name="balanco_titulo">Balance de blancos</string>
+    <string name="balanco_auto">Auto</string>
+    <string name="balanco_travar">Bloquear</string>
+    <string name="balanco_manual">Manual</string>
+    <string name="kelvin_valor">%1$d K</string>
+    <string name="exposicao_manual_titulo">Exposición manual</string>
+    <string name="exposicao_manual_auto">Auto</string>
+    <string name="exposicao_manual_travar_ae">Bloquear AE</string>
+    <string name="exposicao_manual_manual">Manual</string>
+    <string name="iso_titulo">ISO</string>
+    <string name="obturador_titulo">Obturador</string>
+    <string name="dim_ligado">Dim Screen encendido</string>
+    <string name="dim_timer">Atenuar automáticamente tras inactividad</string>
+    <string name="dim_timer_desligado">Desactivado</string>
+    <string name="dim_timer_30">30 s</string>
+    <string name="dim_timer_60">60 s</string>
+    <string name="secao_microfone">Micrófono</string>
+    <string name="microfone_enviar">Enviar audio al PC</string>
+    <string name="microfone_mudo">Silenciado</string>
+    <string name="microfone_dica">Audio mono de 48 kHz por el puerto 5546. El vídeo funciona sin micrófono.</string>
+    <string name="microfone_permissao_negada">Permiso de micrófono denegado. El vídeo sigue normalmente.</string>
+    <string name="encerrar_webcam">Terminar webcam</string>
+
+    <!-- Actualización automática -->
+    <string name="secao_atualizacoes">Actualizaciones</string>
+    <string name="atualizacao_versao_atual">Versión actual %1$s</string>
+    <string name="atualizacao_verificar">Buscar actualizaciones</string>
+    <string name="atualizacao_instalar">Instalar</string>
+    <string name="atualizacao_instalar_agora">Instalar actualización</string>
+    <string name="atualizacao_verificando">Comprobando…</string>
+    <string name="atualizacao_em_dia">Ya usas la versión más reciente.</string>
+    <string name="atualizacao_baixando">Descargando versión %1$s · %2$d%%</string>
+    <string name="atualizacao_pronta">Versión %1$s lista para instalar</string>
+    <string name="atualizacao_falha_rede">No se pudieron consultar las actualizaciones. Comprueba la conexión.</string>
+    <string name="atualizacao_falha_integridade">Descarga rechazada: la verificación SHA-256 falló.</string>
+    <string name="atualizacao_falha_indisponivel">No hay ninguna versión disponible en este momento.</string>
+    <string name="atualizacao_permitir_fontes">Permite instalar apps desde esta fuente para completar la actualización.</string>
+    <string name="atualizacao_sem_instalador">No se pudo abrir el instalador del sistema.</string>
+</resources>
