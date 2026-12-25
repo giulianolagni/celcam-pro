@@ -134,6 +134,44 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
     }
     $global:LASTEXITCODE = 0
 
+    # Modelos de IA (cache em desktop/vendor/modelos): opcionais, o app baixa sob demanda se faltarem.
+    # Mesmos nomes, URLs e validacao de desktop/celcam/video/ia_modelos.py.
+    $cacheIa = Join-Path $Desktop 'vendor\modelos'
+    New-Item -ItemType Directory -Force -Path $cacheIa | Out-Null
+    $modelosIa = @{
+        'human_segmentation_pphumanseg_2023mar.onnx' = 'https://github.com/opencv/opencv_zoo/raw/main/models/human_segmentation_pphumanseg/human_segmentation_pphumanseg_2023mar.onnx'
+        'version-RFB-320.onnx' = 'https://github.com/Linzaer/Ultra-Light-Fast-Generic-Face-Detector-1MB/raw/master/models/onnx/version-RFB-320.onnx'
+    }
+    function Test-ModeloIa([string]$Caminho) {
+        if (-not (Test-Path $Caminho)) { return $false }
+        if ((Get-Item $Caminho).Length -le 50KB) { return $false }
+        $fluxo = [IO.File]::OpenRead($Caminho)
+        try {
+            $bytes = New-Object byte[] 64
+            $lidos = $fluxo.Read($bytes, 0, 64)
+        } finally { $fluxo.Dispose() }
+        $inicio = [Text.Encoding]::ASCII.GetString($bytes, 0, $lidos)
+        return -not ($inicio.StartsWith('version https://git-lfs') -or $inicio.TrimStart().StartsWith('<'))
+    }
+    foreach ($nome in $modelosIa.Keys) {
+        $destino = Join-Path $cacheIa $nome
+        if (Test-ModeloIa $destino) { continue }
+        # Arquivo invalido no cache nao pode ir para o pacote.
+        Remove-Item $destino -Force -ErrorAction SilentlyContinue
+        $temporario = "$destino.tmp"
+        try {
+            Write-Host "`n>> Baixando modelo de IA $nome" -ForegroundColor Cyan
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest -Uri $modelosIa[$nome] -OutFile $temporario -UseBasicParsing
+            if (-not (Test-ModeloIa $temporario)) { throw 'arquivo invalido (pequeno, ponteiro Git LFS ou HTML)' }
+            Move-Item $temporario $destino -Force
+        } catch {
+            Write-Warning "Modelo $nome nao baixado ($($_.Exception.Message)); o app o baixara sob demanda."
+        } finally {
+            Remove-Item $temporario -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     Invoke-Passo 'PyInstaller (celcam.spec)' {
         Push-Location $Desktop
         try { & $py -m PyInstaller celcam.spec --noconfirm --clean } finally { Pop-Location }
