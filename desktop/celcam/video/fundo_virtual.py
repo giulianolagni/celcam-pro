@@ -136,14 +136,17 @@ def compor_fundo(frente_rgb: np.ndarray, fundo_rgb: np.ndarray, mascara: np.ndar
     # em faixas: os temporários cabem no cache da CPU em vez de ocupar o quadro inteiro
     for y in range(0, saida.shape[0], _LINHAS_POR_FAIXA):
         faixa = slice(y, y + _LINHAS_POR_FAIXA)
-        alfa = (np.clip(mascara[faixa], 0.0, 1.0) * 255.0 + 0.5).astype(np.uint16)[..., np.newaxis]
-        mistura = frente_rgb[faixa] * alfa
-        mistura += fundo_rgb[faixa] * (255 - alfa)
+        alfa = (np.clip(mascara[faixa], 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+        linhas = alfa.shape[0]
+        # alfa repetido por canal: operandos 2D do mesmo formato, sem broadcast (usa SIMD)
+        alfa = np.repeat(alfa, 3, axis=1).astype(np.uint16)
+        mistura = frente_rgb[faixa].reshape(linhas, -1) * alfa
+        mistura += fundo_rgb[faixa].reshape(linhas, -1) * (255 - alfa)
         # divisão por 255 com arredondamento usando só deslocamentos (não estoura uint16)
         mistura += 128
         mistura += mistura >> 8
         mistura >>= 8
-        saida[faixa] = mistura
+        saida[faixa].reshape(linhas, -1)[...] = mistura
     return saida
 
 
