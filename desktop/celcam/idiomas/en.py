@@ -323,4 +323,31 @@ TRADUCOES: dict[str, str] = {
     ),
     "A câmera ativa não tem flash.": "The active camera has no flash.",
     "A câmera ativa não suporta compensação de exposição.": "The active camera does not support exposure compensation.",
+    "Multicâmera": "Multi-camera",
+    "IP do outro celular": "Other phone's IP",
+    "Vazio: usa o celular selecionado na lista Wi-Fi. Outras câmeras conectam pela rede.": (
+        "Empty: uses the phone selected in the Wi-Fi list. Extra cameras connect over the network."
+    ),
+    "Adicionar câmera": "Add camera",
+    "Remover câmera": "Remove camera",
+    "Remove a câmera extra que está no ar (ou a última adicionada).": (
+        "Removes the extra camera that is on air (or the last one added)."
+    ),
+    "Câmera única": "Single camera",
+    "Picture-in-Picture": "Picture-in-Picture",
+    "Lado a lado": "Side by side",
+    "Câmera no ar": "Camera on air",
+    "Borda": "Border",
+    "Informe o IP do celular ou selecione um na lista Wi-Fi.": "Enter the phone's IP or select one in the Wi-Fi list.",
+    "Conecte a câmera principal antes de adicionar outra.": "Connect the main camera before adding another one.",
+    "Esse celular já está conectado.": "That phone is already connected.",
+    "{id}: conectando a {host}…": "{id}: connecting to {host}…",
+    "{id}: conectado": "{id}: connected",
+    "{id}: sem conexão": "{id}: not connected",
+    "{id}: PIN ausente ou incorreto. Informe o PIN e adicione de novo.": (
+        "{id}: missing or wrong PIN. Enter the PIN and add it again."
+    ),
+    "{id} (principal)": "{id} (main)",
+    "O foco por clique vale só para a câmera principal.": "Click to focus only works on the main camera.",
+    "API local indisponível: a porta {porta} está em uso.": "Local API unavailable: port {porta} is in use.",
 }

@@ -8,7 +8,9 @@ Ctrl+Alt+``C``/``M``/``P``/``U``), banner da webcam virtual e barra de telemetri
 
 from __future__ import annotations
 
+import functools
 import logging
+import math
 import sys
 import threading
 import time
@@ -39,23 +41,27 @@ from ..audio.controlador import ControladorAudio
 from ..perfil import RepositorioPerfis
 from ..rede import protocolo as proto
 from ..rede.abr import ControladorABR, alvo_de_estado
+from ..rede.api_local import AcaoIndisponivel, ServidorApiLocal
 from ..rede.cliente import CONECTADO, DESCONECTADO, ClienteCelCam
-from ..rede.descoberta import DispositivoWifi
+from ..rede.descoberta import DispositivoWifi, EnderecoInvalido, interpretar_endereco_manual
 from ..rede.metricas import DiagnosticoRede, linhas_hud, rotulo_decoder
 from ..rede.ponte_adb import EstadoAdb
 from ..video.cor import ConfigCor
 from ..video.efeitos import ConfigEfeitosVisuais, EfeitosVisuais
 from ..video.gravador import Gravador, salvar_snapshot
+from ..video.multicam import ID_PRINCIPAL, MODOS, POSICOES_PIP, GerenciadorMulticam
 from ..video.overlays import ConfigOverlays
 from ..video.pipeline import PipelineVideo
 from ..video.processador import ALTURA_PADRAO, LARGURA_PADRAO, ProcessadorFrame
+from ..video.saida_mjpeg import FPS_PADRAO
 from ..video import ativacao_webcam
 from ..video.webcam_virtual import EstadoWebcam, StatusWebcam, WebcamVirtual
 from . import tema
 from .atalhos_globais import AtalhosGlobais
 from .painel_atualizacao import PainelAtualizacao
 from .painel_controles import PainelCaptura, PainelConexao, PainelControles, rotulo_numero
-from .ponte_qt import AdaptadorCliente, PonteServicos
+from .painel_multicam import PainelMulticam
+from .ponte_qt import AdaptadorCliente, AdaptadorSecundario, PonteServicos
 from .preview_widget import PreviewWidget
 from .render_overlay import renderizar_lower_third_qt
 
@@ -133,6 +139,7 @@ class JanelaPrincipal(QMainWindow):
     _foto_concluida = Signal(str, str)  # mensagem de resultado e dica (emitidas pela thread da foto)
     _ia_status_atualizado = Signal(str, bool)  # status e botão de download (thread dos modelos de IA)
     _fallback_h264_solicitado = Signal(str)  # motivo (emitido pela thread do vídeo)
+    _api_solicitada = Signal(str, object)  # ação e payload (emitido pela thread da API local)
 
     def __init__(
         self,
@@ -144,7 +151,11 @@ class JanelaPrincipal(QMainWindow):
         atualizador: upd.Atualizador | None = None,
         perfis: RepositorioPerfis | None = None,
         parent: QWidget | None = None,
+        porta_api: int | None = None,
+        token_api: str = "",
+        fps_mjpeg: float = FPS_PADRAO,
     ) -> None:
+        """``porta_api``: porta da API local/stream MJPEG; ``None`` (padrão) não abre o servidor."""
         super().__init__(parent)
         self.setWindowTitle("CelCam Pro")
         self.resize(1280, 760)
@@ -169,6 +180,12 @@ class JanelaPrincipal(QMainWindow):
         self._pausado = False  # modo privacidade "Volto já" (vale para todas as conexões)
         self._acao_pausar: QAction | None = None  # criada na bandeja, se ela existir
         self._focus_peaking = False  # só preview; a preferência é salva por aparelho
+        self.multicam = GerenciadorMulticam()
+        self.multicam.adicionar(ID_PRINCIPAL)
+        self._secundarias: dict[str, AdaptadorSecundario] = {}
+        self._cenas: list[str] = []  # cópia para a thread da API não ler o arquivo de perfis
+        self._cena_ativa = ""  # última cena aplicada ou salva
+        self.api: ServidorApiLocal | None = None
 
         self.processador = ProcessadorFrame(largura_saida, altura_saida)
         self.webcam: WebcamVirtual | None = WebcamVirtual() if usar_webcam else None
@@ -214,6 +231,8 @@ class JanelaPrincipal(QMainWindow):
         self._timer_gravacao.setInterval(500)
         self._timer_gravacao.timeout.connect(self._atualizar_gravacao)
         self._atualizar_telemetria()
+        if porta_api is not None:
+            self._iniciar_api(porta_api, token_api, fps_mjpeg)
 
     # ------------------------------------------------------------ construção
     def _montar_ui(self) -> None:
@@ -258,12 +277,14 @@ class JanelaPrincipal(QMainWindow):
         self.painel_conexao = PainelConexao()
         self.painel_controles = PainelControles()
         self.painel_captura = PainelCaptura()
+        self.painel_multicam = PainelMulticam()
         lateral = QWidget()
         lay_lat = QVBoxLayout(lateral)
         lay_lat.setContentsMargins(0, 0, tema.ESPACO_M, 0)
         lay_lat.setSpacing(tema.ESPACO_M + tema.ESPACO_P)
         lay_lat.addWidget(self.painel_conexao)
         lay_lat.addWidget(self.painel_captura)
+        lay_lat.addWidget(self.painel_multicam)
         lay_lat.addWidget(self.painel_controles)
         self.painel_atualizacao = PainelAtualizacao(__version__)
         self.painel_atualizacao.verificar.connect(lambda: self.atualizador.verificar(manual=True))
@@ -316,7 +337,15 @@ class JanelaPrincipal(QMainWindow):
         self.painel_controles.salvar_cena.connect(self._pedir_nome_cena)
         self.painel_controles.excluir_cena.connect(self.excluir_cena)
         self._atualizar_cenas()
-        self.preview.foco_solicitado.connect(lambda x, y: self.enviar_comando(proto.cmd_foco_ponto(x, y)))
+        self.preview.foco_solicitado.connect(self._ao_foco_solicitado)
+        self.painel_multicam.adicionar.connect(self.adicionar_camera)
+        self.painel_multicam.remover.connect(lambda: self.remover_camera())
+        self.painel_multicam.camera_escolhida.connect(self.selecionar_camera)
+        self.painel_multicam.modo_escolhido.connect(lambda modo: self.configurar_multicam(modo=modo))
+        self.painel_multicam.pip_alterado.connect(
+            lambda posicao, pct, borda: self.configurar_multicam(posicao=posicao, escala=pct / 100, borda=borda)
+        )
+        self._atualizar_painel_multicam()
         self.preview.foco_auto_solicitado.connect(self.painel_controles.voltar_af_continuo)
         self._definir_banner(StatusWebcam())
 
@@ -416,6 +445,8 @@ class JanelaPrincipal(QMainWindow):
         self.perfis.definir_decodificacao_gpu(ativo)
         if self._adaptador is not None:
             self._adaptador.pipeline.decodificador.definir_usar_gpu(ativo)
+        for extra in self._secundarias.values():
+            extra.pipeline.decodificador.definir_usar_gpu(ativo)
 
     def _ao_mostrar_hud(self, ativo: bool) -> None:
         self.perfis.definir_mostrar_hud(ativo)
@@ -622,6 +653,9 @@ class JanelaPrincipal(QMainWindow):
         self, host: str, porta_controle: int, porta_video: int, porta_audio: int = proto.PORTA_AUDIO, pin: str = ""
     ) -> None:
         self._encerrar_adaptador()
+        for id_fonte, extra in list(self._secundarias.items()):  # virou a principal: não fica em dobro
+            if (extra.cliente.host, extra.cliente.porta_controle) == (host, porta_controle):
+                self.remover_camera(id_fonte)
         cliente = ClienteCelCam(host, porta_controle, porta_video, pin=pin or self.perfis.pin_host(host))
         pipeline = PipelineVideo(
             self.processador,
@@ -633,6 +667,7 @@ class JanelaPrincipal(QMainWindow):
             ao_fallback_h264=self._fallback_h264_solicitado.emit,
         )
         self.efeitos.reiniciar()  # máscara e enquadramento não passam de uma conexão para outra
+        pipeline.multicam = self.multicam
         pipeline.definir_pausado(self._pausado)  # a pausa persiste entre conexões
         pipeline.gravador = self.gravador
         adaptador = AdaptadorCliente(cliente, pipeline, self)
@@ -659,7 +694,9 @@ class JanelaPrincipal(QMainWindow):
     def desconectar(self) -> None:
         self._usb_pendente = False
         self.abr.reiniciar()
+        self._remover_secundarias()  # as extras só existem junto com a principal
         self._encerrar_adaptador()
+        self._cena_ativa = ""
         self._estado = {}
         self.painel_controles.setEnabled(False)
         self.painel_conexao.definir_conexao(DESCONECTADO)
@@ -670,9 +707,11 @@ class JanelaPrincipal(QMainWindow):
         self.audio.parar()
         if self._adaptador is not None:
             self._adaptador.blockSignals(True)  # eventos tardios do cliente antigo são ignorados
+            self._adaptador.pipeline.multicam = None  # frame atrasado não volta a ocupar a cam1
             self._adaptador.encerrar()
         self._parar_gravacao()  # desconectar, reconectar e fechar o app encerram o MP4
         self._adaptador = None
+        self.multicam.limpar_quadro(ID_PRINCIPAL)
         self.painel_captura.definir_disponivel(False)
 
     # ------------------------------------------------- eventos (thread da UI)
@@ -683,6 +722,8 @@ class JanelaPrincipal(QMainWindow):
         self.painel_captura.definir_disponivel(estado == CONECTADO)
         if estado == DESCONECTADO:
             self._parar_gravacao()
+        if estado != CONECTADO:
+            self.multicam.limpar_quadro(ID_PRINCIPAL)  # outra câmera com imagem assume
         if estado == CONECTADO and self._adaptador is not None:
             cliente = self._adaptador.cliente  # guarda o destino para a conexão automática da próxima abertura
             self.perfis.definir_ultimo_destino(cliente.host, cliente.porta_controle)
@@ -951,6 +992,7 @@ class JanelaPrincipal(QMainWindow):
 
     def restaurar_padrao(self) -> None:
         """Apaga o perfil do aparelho e envia os comandos do padrão."""
+        self._cena_ativa = ""
         if self._abr_ativo:
             self.painel_controles.definir_abr(False)
             self._ao_abr_alterado(False)
@@ -967,7 +1009,8 @@ class JanelaPrincipal(QMainWindow):
     # ------------------------------------------------------------------ cenas
     def _atualizar_cenas(self, selecionada: str = "") -> None:
         try:
-            self.painel_controles.definir_cenas(self.perfis.listar_cenas(), selecionada)
+            self._cenas = list(self.perfis.listar_cenas())
+            self.painel_controles.definir_cenas(self._cenas, selecionada)
         except Exception:  # noqa: BLE001 - cenas nunca derrubam a UI
             log.exception("Falha ao listar as cenas")
 
@@ -988,6 +1031,7 @@ class JanelaPrincipal(QMainWindow):
         if not self.perfis.salvar_cena(nome, self._estado):
             self.statusBar().showMessage(t("Não foi possível salvar a cena."), 5000)
             return
+        self._cena_ativa = nome
         self._atualizar_cenas(nome)
         self.statusBar().showMessage(t('Cena "{nome}" salva.', nome=nome), 5000)
 
@@ -998,14 +1042,25 @@ class JanelaPrincipal(QMainWindow):
         try:
             for cmd in self.perfis.comandos_aplicar_cena(nome, self._estado):
                 self._ao_comando_usuario(cmd)  # ajuste manual de vídeo vira o novo alvo do ABR
+            self._cena_ativa = nome
         except Exception:  # noqa: BLE001 - cena nunca derruba a UI
             log.exception("Falha ao aplicar a cena")
 
     def excluir_cena(self, nome: str) -> None:
         self.perfis.excluir_cena(nome)
+        if nome == self._cena_ativa:
+            self._cena_ativa = ""
         self._atualizar_cenas()
 
+    def _ao_foco_solicitado(self, x: float, y: float) -> None:
+        if not self.multicam.saida_direta(ID_PRINCIPAL):  # o clique focaria o celular errado
+            self.statusBar().showMessage(t("O foco por clique vale só para a câmera principal."), 5000)
+            return
+        self.enviar_comando(proto.cmd_foco_ponto(x, y))
+
     def _ao_evento_foco(self, d: dict) -> None:
+        if not self.multicam.saida_direta(ID_PRINCIPAL):
+            return
         if d.get("origem") == "celular":
             self.preview.mostrar_anel(float(d.get("x", 0.5)), float(d.get("y", 0.5)), d.get("resultado", "iniciado"))
         else:
@@ -1016,6 +1071,7 @@ class JanelaPrincipal(QMainWindow):
 
     def _ao_video(self, d: dict) -> None:
         if not d.get("ativo"):
+            self.multicam.limpar_quadro(ID_PRINCIPAL)
             self.preview.limpar_imagem(t("Sem sinal de vídeo"), d.get("detalhe", ""))
 
     def _mostrar_frame(self) -> None:
@@ -1115,6 +1171,255 @@ class JanelaPrincipal(QMainWindow):
         self.banner.style().unpolish(self.banner)
         self.banner.style().polish(self.banner)
 
+    # ----------------------------------------------------------- multicâmera
+    def adicionar_camera(self, endereco: str, pin: str = "") -> str:
+        """Conecta outro celular pela rede. ``endereco`` vazio usa o selecionado na lista Wi-Fi.
+
+        Devolve o id da nova câmera (``cam2``, …) ou ``""`` se não foi possível.
+        """
+        if endereco:
+            try:
+                destino = interpretar_endereco_manual(endereco)
+            except EnderecoInvalido as e:
+                self.painel_multicam.definir_status(str(e))
+                return ""
+        else:
+            item = self.painel_conexao.lista_wifi.currentItem()
+            if item is None:
+                self.painel_multicam.definir_status(t("Informe o IP do celular ou selecione um na lista Wi-Fi."))
+                return ""
+            destino = item.data(Qt.ItemDataRole.UserRole)
+        return self.conectar_camera_extra(destino, pin)
+
+    def conectar_camera_extra(self, destino: DispositivoWifi, pin: str = "") -> str:
+        if self._adaptador is None:
+            self.painel_multicam.definir_status(t("Conecte a câmera principal antes de adicionar outra."))
+            return ""
+        clientes = [self._adaptador.cliente, *(extra.cliente for extra in self._secundarias.values())]
+        if any((c.host, c.porta_controle) == (destino.host, destino.porta_controle) for c in clientes):
+            self.painel_multicam.definir_status(t("Esse celular já está conectado."))
+            return ""
+        numero = 2
+        while f"cam{numero}" in self._secundarias:
+            numero += 1
+        id_fonte = f"cam{numero}"
+        cliente = ClienteCelCam(
+            destino.host, destino.porta_controle, destino.porta_video, pin=pin or self.perfis.pin_host(destino.host)
+        )
+        pipeline = PipelineVideo(
+            ProcessadorFrame(self.largura_saida, self.altura_saida),
+            largura_saida=self.largura_saida,
+            altura_saida=self.altura_saida,
+            usar_gpu=self.perfis.decodificacao_gpu(),
+            ao_fallback_h264=lambda _motivo: cliente.enviar(proto.cmd_config_video(codec="h264")),
+        )
+        self.multicam.adicionar(id_fonte)
+        extra = AdaptadorSecundario(
+            id_fonte, cliente, pipeline, self.multicam, functools.partial(self._publicar_extra, id_fonte), self
+        )
+        extra.conexao.connect(self._ao_conexao_extra)
+        extra.autenticacao.connect(self._ao_autenticacao_extra)
+        self._secundarias[id_fonte] = extra
+        self.painel_multicam.limpar_campos()
+        self.painel_multicam.definir_status(t("{id}: conectando a {host}…", id=id_fonte, host=destino.host))
+        self._atualizar_painel_multicam()
+        extra.conectar()
+        return id_fonte
+
+    def _publicar_extra(self, id_fonte: str, imagem, larg_img: int, alt_img: int) -> None:
+        """Roda na thread de vídeo da câmera extra: a saída é sempre o pipeline principal atual."""
+        adaptador = self._adaptador
+        if adaptador is not None:
+            adaptador.pipeline.publicar_quadro(id_fonte, imagem, larg_img, alt_img)
+
+    def _ao_conexao_extra(self, id_fonte: str, estado: str, detalhe: str) -> None:
+        if id_fonte not in self._secundarias:
+            return
+        if estado == CONECTADO:
+            texto = t("{id}: conectado", id=id_fonte)
+        else:
+            texto = t("{id}: sem conexão", id=id_fonte) + (f" ({detalhe})" if detalhe else "")
+        self.painel_multicam.definir_status(texto)
+
+    def _ao_autenticacao_extra(self, id_fonte: str, estado: str) -> None:
+        extra = self._secundarias.get(id_fonte)
+        if extra is None:
+            return
+        host, pin = extra.cliente.host, extra.cliente.pin
+        if estado == "ok":
+            if pin:
+                self.perfis.definir_pin_host(host, pin)
+            return
+        if estado == "pin_invalido":
+            self.perfis.definir_pin_host(host, "")
+        self.remover_camera(id_fonte)
+        self.painel_multicam.definir_status(
+            t("{id}: PIN ausente ou incorreto. Informe o PIN e adicione de novo.", id=id_fonte)
+        )
+
+    def remover_camera(self, id_fonte: str = "") -> None:
+        """Sem ``id_fonte``: a extra que está no ar ou, se for a principal, a última adicionada."""
+        if not id_fonte:
+            ativa = self.multicam.ativa
+            id_fonte = ativa if ativa in self._secundarias else next(reversed(self._secundarias), "")
+        extra = self._secundarias.pop(id_fonte, None)
+        if extra is None:
+            return
+        extra.blockSignals(True)  # eventos tardios são ignorados
+        extra.encerrar()
+        if self.multicam.ativa == id_fonte:
+            self.efeitos.reiniciar()
+        self.multicam.remover(id_fonte)
+        self.painel_multicam.definir_status("")
+        self._atualizar_painel_multicam()
+
+    def _remover_secundarias(self) -> None:
+        for id_fonte in list(self._secundarias):
+            self.remover_camera(id_fonte)
+
+    def selecionar_camera(self, id_fonte: str) -> bool:
+        """Troca o ângulo no ar."""
+        anterior = self.multicam.ativa
+        if not self.multicam.selecionar(id_fonte):
+            return False
+        if anterior != id_fonte:
+            self.efeitos.reiniciar()  # máscara e enquadramento não passam de um ângulo para outro
+        self._atualizar_painel_multicam()
+        return True
+
+    def configurar_multicam(
+        self,
+        modo: str | None = None,
+        posicao: str | None = None,
+        escala: float | None = None,
+        borda: bool | None = None,
+    ) -> None:
+        if modo is not None:
+            self.multicam.definir_modo(modo)
+        self.multicam.configurar_pip(posicao, escala, borda)
+        self.painel_multicam.definir_config(self.multicam.config)
+
+    def _atualizar_painel_multicam(self) -> None:
+        cameras = [(ID_PRINCIPAL, t("{id} (principal)", id=ID_PRINCIPAL))]
+        cameras += [(i, f"{i} · {extra.cliente.host}") for i, extra in self._secundarias.items()]
+        self.painel_multicam.definir_cameras(cameras, self.multicam.ativa)
+        self.painel_multicam.definir_config(self.multicam.config)
+
+    # ------------------------------------------------- API local e stream MJPEG
+    def _iniciar_api(self, porta: int, token: str, fps_mjpeg: float) -> None:
+        self._api_solicitada.connect(self._executar_acao_api)
+        self.api = ServidorApiLocal(
+            porta,
+            token=token,
+            obter_status=self._api_status,
+            acoes={
+                nome: functools.partial(self._solicitar_acao_api, nome)
+                for nome in ("cena", "gravar", "foto", "mudo", "multicam")
+            },
+            obter_quadro=self._api_quadro,
+            obter_cenas=lambda: list(self._cenas),
+            obter_cameras=lambda: list(self.multicam.ids),
+            fps_mjpeg=fps_mjpeg,
+        )
+        if not self.api.iniciar():
+            self.statusBar().showMessage(t("API local indisponível: a porta {porta} está em uso.", porta=porta), 8000)
+
+    def _conectado(self) -> bool:
+        return self._adaptador is not None and self._conexao_texto == CONECTADO
+
+    # Os métodos abaixo, até a validação, rodam na thread da API: só leem atributos e emitem sinal.
+    def _api_status(self) -> dict:
+        estado = self._estado
+        audio = proto.ler_audio(estado)
+        return {
+            "conectado": self._conectado(),
+            "camera_ativa": self.multicam.ativa,
+            "cameras": list(self.multicam.ids),
+            "lente_ativa": estado.get("camera_ativa"),
+            "modo_multicam": self.multicam.config.modo,
+            "gravando": self.gravador.gravando,
+            "mudo": bool(audio.suportado and audio.mudo),
+            "pausado": self._pausado,
+            "cena_ativa": self._cena_ativa,
+            "cenas": list(self._cenas),
+        }
+
+    def _api_quadro(self):
+        adaptador = self._adaptador
+        if adaptador is None or not (self._conexao_texto == CONECTADO or self.multicam.tem_imagem()):
+            return None
+        return adaptador.pipeline.ultimo_quadro
+
+    def _solicitar_acao_api(self, acao: str, payload: dict) -> None:
+        """Valida o pedido (``ValueError``/``AcaoIndisponivel``) e o agenda na thread da UI."""
+        if acao in ("gravar", "mudo") and not isinstance(payload.get("ativo", False), bool):
+            raise ValueError('"ativo" deve ser true ou false')
+        if acao == "gravar":
+            ligar = payload.get("ativo", not self.gravador.gravando)
+            if ligar and not self.gravador.gravando and not self._conectado():
+                raise AcaoIndisponivel("sem conexão com o celular")
+        elif acao == "foto":
+            adaptador = self._adaptador
+            if adaptador is None or adaptador.pipeline.ultimo_quadro is None:
+                raise AcaoIndisponivel("ainda não há imagem para fotografar")
+        elif acao == "mudo":
+            if not (self._conectado() and proto.ler_audio(self._estado).suportado):
+                raise AcaoIndisponivel("sem canal de áudio no celular")
+        elif acao == "cena":
+            if payload.get("nome") not in self._cenas:
+                raise ValueError('"nome" deve ser uma cena salva')
+            if not self._conectado():
+                raise AcaoIndisponivel("sem conexão com o celular")
+        elif acao == "multicam":
+            self._validar_multicam(payload)
+        self._api_solicitada.emit(acao, dict(payload))
+
+    def _validar_multicam(self, payload: dict) -> None:
+        campos = {"modo", "camera", "posicao", "escala", "borda", "alternar"}
+        if not payload or set(payload) - campos:
+            raise ValueError(f"informe um ou mais campos: {', '.join(sorted(campos))}")
+        if "modo" in payload and payload["modo"] not in MODOS:
+            raise ValueError(f'"modo" deve ser um de: {", ".join(MODOS)}')
+        if "camera" in payload and payload["camera"] not in self.multicam.ids:
+            raise ValueError("câmera desconhecida")
+        if "posicao" in payload and payload["posicao"] not in POSICOES_PIP:
+            raise ValueError(f'"posicao" deve ser uma de: {", ".join(POSICOES_PIP)}')
+        escala = payload.get("escala", 0.25)
+        if isinstance(escala, bool) or not isinstance(escala, (int, float)) or not math.isfinite(escala):
+            raise ValueError('"escala" deve ser um número')
+        for campo in ("borda", "alternar"):
+            if not isinstance(payload.get(campo, False), bool):
+                raise ValueError(f'"{campo}" deve ser true ou false')
+
+    def _executar_acao_api(self, acao: str, payload: dict) -> None:
+        """Thread da UI: mesmo caminho dos botões (o estado pode ter mudado desde o pedido)."""
+        if self._encerrando:
+            return
+        if acao == "gravar":
+            ligar = payload.get("ativo", not self.gravador.gravando)
+            if ligar != self.gravador.gravando and (self._conectado() or not ligar):
+                self.definir_gravacao(ligar)
+        elif acao == "foto":
+            self.tirar_foto()
+        elif acao == "mudo":
+            audio = proto.ler_audio(self._estado)
+            if audio.suportado:
+                self._ao_comando_usuario(proto.cmd_config_audio(mudo=payload.get("ativo", not audio.mudo)))
+        elif acao == "cena":
+            self.aplicar_cena(payload["nome"])
+        elif acao == "multicam":
+            self.configurar_multicam(
+                payload.get("modo"), payload.get("posicao"), payload.get("escala"), payload.get("borda")
+            )
+            if "camera" in payload:
+                self.selecionar_camera(payload["camera"])
+            elif payload.get("alternar"):
+                self.selecionar_camera(self._proxima_camera())
+
+    def _proxima_camera(self) -> str:
+        ids = self.multicam.ids
+        return ids[(ids.index(self.multicam.ativa) + 1) % len(ids)]
+
     # ------------------------------------------------------------ atualização
     def _ao_atualizacao_evento(self, ev: upd.EventoAtualizacao) -> None:
         self.painel_atualizacao.aplicar_evento(ev)
@@ -1153,9 +1458,12 @@ class JanelaPrincipal(QMainWindow):
     def closeEvent(self, evento: QCloseEvent) -> None:  # noqa: N802
         if not self._encerrando:
             self._encerrando = True
+            if self.api is not None:
+                self.api.parar()  # primeiro: nenhuma requisição chega durante o encerramento
             self._liberar_atalhos_globais()
             self._timer_telemetria.stop()
             self._timer_audio.stop()
+            self._remover_secundarias()
             self._encerrar_adaptador()
             if self._servicos is not None:
                 self._servicos.parar()

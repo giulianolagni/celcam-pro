@@ -22,8 +22,8 @@ android {
         // exige ACCESS_LOCAL_NETWORK, pedida em tempo de execução pela PrincipalActivity.
         // compileSdk 37 continua para usar FLASH_STRENGTH_LEVEL (API 35+).
         targetSdk = 35
-        versionCode = 14
-        versionName = "1.8.1"
+        versionCode = 15
+        versionName = "2.0.0"
     }
 
     signingConfigs {
