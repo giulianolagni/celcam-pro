@@ -14,6 +14,7 @@ dependencies = [
     "pyvirtualcam>=0.11",
     "zeroconf>=0.130",
     "sounddevice>=0.4.6",
+    "onnxruntime>=1.18",
 ]
 
 [project.optional-dependencies]
