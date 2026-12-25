@@ -169,6 +169,51 @@ def test_todos_os_comandos_validam_contra_o_schema():
         jsonschema.validate(cmd, esquema)
 
 
+# ----------------------------------------------------------------- codec
+
+def test_cmd_config_video_com_codec_e_bitrates_4k60():
+    assert p.BITRATES_VIDEO_KBPS == (2000, 5000, 10000, 18000, 30000, 45000)
+    assert p.cmd_config_video(codec="hevc") == {"tipo": "config_video", "codec": "hevc"}
+    assert "codec" not in p.cmd_config_video(fps=30)
+    with pytest.raises(ValueError):
+        p.cmd_config_video(codec="av1")
+
+
+def test_ler_codec_video_tolera_ausencia_e_lixo():
+    so_h264 = ("h264", ("h264",))
+    for estado in (None, {}, {"video": None}, {"video": "x"}, {"video": {}},
+                   {"video": {"codec": "hevc"}},  # sem a lista, HEVC não é anunciado
+                   {"video": {"codec": 3, "codecs_suportados": "hevc"}}):
+        assert p.ler_codec_video(estado) == so_h264, estado
+    video = {"codec": "hevc", "codecs_suportados": ["hevc", "h264", "av1"]}
+    assert p.ler_codec_video({"video": video}) == ("hevc", ("h264", "hevc"))
+    assert p.ler_codec_video({"video": {**video, "codec": "av1"}}) == ("h264", ("h264", "hevc"))
+
+
+def test_schema_config_video_e_estado_sync_com_e_sem_codec():
+    jsonschema = pytest.importorskip("jsonschema")
+    esquema = json.loads(ESQUEMA.read_text(encoding="utf-8"))
+
+    def valido(msg):
+        return jsonschema.Draft202012Validator(esquema).is_valid(msg)
+
+    for kbps in p.BITRATES_VIDEO_KBPS:
+        assert valido(p.cmd_config_video(3840, 2160, 60, kbps))
+        assert valido(p.cmd_config_video(3840, 2160, 60, kbps, "hevc"))
+    base = {"tipo": "config_video"}
+    for ruim in ({"codec": "av1"}, {"codec": 1}, {"codec": None}, {"bitrate_kbps": 60000}):
+        assert not valido({**base, **ruim}), ruim
+
+    # os blocos de `video` são conferidos direto no subesquema de estado_sync
+    video = esquema["$defs"]["estado_sync"]["properties"]["video"]
+    validador = jsonschema.Draft202012Validator({**video, "$defs": esquema["$defs"]})
+    antigo = {"largura": 1920, "altura": 1080, "fps": 30, "bitrate_kbps": 5000}
+    assert validador.is_valid(antigo)  # servidor sem codec
+    assert validador.is_valid({**antigo, "codec": "hevc", "codecs_suportados": ["h264", "hevc"]})
+    for ruim in ({"codec": "av1"}, {"codecs_suportados": []}, {"codecs_suportados": ["hevc"]}):
+        assert not validador.is_valid({**antigo, **ruim}), ruim
+
+
 # ----------------------------------------------------------------- exposição
 
 def test_cmd_config_exposicao_serializa_ev_inteiro():
