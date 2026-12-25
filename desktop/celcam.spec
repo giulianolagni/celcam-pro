@@ -6,6 +6,8 @@ Uso (a partir de ``desktop/``):
 Saída: ``desktop/dist/CelCamPro/CelCamPro`` (``.exe`` no Windows).
 """
 
+import glob
+import importlib.util
 import os
 import sys
 
@@ -24,6 +26,19 @@ for pacote in ("av", "pyvirtualcam", "zeroconf", "numpy", "sounddevice", "_sound
 
 binaries += collect_dynamic_libs("av")
 binaries += collect_dynamic_libs("sounddevice")  # PortAudio (ignorado se ausente no sistema)
+
+# onnxruntime é importado por importlib (ia_modelos.py): a análise estática do PyInstaller não o enxerga.
+if importlib.util.find_spec("onnxruntime") is not None:
+    binaries += collect_dynamic_libs("onnxruntime")
+    hiddenimports += ["onnxruntime", "onnxruntime.capi.onnxruntime_pybind11_state"]
+else:
+    print("AVISO: onnxruntime ausente; os efeitos de IA não estarão disponíveis no pacote.")
+
+# Modelos de IA embutidos (cache preenchido pelo scripts/build_release.ps1); sem eles o app baixa sob demanda.
+_MODELOS = sorted(glob.glob(os.path.join(SPECPATH, "vendor", "modelos", "*.onnx")))
+datas += [(_caminho, "modelos") for _caminho in _MODELOS]
+if not _MODELOS:
+    print("AVISO: nenhum modelo .onnx em vendor/modelos; o app baixará sob demanda.")
 
 if LINUX:
     # Linux: instalador da webcam virtual (v4l2loopback) vai junto no pacote.
