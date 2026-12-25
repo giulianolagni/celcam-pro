@@ -301,6 +301,27 @@ def test_card_de_efeitos_ia_cabe_no_painel_lateral(app, fonte_windows):
     assert card.minimumSizeHint().width() <= 360 - tema.ESPACO_M - barra, painel.chk_auto_framing.minimumSizeHint()
 
 
+def test_painel_controles_em_ingles_cabe_no_painel_lateral(app, fonte_windows):
+    from celcam import i18n
+
+    i18n.definir_idioma("en")
+    try:
+        conexao, captura, controles = PainelConexao(), PainelCaptura(), PainelControles()
+        assert conexao.btn_usb.text() == "Connect via USB"
+        assert conexao.lbl_estado.text() == "Disconnected"
+        assert captura.btn_gravar.text() == "Record"
+        assert controles.btn_inverter.text() == "Switch camera (C)"
+        assert controles.btn_grid.text() == "Grid (G): Off"
+        assert controles.btn_protecao_termica.text() == "Thermal protection"
+        # 360 px do painel lateral menos a margem direita e a barra de rolagem
+        barra = app.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent)
+        for painel in (conexao, captura, controles):
+            assert painel.minimumSizeHint().width() <= 360 - tema.ESPACO_M - barra, type(painel).__name__
+    finally:
+        i18n.definir_idioma("pt_BR")
+    assert PainelConexao().btn_usb.text() == "Conectar via USB"
+
+
 def test_painel_conexao_ip_manual_valido_e_invalido(app):
     painel = PainelConexao()
     dispositivos = []
