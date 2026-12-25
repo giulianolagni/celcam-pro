@@ -65,6 +65,12 @@ def extrair_preferencias(estado: dict) -> dict[str, Any]:
     if zoom.suportado:
         p["zoom"] = round(zoom.atual, 2)
     _extrair_controles_pro(estado, p)
+    if isinstance(estado.get("processamento"), dict):
+        proc = proto.ler_processamento(estado)
+        p["estabilizacao"] = proc.estabilizacao
+        p["reducao_ruido"] = proc.reducao_ruido
+        if proc.hdr_suportado:
+            p["hdr"] = proc.hdr
     if isinstance(estado.get("flash"), dict):
         flash = estado["flash"]
         p["flash_ligado"] = bool(flash.get("ligado", False))
@@ -144,6 +150,29 @@ def _comandos_controles_pro(alvo: dict[str, Any], atual: dict[str, Any], estado:
     return cmds
 
 
+def _comandos_processamento(
+    alvo: dict[str, Any], atual: dict[str, Any], estado: dict, trocou_camera: bool
+) -> list[dict[str, Any]]:
+    """Estabilização, redução de ruído e HDR: só modos suportados pela câmera ativa."""
+    if not isinstance(estado.get("processamento"), dict):
+        return []
+    proc = proto.ler_processamento(estado)
+    base = dict(atual)
+    if trocou_camera:  # o celular normaliza o processamento ao trocar de câmera
+        base["estabilizacao"] = "desligada"
+        base["reducao_ruido"] = "rapida" if "rapida" in proc.reducao_ruido_modos else "desligada"
+        base["hdr"] = False
+    cmds: list[dict[str, Any]] = []
+    for campo, modos in (("estabilizacao", proc.estabilizacao_modos), ("reducao_ruido", proc.reducao_ruido_modos)):
+        valor = alvo.get(campo)
+        if valor in modos and valor != base.get(campo):
+            cmds.append(proto.cmd_config_processamento(**{campo: valor}))
+    hdr = alvo.get("hdr")
+    if isinstance(hdr, bool) and proc.hdr_suportado and hdr != base.get("hdr"):
+        cmds.append(proto.cmd_config_processamento(hdr=hdr))
+    return cmds
+
+
 def _comandos(alvo: dict[str, Any], estado: dict) -> list[dict[str, Any]]:
     """Comandos necessários para levar ``estado`` às preferências ``alvo`` (só o que difere)."""
     atual = extrair_preferencias(estado)
@@ -165,6 +194,7 @@ def _comandos(alvo: dict[str, Any], estado: dict) -> list[dict[str, Any]]:
     if difere("zoom") and "zoom" in atual:
         cmds.append(proto.cmd_config_zoom(alvo["zoom"]))
     cmds.extend(_comandos_controles_pro(alvo, atual, estado, trocou_camera))
+    cmds.extend(_comandos_processamento(alvo, atual, estado, trocou_camera))
     if difere("flash_nivel") and "flash_nivel" in atual:
         cmds.append(proto.cmd_config_flash(nivel=alvo["flash_nivel"]))
     if difere("flash_ligado") and "flash_ligado" in atual:
@@ -195,7 +225,7 @@ def _comandos(alvo: dict[str, Any], estado: dict) -> list[dict[str, Any]]:
 
 
 # Preferências do PC que não existem no estado_sync (preservadas por salvar_estado).
-CHAVES_LOCAIS = ("abr_ativo", "audio_dispositivo", "audio_ganho", "audio_noise_gate", "audio_atraso_ms")
+CHAVES_LOCAIS = ("abr_ativo", "audio_dispositivo", "audio_ganho", "audio_noise_gate", "audio_atraso_ms", "focus_peaking")
 GANHO_AUDIO_PADRAO = 100  # em %
 GANHO_AUDIO_MAXIMO = 200
 ATRASO_AUDIO_MAXIMO_MS = 500
@@ -207,6 +237,8 @@ PREFERENCIAS_PADRAO: dict[str, Any] = {
     "wb_modo": "auto",
     "ae_travado": False,
     "exp_modo": "auto",
+    "estabilizacao": "desligada",
+    "hdr": False,
     "flash_ligado": False,
     "ring_ligado": False,
     "espelho_h": False,
@@ -295,6 +327,16 @@ class RepositorioPerfis:
         chave = chave_dispositivo(estado)
         prefs = self.carregar(chave)
         prefs["abr_ativo"] = bool(ativo)
+        return self.salvar(chave, prefs)
+
+    def focus_peaking(self, estado: dict | None) -> bool:
+        """Toggle do Focus Peaking no preview (padrão: desligado)."""
+        return self.carregar(chave_dispositivo(estado)).get("focus_peaking") is True
+
+    def definir_focus_peaking(self, estado: dict | None, ativo: bool) -> bool:
+        chave = chave_dispositivo(estado)
+        prefs = self.carregar(chave)
+        prefs["focus_peaking"] = bool(ativo)
         return self.salvar(chave, prefs)
 
     def dispositivo_audio(self, estado: dict | None) -> str | None:
@@ -412,6 +454,15 @@ class RepositorioPerfis:
     def definir_mostrar_hud(self, ativo: bool) -> bool:
         prefs = self.carregar(CHAVE_APP)
         prefs["mostrar_hud"] = bool(ativo)
+        return self.salvar(CHAVE_APP, prefs)
+
+    def decodificacao_gpu(self) -> bool:
+        """Opção "Decodificação H.264 por GPU" (padrão: ligada)."""
+        return bool(self.carregar(CHAVE_APP).get("decodificacao_gpu", True))
+
+    def definir_decodificacao_gpu(self, ativo: bool) -> bool:
+        prefs = self.carregar(CHAVE_APP)
+        prefs["decodificacao_gpu"] = bool(ativo)
         return self.salvar(CHAVE_APP, prefs)
 
     def ultimo_destino(self) -> tuple[str, int] | None:

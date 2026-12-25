@@ -83,15 +83,22 @@ class DiagnosticoRede:
 
 
 def linhas_hud(
-    fps_real: float | None, bitrate_kbps: float | None, latencia_ms: float | None, descartados: int
+    fps_real: float | None,
+    bitrate_kbps: float | None,
+    latencia_ms: float | None,
+    descartados: int,
+    decoder: str | None = None,
 ) -> list[str]:
     """Linhas do HUD sobre o preview, com largura fixa para os números não "dançarem"."""
     fps = f"{fps_real:6.1f}" if fps_real else "     —"
     bitrate = f"{bitrate_kbps:6.0f}" if bitrate_kbps else "     —"
     latencia = f"{latencia_ms:6.0f}" if latencia_ms is not None else "     —"
-    return [
+    linhas = [
         f"FPS         {fps}",
         f"Bitrate     {bitrate} kbps",
         f"Latência    {latencia} ms",
         f"Descartados {descartados:6d}",
     ]
+    if decoder is not None:
+        linhas.append(f"Decoder     {decoder}")
+    return linhas
