@@ -17,6 +17,7 @@ import numpy as np
 from ..rede.metricas import MetricasVideo
 from ..rede.protocolo import FrameVideo, TipoFrame
 from .decodificador import DecodificadorH264
+from .efeitos import EfeitosVisuais
 from .gravador import Gravador
 from .placeholder import gerar_frame_pausa
 from .processador import ALTURA_PADRAO, LARGURA_PADRAO, ProcessadorFrame, dimensoes_apos_rotacao
@@ -40,8 +41,10 @@ class PipelineVideo:
         largura_saida: int = LARGURA_PADRAO,
         altura_saida: int = ALTURA_PADRAO,
         usar_gpu: bool = True,
+        efeitos: EfeitosVisuais | None = None,
     ) -> None:
         self.processador = processador or ProcessadorFrame()
+        self.efeitos = efeitos
         self.webcam = webcam
         self.ao_imagem = ao_imagem
         self.decodificador = DecodificadorH264(usar_gpu=usar_gpu)
@@ -104,6 +107,8 @@ class PipelineVideo:
         """Nova conexão de vídeo: aguarda novo IDR e zera medições."""
         self.decodificador.reiniciar()
         self.metricas.reiniciar()
+        if self.efeitos is not None:
+            self.efeitos.reiniciar()
 
     def processar(self, frame: FrameVideo) -> None:
         """Trata um frame do protocolo. Nunca levanta exceção (a rede não pode cair por isso)."""
@@ -117,8 +122,13 @@ class PipelineVideo:
                     imagem, larg_img, alt_img = self._quadro_pausa, self._largura_saida, self._altura_saida
                 else:
                     imagem = self.processador.processar(dec.imagem, dec.rotacao_graus)
+                    if self.efeitos is not None:
+                        imagem = self.efeitos.processar(imagem)
                     h, w = dec.imagem.shape[:2]
                     larg_img, alt_img = dimensoes_apos_rotacao(w, h, dec.rotacao_graus)
+                    # Os efeitos demoram: a pausa pode ter sido ligada enquanto rodavam.
+                    if self._pausado.is_set():
+                        imagem, larg_img, alt_img = self._quadro_pausa, self._largura_saida, self._altura_saida
                 self._emitir(imagem, larg_img, alt_img)
                 self.metricas.registrar_imagem()
         except Exception:  # noqa: BLE001

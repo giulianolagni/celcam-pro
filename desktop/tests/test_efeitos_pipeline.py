@@ -1,0 +1,186 @@
+"""Cadeia de efeitos (Auto-Framing → Fundo Virtual) no pipeline, só com fakes."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from test_ui import WebcamFalsa, _gerar_stream_h264  # noqa: E402
+
+from celcam.rede.protocolo import FrameVideo, TipoFrame
+from celcam.video import efeitos as modulo
+from celcam.video.efeitos import ConfigEfeitosVisuais, EfeitosVisuais
+from celcam.video.pipeline import PipelineVideo
+from celcam.video.processador import ProcessadorFrame
+
+LIGADO = ConfigEfeitosVisuais(fundo_modo="cor", auto_framing=True)
+
+
+class Etapa:
+    """Processador falso: soma ``marca`` ao quadro e registra a chamada."""
+
+    def __init__(self, nome, marca, chamadas):
+        self.nome, self.marca, self.chamadas = nome, marca, chamadas
+        self.controlador = SimpleNamespace(zoom_max=0.0, suavidade="")
+        self.segmentador = self.detector = None
+        self.reinicios = 0
+        self.falhar = False
+        self.saida = None
+
+    def reiniciar(self):
+        self.reinicios += 1
+
+    def processar(self, imagem):
+        self.chamadas.append((self.nome, imagem))
+        if self.falhar:
+            raise RuntimeError("efeito quebrou")
+        self.saida = imagem + np.uint8(self.marca)
+        return self.saida
+
+
+class GerenciadorFalso:
+    def __init__(self, diretorio):
+        self.diretorio_cache = diretorio
+        self.baixados = []
+
+    def modelo_disponivel(self, chave):
+        return False
+
+    def caminho_modelo(self, chave):
+        return self.diretorio_cache / chave
+
+    def garantir_modelo(self, chave):
+        self.baixados.append(chave)
+        return self.caminho_modelo(chave)
+
+
+@pytest.fixture
+def cadeia(tmp_path):
+    chamadas = []
+    fundo, framing = Etapa("fundo", 2, chamadas), Etapa("framing", 1, chamadas)
+    ef = EfeitosVisuais(GerenciadorFalso(tmp_path), fundo, framing)
+    return SimpleNamespace(ef=ef, fundo=fundo, framing=framing, chamadas=chamadas)
+
+
+def _quadro():
+    return np.zeros((4, 4, 3), dtype=np.uint8)
+
+
+def test_desligado_nao_faz_trabalho(cadeia):
+    imagem = _quadro()
+    assert cadeia.ef.processar(imagem) is imagem
+    assert not cadeia.chamadas
+    assert cadeia.ef.preparar_modelos() == ("", False)
+
+
+def test_ordem_framing_depois_fundo_e_config_repassada(cadeia):
+    cadeia.ef.definir_config(LIGADO)
+    saida = cadeia.ef.processar(_quadro())
+    assert [nome for nome, _ in cadeia.chamadas] == ["framing", "fundo"]
+    assert cadeia.chamadas[1][1] is cadeia.framing.saida
+    assert (saida == 3).all()
+    assert cadeia.fundo.fundo_modo == "cor"
+    assert cadeia.framing.controlador.zoom_max == 2.0
+
+
+@pytest.mark.parametrize("quebrada, esperado", [("framing", 2), ("fundo", 1)])
+def test_falha_em_um_efeito_mantem_o_outro(cadeia, quebrada, esperado):
+    getattr(cadeia, quebrada).falhar = True
+    cadeia.ef.definir_config(LIGADO)
+    assert (cadeia.ef.processar(_quadro()) == esperado).all()
+
+
+def test_religar_e_reiniciar_zeram_estado_temporal(cadeia):
+    def reinicios():
+        cadeia.ef.processar(_quadro())
+        return cadeia.fundo.reinicios, cadeia.framing.reinicios
+
+    cadeia.ef.definir_config(LIGADO)
+    assert reinicios() == (1, 1)
+    assert reinicios() == (1, 1)
+    cadeia.ef.definir_config(ConfigEfeitosVisuais())
+    cadeia.ef.definir_config(LIGADO)  # desligou e religou sem frame no meio
+    assert reinicios() == (2, 2)
+    cadeia.ef.reiniciar()
+    assert reinicios() == (3, 3)
+
+
+def test_preparar_modelos(cadeia, monkeypatch):
+    class Modelo:
+        def __init__(self, caminho):
+            self.caminho = caminho
+
+    monkeypatch.setattr(modulo, "onnx_disponivel", lambda: True)
+    monkeypatch.setattr(modulo, "SegmentadorONNX", Modelo)
+    monkeypatch.setattr(modulo, "DetectorRostoONNX", Modelo)
+    cadeia.ef.definir_config(LIGADO)
+    mensagem, baixar = cadeia.ef.preparar_modelos()
+    assert mensagem and baixar and not cadeia.ef.gerenciador.baixados
+    assert cadeia.ef.preparar_modelos(forcar_download=True) == ("", False)
+    assert cadeia.ef.gerenciador.baixados == ["segmentacao", "rosto"]
+    assert cadeia.fundo.segmentador and cadeia.framing.detector
+
+
+def test_preparar_modelos_rebaixa_cache_corrompido_e_nao_levanta(cadeia, monkeypatch):
+    def quebrado(caminho):
+        raise RuntimeError("onnx inválido")
+
+    monkeypatch.setattr(modulo, "onnx_disponivel", lambda: True)
+    monkeypatch.setattr(modulo, "SegmentadorONNX", quebrado)
+    cadeia.ef.definir_config(ConfigEfeitosVisuais(fundo_modo="desfoque"))
+    mensagem, baixar = cadeia.ef.preparar_modelos(forcar_download=True)
+    assert "onnx inválido" in mensagem and baixar
+    assert cadeia.ef.gerenciador.baixados == ["segmentacao", "segmentacao"]
+    monkeypatch.setattr(modulo, "onnx_disponivel", lambda: False)
+    mensagem, baixar = cadeia.ef.preparar_modelos()
+    assert mensagem and not baixar
+
+
+def _pipeline(cadeia):
+    webcam, previews, gravados = WebcamFalsa(), [], []
+    pipe = PipelineVideo(
+        ProcessadorFrame(640, 360), webcam, lambda img, w, h: previews.append(img), efeitos=cadeia.ef
+    )
+    pipe.gravador = SimpleNamespace(adicionar=gravados.append)
+    cadeia.ef.definir_config(LIGADO)
+    idr = FrameVideo(TipoFrame.IDR, 1, 0, _gerar_stream_h264(320, 180, 1)[0])
+    return pipe, idr, webcam, previews, gravados
+
+
+def test_pipeline_propaga_efeitos_para_todas_as_saidas(cadeia):
+    pipe, idr, webcam, previews, gravados = _pipeline(cadeia)
+    pipe.processar(idr)
+    final = cadeia.fundo.saida
+    assert pipe.ultimo_quadro is final and previews[0] is final and gravados[0] is final
+    assert (webcam.quadros[0] == final).all()
+    antes = cadeia.fundo.reinicios
+    pipe.reiniciar()
+    cadeia.ef.processar(_quadro())
+    assert cadeia.fundo.reinicios == antes + 1
+
+
+def test_pipeline_pausado_pula_efeitos(cadeia):
+    pipe, idr, _, previews, _ = _pipeline(cadeia)
+    pipe.definir_pausado(True)
+    pipe.processar(idr)
+    assert not cadeia.chamadas
+    assert all(img is previews[0] for img in previews)
+
+
+def test_pipeline_nao_emite_quadro_real_se_pausar_durante_os_efeitos(cadeia):
+    pipe, idr, _, previews, _ = _pipeline(cadeia)
+    original = cadeia.fundo.processar
+
+    def pausar_no_meio(imagem):
+        pipe.definir_pausado(True)
+        return original(imagem)
+
+    cadeia.fundo.processar = pausar_no_meio
+    pipe.processar(idr)
+    assert len(previews) == 2 and previews[1] is previews[0]
+
+
+def test_pipeline_sobrevive_a_excecao_no_efeito(cadeia):
+    cadeia.framing.falhar = cadeia.fundo.falhar = True
+    pipe, idr, webcam, previews, _ = _pipeline(cadeia)
+    pipe.processar(idr)
+    assert len(previews) == len(webcam.quadros) == 1
