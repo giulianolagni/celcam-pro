@@ -1,34 +1,71 @@
 # CelCam Pro
 
-Webcam profissional usando um celular Android (Kotlin) e um aplicativo Desktop para PC (Python/PySide6). O celular captura e codifica vídeo H.264; o PC decodifica, mostra o preview, controla a câmera remotamente e expõe uma webcam virtual.
+Transforme seu celular Android em uma **webcam profissional** para Windows e Linux — por USB ou Wi-Fi, com controles manuais de câmera, efeitos de IA, saída nativa para OBS e suporte a múltiplas câmeras.
 
-## Estrutura
+**Versão atual:** `v2.0.0` (Android `versionCode 15` · Desktop `2.0.0`)
 
-| Pasta | Conteúdo |
+---
+
+## Principais Recursos
+
+- **Vídeo em alta qualidade (Camera2 + MediaCodec):** H.264 e HEVC (com fallback automático para H.264), suporte a até 4K60, decodificação por GPU no PC (D3D11VA/DXVA2/NVDEC via PyAV com fallback CPU), estabilização (EIS/OIS), redução de ruído e HDR.
+- **Controles profissionais em tempo real:** troca entre todas as lentes físicas/lógicas, foco manual por distância com *Focus Peaking*, toque/clique para focar, ISO/obturador, flash variável, Ring Light e modo Tela Escura (*Dim Screen*).
+- **Webcam Virtual Nativa (`mfvcam` / `pyvirtualcam`):** funciona direto no OBS, Teams, Zoom, Google Meet e Discord (no Windows 11 com driver nativo via `MFCreateVirtualCamera` e fallback seguro se não houver driver).
+- **Saída direta para OBS (`HTTP-MJPEG`):** stream contínuo em `http://127.0.0.1:5548/stream.mjpeg` pronto para usar como *Media Source* ou *Browser Source* no OBS Studio (FPS configurável com `--fps-mjpeg`).
+- **API Local e Stream Deck:** servidor HTTP local em `http://127.0.0.1:5548` (`/api/status`, `/api/acoes`, troca de cena, gravação, foto, mudo e multicâmera), com proteção opcional por token (`--token-api`).
+- **Multicâmera (2+ celulares simultâneos):** modos câmera única (troca de ângulo), Picture-in-Picture (PiP) e lado a lado, com painel dedicado no desktop.
+- **Efeitos de estúdio e áudio:** desfoque/troca de fundo e Chroma Key (ONNX), Auto-Framing, ajustes de cor + LUT `.cube`, overlays (logo, lower-third, moldura), gravação MP4/foto, cenas, atalhos globais e captura de áudio PCM com VU, Noise Gate e delay.
+- **Idiomas:** Português (PT-BR), Inglês (EN) e Espanhol (ES) no Android e no Desktop.
+
+---
+
+## Arquitetura
+
+| Pasta | Stack e Papel |
 |---|---|
-| `android/` | App Android (Kotlin, Camera2, MediaCodec, Views + View Binding) |
-| `desktop/` | App Desktop (Python 3.11+, PySide6, PyAV, pyvirtualcam) |
-| `protocolo/` | Contrato único: `PROTOCOLO.md` e `comandos.schema.json` |
-| `scripts/` | Simulador de celular e instaladores de webcam virtual |
-| `docs/` | `CONTEXTO_GERAL.md` (ambiente, decisões e mapa de módulos) |
+| `android/` | App Android em Kotlin (Camera2, MediaCodec, Views + View Binding, Material 3, NSD) |
+| `desktop/` | App Desktop em Python 3.11+ (PySide6, PyAV, NumPy, `pyvirtualcam`/MFVCam, `sounddevice`, `onnxruntime`, `zeroconf`) |
+| `protocolo/` | Contrato de rede: TCP 5544 (vídeo H.264/HEVC), TCP 5545 (controle NDJSON), TCP 5546 (áudio PCM) |
+| `scripts/` | Simulador de celular para desenvolvimento sem hardware e scripts de build/instalação |
+| `docs/` | Documentação técnica viva (`CONTEXTO_GERAL.md`) |
 
-## Conexão
+---
 
-- **Vídeo:** TCP 5544 (H.264 Annex-B emoldurado).
-- **Controle:** TCP 5545 (NDJSON bidirecional).
-- **USB:** `adb forward` automático. **Wi-Fi:** descoberta mDNS `_celcam._tcp.` ou IP manual.
+## Instalação e Uso
 
-Veja `protocolo/PROTOCOLO.md` para o contrato completo.
+### 1. Conexão
+- **USB:** conecte o celular com Depuração USB ativa (`adb forward` automático).
+- **Wi-Fi:** conecte celular e PC na mesma rede (descoberta automática via mDNS `_celcam._tcp.`, QR Code/PIN ou IP manual).
 
-## Status
+### 2. Rodar o Desktop localmente (desenvolvimento)
 
-v1.1.0. Detalhes do ambiente, mapa de módulos e decisões em `docs/CONTEXTO_GERAL.md`.
-
-## Testar sem celular (simulador)
-
-```
+```powershell
 cd desktop
-.venv/Scripts/python.exe ../scripts/simulador_celular.py          # servidor S24 simulado em 5544/5545
-.venv/Scripts/python.exe -m celcam                                 # app desktop: conectar em 127.0.0.1
-.venv/Scripts/python.exe -m pytest -v                              # suíte completa (inclui E2E)
+python -m venv .venv
+.venv\Scripts\pip install -e ".[dev]"
+.venv\Scripts\python -m celcam
 ```
+
+Opções úteis de linha de comando: `--porta-api 5548`, `--token-api <segredo>`, `--sem-api`, `--fps-mjpeg 30`, `--minimizado`.
+
+### 3. Testar sem celular (simulador) e rodar testes
+
+```powershell
+cd desktop
+.venv\Scripts\python ../scripts/simulador_celular.py   # celular simulado em 5544/5545
+.venv\Scripts\python -m pytest -q                      # suíte Desktop
+```
+
+```powershell
+cd android
+.\gradlew.bat test lint assembleDebug                  # suíte Android
+```
+
+---
+
+## Apoiar o Projeto
+
+Se o CelCam Pro ajuda nas suas lives, reuniões ou gravações, você pode apoiar o desenvolvimento contínuo do projeto:
+
+<!-- TODO: inserir link Buy Me a Coffee -->
+- [Apoiar no Buy Me a Coffee](COLE_SEU_LINK_BMC_AQUI)
