@@ -158,6 +158,7 @@ class JanelaPrincipal(QMainWindow):
         self._perfil_reaplicado = False  # só captura/salva depois de reaplicar o perfil da sessão
         self._pausado = False  # modo privacidade "Volto já" (vale para todas as conexões)
         self._acao_pausar: QAction | None = None  # criada na bandeja, se ela existir
+        self._focus_peaking = False  # só preview; a preferência é salva por aparelho
 
         self.processador = ProcessadorFrame(largura_saida, altura_saida)
         self.webcam: WebcamVirtual | None = WebcamVirtual() if usar_webcam else None
@@ -292,6 +293,7 @@ class JanelaPrincipal(QMainWindow):
         self.painel_controles.audio_ganho_alterado.connect(self._ao_audio_ganho)
         self.painel_controles.audio_noise_gate_alterado.connect(self._ao_audio_noise_gate)
         self.painel_controles.audio_atraso_alterado.connect(self._ao_audio_atraso)
+        self.painel_controles.focus_peaking_alterado.connect(self._ao_focus_peaking)
         self._atualizar_saidas_audio()
         self.painel_controles.restaurar_padrao.connect(self.restaurar_padrao)
         self.painel_controles.aplicar_cena.connect(self.aplicar_cena)
@@ -367,6 +369,15 @@ class JanelaPrincipal(QMainWindow):
         self._acao_hud.setChecked(self.perfis.mostrar_hud())
         self._acao_hud.toggled.connect(self._ao_mostrar_hud)
         menu.addAction(self._acao_hud)
+        self._acao_gpu = QAction("Decodificação H.264 por GPU", menu, checkable=True)
+        self._acao_gpu.setChecked(self.perfis.decodificacao_gpu())
+        self._acao_gpu.toggled.connect(self._ao_decodificacao_gpu)
+        menu.addAction(self._acao_gpu)
+
+    def _ao_decodificacao_gpu(self, ativo: bool) -> None:
+        self.perfis.definir_decodificacao_gpu(ativo)
+        if self._adaptador is not None:
+            self._adaptador.pipeline.decodificador.definir_usar_gpu(ativo)
 
     def _ao_mostrar_hud(self, ativo: bool) -> None:
         self.perfis.definir_mostrar_hud(ativo)
@@ -377,8 +388,15 @@ class JanelaPrincipal(QMainWindow):
             self.preview.definir_hud(None)
             return
         pipe, cliente = self._adaptador.pipeline, self._adaptador.cliente
+        hw = pipe.aceleracao_hw
         self.preview.definir_hud(
-            linhas_hud(pipe.fps_real, pipe.bitrate_real_kbps, cliente.latencia_ms, pipe.quadros_descartados)
+            linhas_hud(
+                pipe.fps_real,
+                pipe.bitrate_real_kbps,
+                cliente.latencia_ms,
+                pipe.quadros_descartados,
+                decoder=f"GPU ({hw})" if hw else "CPU",
+            )
         )
 
     def _ao_conectar_automaticamente(self, ativo: bool) -> None:
@@ -569,11 +587,16 @@ class JanelaPrincipal(QMainWindow):
         self._encerrar_adaptador()
         cliente = ClienteCelCam(host, porta_controle, porta_video, pin=pin or self.perfis.pin_host(host))
         pipeline = PipelineVideo(
-            self.processador, self.webcam, largura_saida=self.largura_saida, altura_saida=self.altura_saida
+            self.processador,
+            self.webcam,
+            largura_saida=self.largura_saida,
+            altura_saida=self.altura_saida,
+            usar_gpu=self.perfis.decodificacao_gpu(),
         )
         pipeline.definir_pausado(self._pausado)  # a pausa persiste entre conexões
         pipeline.gravador = self.gravador
         adaptador = AdaptadorCliente(cliente, pipeline, self)
+        adaptador.definir_focus_peaking(self._focus_peaking)
         adaptador.conexao.connect(self._ao_conexao)
         adaptador.estado_sync.connect(self._ao_estado_sync)
         adaptador.evento_foco.connect(self._ao_evento_foco)
@@ -684,6 +707,7 @@ class JanelaPrincipal(QMainWindow):
                 self._aplicar_ganho_audio(self.perfis.ganho_audio(estado))
                 self._aplicar_noise_gate(self.perfis.noise_gate_audio(estado))
                 self._aplicar_atraso_audio(self.perfis.atraso_audio(estado))
+                self._aplicar_focus_peaking(self.perfis.focus_peaking(estado))
                 self._atualizar_saidas_audio()
             elif not (self._abr_ativo and self.abr.degradado):  # não grava a qualidade degradada pelo ABR
                 self.perfis.salvar_estado(estado)
@@ -726,6 +750,16 @@ class JanelaPrincipal(QMainWindow):
     def _ao_audio_atraso(self, ms: int) -> None:
         self.audio.atraso_ms = ms
         self.perfis.definir_atraso_audio(self._estado, self.audio.atraso_ms)
+
+    def _aplicar_focus_peaking(self, ativo: bool) -> None:
+        self._focus_peaking = ativo
+        if self._adaptador is not None:
+            self._adaptador.definir_focus_peaking(ativo)
+        self.painel_controles.definir_focus_peaking(ativo)
+
+    def _ao_focus_peaking(self, ativo: bool) -> None:
+        self._aplicar_focus_peaking(ativo)
+        self.perfis.definir_focus_peaking(self._estado, ativo)
 
     def _tratar_audio(self, estado: dict) -> None:
         """Liga/desliga o receptor de áudio (porta 5546) conforme ``audio.ativo`` do ``estado_sync``."""
@@ -794,6 +828,7 @@ class JanelaPrincipal(QMainWindow):
         self._aplicar_ganho_audio(100)
         self._aplicar_noise_gate(False)
         self._aplicar_atraso_audio(0)
+        self._aplicar_focus_peaking(False)
 
     # ------------------------------------------------------------------ cenas
     def _atualizar_cenas(self, selecionada: str = "") -> None:

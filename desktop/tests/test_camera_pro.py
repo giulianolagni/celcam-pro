@@ -1,13 +1,17 @@
 """Processamento de imagem (EIS/OIS, NR, HDR) e foco manual: codec e simulador."""
 
 import json
+import time
 from pathlib import Path
 
 import jsonschema
 import pytest
+from PySide6.QtWidgets import QApplication
 
 import simulador_celular as sim
+from celcam.perfil import RepositorioPerfis
 from celcam.rede import protocolo as p
+from celcam.ui.janela_principal import JanelaPrincipal
 
 ESQUEMA = json.loads(
     (Path(__file__).resolve().parents[2] / "protocolo" / "comandos.schema.json").read_text(encoding="utf-8")
@@ -175,3 +179,49 @@ def test_estado_sync_antigo_continua_valido_no_schema():
     del snap["processamento"]
     snap["foco"] = {"modo": "continuo"}
     _validar(snap)
+
+
+# ---------------------------------------------------------------- UI e simulador
+def test_e2e_painel_controla_o_simulador(tmp_path):
+    app = QApplication.instance() or QApplication([])
+
+    def esperar(condicao, tempo=8.0):
+        limite = time.monotonic() + tempo
+        while time.monotonic() < limite:
+            app.processEvents()
+            if condicao():
+                return True
+            time.sleep(0.01)
+        return False
+
+    with sim.SimuladorCelular("127.0.0.1", 0, 0, video=(640, 480, 24, 2000)) as celular:
+        janela = JanelaPrincipal(
+            usar_webcam=False, iniciar_servicos=False, perfis=RepositorioPerfis(tmp_path / "perfis")
+        )
+        painel = janela.painel_controles
+        try:
+            janela._conectar("127.0.0.1", celular.porta_controle, celular.porta_video)
+            recebidos, enviados = [], []
+            janela._adaptador.estado_sync.connect(recebidos.append)
+            painel.comando.connect(enviados.append)
+            assert esperar(lambda: painel.isEnabled() and painel.slider_foco_manual.isEnabled())
+
+            painel.slider_foco_manual.slider.setValue(40)
+            assert esperar(lambda: painel.lbl_foco.text() == "Manual (25 cm)")
+            painel.combo_estabilizacao.activated.emit(painel.combo_estabilizacao.findData("eis"))
+            assert esperar(lambda: painel.combo_estabilizacao.currentData() == "eis")
+            painel.combo_reducao_ruido.activated.emit(painel.combo_reducao_ruido.findData("alta"))
+            assert esperar(lambda: painel.combo_reducao_ruido.currentData() == "alta")
+            painel.btn_hdr.click()
+            assert esperar(painel.btn_hdr.isChecked)
+
+            painel.comando.emit(p.cmd_trocar_camera("frontal_aberta"))
+            assert esperar(lambda: not painel.slider_foco_manual.isEnabled())
+            assert not painel.btn_hdr.isEnabled()
+            assert painel.combo_estabilizacao.findData("ois") < 0
+
+            assert recebidos and len(enviados) == 5
+            for mensagem in enviados + recebidos:
+                _validar(mensagem)
+        finally:
+            janela.close()
