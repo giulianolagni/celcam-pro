@@ -29,6 +29,8 @@
     { "$ref": "#/$defs/config_exposicao_manual" },
     { "$ref": "#/$defs/config_protecao_termica" },
     { "$ref": "#/$defs/config_audio" },
+    { "$ref": "#/$defs/config_processamento" },
+    { "$ref": "#/$defs/config_foco_manual" },
     { "$ref": "#/$defs/ping" }
   ],
   "$defs": {
@@ -40,6 +42,8 @@
     "modo_balanco_branco": { "enum": ["auto", "travado", "manual"] },
     "modo_exposicao_manual": { "enum": ["auto", "manual"] },
     "rotacao": { "enum": [0, 90, 180, 270] },
+    "modo_estabilizacao": { "enum": ["desligada", "ois", "eis"] },
+    "modo_reducao_ruido": { "enum": ["desligada", "rapida", "alta"] },
     "resolucao": {
       "type": "object",
       "required": ["largura", "altura"],
@@ -140,7 +144,26 @@
           "type": "object",
           "required": ["modo"],
           "properties": {
-            "modo": { "enum": ["continuo", "travado", "ponto"] }
+            "modo": { "enum": ["continuo", "travado", "ponto", "manual"] },
+            "distancia_dioptrias": { "type": "number", "minimum": 0 },
+            "max_dioptrias": { "type": "number", "minimum": 0 },
+            "suportado_manual": { "type": "boolean" }
+          },
+          "additionalProperties": true
+        },
+        "processamento": {
+          "type": "object",
+          "required": [
+            "estabilizacao", "estabilizacao_modos", "reducao_ruido",
+            "reducao_ruido_modos", "hdr", "hdr_suportado"
+          ],
+          "properties": {
+            "estabilizacao": { "$ref": "#/$defs/modo_estabilizacao" },
+            "estabilizacao_modos": { "type": "array", "items": { "$ref": "#/$defs/modo_estabilizacao" } },
+            "reducao_ruido": { "$ref": "#/$defs/modo_reducao_ruido" },
+            "reducao_ruido_modos": { "type": "array", "items": { "$ref": "#/$defs/modo_reducao_ruido" } },
+            "hdr": { "type": "boolean" },
+            "hdr_suportado": { "type": "boolean" }
           },
           "additionalProperties": true
         },
@@ -459,6 +482,26 @@
         "tipo": { "const": "config_audio" },
         "ativo": { "type": "boolean" },
         "mudo": { "type": "boolean" }
+      },
+      "additionalProperties": true
+    },
+    "config_processamento": {
+      "type": "object",
+      "required": ["tipo"],
+      "properties": {
+        "tipo": { "const": "config_processamento" },
+        "estabilizacao": { "$ref": "#/$defs/modo_estabilizacao" },
+        "reducao_ruido": { "$ref": "#/$defs/modo_reducao_ruido" },
+        "hdr": { "type": "boolean" }
+      },
+      "additionalProperties": true
+    },
+    "config_foco_manual": {
+      "type": "object",
+      "required": ["tipo", "distancia_dioptrias"],
+      "properties": {
+        "tipo": { "const": "config_foco_manual" },
+        "distancia_dioptrias": { "type": "number", "minimum": 0 }
       },
       "additionalProperties": true
     }
