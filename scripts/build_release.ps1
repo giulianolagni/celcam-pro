@@ -12,7 +12,7 @@
     A versao e lida de desktop/pyproject.toml (campo version). Rode a partir de qualquer pasta.
 
 .PARAMETER PularAndroid
-    Pula o build do APK (reaproveita dist/v<versao>/CelCamPro-v<versao>-android.apk existente).
+    Pula o build do APK (reaproveita o APK em dist/v<versao>/, se existir; sem ele, release so Desktop).
 
 .PARAMETER PularDesktop
     Pula o PyInstaller e o ZIP (reaproveita o ZIP existente).
@@ -64,7 +64,7 @@ if (-not $PularAndroid) {
     if (-not (Test-Path $apkOrigem)) { throw "APK nao encontrado: $apkOrigem" }
     Copy-Item $apkOrigem (Join-Path $Saida $NomeApk) -Force
 } elseif (-not (Test-Path (Join-Path $Saida $NomeApk))) {
-    throw "-PularAndroid usado, mas $NomeApk nao existe em $Saida."
+    Write-Warning "$NomeApk nao existe em ${Saida}: gerando release somente Desktop."
 }
 
 # --- 2. PyInstaller ---
@@ -151,6 +151,7 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
     Copy-Item (Join-Path $pacote '*') $raizZip -Recurse -Force
     Copy-Item (Join-Path $PSScriptRoot 'instalar_webcam_win.ps1') $raizZip -Force
 
+    $apkLeiame = if (Test-Path (Join-Path $Saida $NomeApk)) { "($NomeApk)" } else { '(versao mais recente disponivel)' }
     $leiame = @"
 CelCam Pro v$Versao - Desktop para Windows (x64)
 ================================================
@@ -160,7 +161,7 @@ O CelCam Pro transforma o celular Android em uma webcam profissional no PC.
 COMO USAR
 1. Extraia esta pasta inteira (nao execute de dentro do ZIP).
 2. Execute CelCamPro.exe.
-3. Instale o aplicativo Android (CelCamPro-v$Versao-android.apk) no celular e abra-o.
+3. Instale o aplicativo Android $apkLeiame no celular e abra-o.
 4. Conecte por USB (Depuracao USB ativada e 'adb' instalado) ou pela mesma rede Wi-Fi
    (descoberta automatica mDNS ou IP manual no campo da janela principal).
 
@@ -197,7 +198,8 @@ PROBLEMAS COMUNS
 
 # --- 4. SHA256SUMS.txt ---
 Write-Host "`n>> SHA256SUMS.txt" -ForegroundColor Cyan
-$linhas = foreach ($nome in @($NomeApk, $NomeZip)) {
+$artefatos = @($NomeApk, $NomeZip) | Where-Object { Test-Path (Join-Path $Saida $_) }
+$linhas = foreach ($nome in $artefatos) {
     $hash = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $Saida $nome)).Hash.ToLower()
     "$hash  $nome"
 }
