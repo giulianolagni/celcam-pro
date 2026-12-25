@@ -215,7 +215,9 @@ def test_processador_ordem_das_etapas(tmp_path):
     esperado = ajustar_saturacao(esperado, 30)
     esperado = aplicar_lut(esperado, carregar_lut_cube(caminho))
     esperado = ajustar_nitidez(esperado, 40)
-    assert np.array_equal(ProcessadorCor().processar(imagem, config), esperado)
+    saida = ProcessadorCor().processar(imagem, config)
+    assert np.abs(saida[1:-1, 1:-1].astype(int) - esperado[1:-1, 1:-1]).max() <= 2
+    assert not cor._falhas  # o caminho FFmpeg foi de fato usado
 
 
 def test_processador_cacheia_erro_e_limpa_ao_remover(tmp_path, monkeypatch):
@@ -264,8 +266,16 @@ def test_desempenho_1080p(tmp_path):
         "lut 1D": _melhor_ms(lambda: aplicar_lut(imagem, lut_1d)),
         "lut 3D 33": _melhor_ms(lambda: aplicar_lut(imagem, lut)),
     }
+    processador = ProcessadorCor()
+    config = ConfigCor(
+        brilho=10, contraste=10, saturacao=30, nitidez=50, lut_caminho=str(tmp_path / "id33.cube")
+    )
+    processador.processar(imagem, config)  # monta o grafo
+    tempos["cadeia completa"] = _melhor_ms(lambda: processador.processar(imagem, config))
     print(" | ".join(f"{nome}: {ms:.1f} ms" for nome, ms in tempos.items()))
     # Folga larga para não oscilar em máquinas lentas; os números reais vão no relatório.
     assert tempos["brilho/contraste"] < 40
     assert tempos["lut 1D"] < 60
+    assert tempos["cadeia completa"] < 150
     assert sum(tempos.values()) < 600
+    assert not cor._falhas
