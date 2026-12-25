@@ -73,3 +73,27 @@ def test_preferencia_mostrar_hud(tmp_path):
     assert repo.mostrar_hud() is False
     assert repo.definir_mostrar_hud(True)
     assert RepositorioPerfis(tmp_path).mostrar_hud() is True
+
+
+def test_diagnostico_e_hud_em_ingles_com_restauracao():
+    from celcam import i18n
+
+    i18n.definir_idioma("en")
+    try:
+        d = DiagnosticoRede()
+        assert d.amostrar(20.0, 30.0, 30.0) is None
+        assert d.amostrar(20.0, 30.0, 30.0) is None
+        assert d.amostrar(20.0, 30.0, 30.0) == "Network good: latency 20 ms, 30 of 30 FPS."
+        ruim = DiagnosticoRede()
+        for _ in range(2):
+            ruim.amostrar(400.0, 5.0, 30.0)
+        assert ruim.amostrar(400.0, 5.0, 30.0).startswith("Network poor: latency 400 ms")
+        linhas = linhas_hud(30.0, 4000.0, 20.0, 2, "HEVC (CPU)")
+        assert linhas[0] == f"{'FPS':<12}{30.0:6.1f}"
+        assert linhas[1].startswith("Bitrate") and linhas[1].endswith("kbps")
+        assert linhas[2].startswith("Latency")
+        assert linhas[3].startswith("Dropped")
+        assert linhas[4] == "Decoder     HEVC (CPU)"
+    finally:
+        i18n.definir_idioma("pt_BR")
+    assert linhas_hud(None, None, None, 0)[0] == f"{'FPS':<12}{'—':>6}"

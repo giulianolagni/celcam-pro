@@ -354,6 +354,48 @@ def test_preview_grid_e_anel_pintam_sem_erro(app):
 
 
 # ---------------------------------------------------------------- telemetria
+def test_textos_da_ui_em_ingles_e_preview_avaliado_na_pintura(app):
+    from celcam import i18n
+    from celcam.atualizacao import atualizador as upd
+    from celcam.ui.painel_atualizacao import PainelAtualizacao
+
+    i18n.definir_idioma("en")
+    try:
+        preview = PreviewWidget()
+        assert preview._mensagem is None  # padrão só é traduzido na pintura
+        painel = PainelAtualizacao("1.9.0")
+        assert painel.btn_verificar.text() == "Check for updates"
+        assert painel.lbl_versao.text() == "Version 1.9.0"
+        painel.aplicar_evento(upd.EventoAtualizacao(upd.VERIFICANDO))
+        assert painel.lbl_status.text() == "Checking for updates…"
+        assert formatar_telemetria(30.0, 20.0, 4000.0, None)["fps"] == "FPS  30.0"
+        assert formatar_telemetria(30.0, 20.0, 4000.0, None)["latencia"] == "Latency   20 ms"
+    finally:
+        i18n.definir_idioma("pt_BR")
+    assert formatar_telemetria(30.0, 20.0, 4000.0, None)["latencia"] == "Latência   20 ms"
+
+
+def test_janela_troca_idioma_pelo_submenu_e_persiste(app, tmp_path):
+    from celcam import i18n
+
+    perfis = RepositorioPerfis(tmp_path)
+    try:
+        janela = JanelaPrincipal(usar_webcam=False, iniciar_servicos=False, perfis=perfis)
+        menu_opcoes = next(a.menu() for a in janela.menuBar().actions() if a.text() == "Opções")
+        submenu = next(a.menu() for a in menu_opcoes.actions() if a.text() == "Idioma")
+        acoes = {a.text(): a for a in submenu.actions()}
+        assert set(acoes) == {"Automático", "Português (Brasil)", "English", "Español"}
+        assert acoes["Automático"].isChecked()
+        acoes["English"].trigger()
+        assert perfis.idioma() == "en"
+        assert i18n.idioma_atual() == "en"
+        assert "Restart the app" in janela.statusBar().currentMessage()
+        janela.close()
+    finally:
+        i18n.definir_idioma("pt_BR")
+        perfis.definir_idioma("auto")
+
+
 def test_formatar_telemetria():
     t = formatar_telemetria(29.8, 12.4, 4870.0, ESTADO)
     assert t["fps"].strip() == "FPS  29.8" and "12 ms" in t["latencia"] and "4.9 Mbps" in t["bitrate"]

@@ -80,3 +80,15 @@ def test_t_formata_placeholders(monkeypatch):
 def test_todos_os_catalogos_tem_textos_nao_vazios():
     for chave, valor in en.TRADUCOES.items():
         assert chave and valor.strip(), chave
+
+
+def test_t_traduz_textos_com_placeholders_em_ingles():
+    i18n.definir_idioma("en")
+    try:
+        assert i18n.t("FPS {valor}", valor="30.0") == "FPS 30.0"
+        assert i18n.t("Gravando em {nome}", nome="a.mp4") == "Recording to a.mp4"
+        assert i18n.t("Baixando a versão {versao}… {progresso:3d}%", versao="1.9", progresso=7) == (
+            "Downloading version 1.9…   7%"
+        )
+    finally:
+        i18n.definir_idioma("pt_BR")

@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 from typing import Callable
 
+from ..i18n import t
+
 _JANELA_MEDICAO_S = 1.0
 _AMOSTRAS_DIAGNOSTICO = 3
 
@@ -78,8 +80,11 @@ class DiagnosticoRede:
         latencia = sum(a[0] for a in self._amostras) / len(self._amostras)
         fps = sum(a[1] for a in self._amostras) / len(self._amostras)
         nivel = classificar_rede(latencia, fps, fps_alvo)
-        dica = "" if nivel == "boa" else " Prefira USB ou Wi-Fi de 5 GHz."
-        return f"Rede {nivel}: latência {latencia:.0f} ms, {fps:.0f} de {fps_alvo:.0f} FPS.{dica}"
+        dica = "" if nivel == "boa" else t(" Prefira USB ou Wi-Fi de 5 GHz.")
+        return t(
+            "Rede {nivel}: latência {latencia:.0f} ms, {fps:.0f} de {alvo:.0f} FPS.{dica}",
+            nivel=t(nivel), latencia=latencia, fps=fps, alvo=fps_alvo, dica=dica,
+        )
 
 
 def rotulo_decoder(codec: str, aceleracao_hw: str | None) -> str:
@@ -99,12 +104,13 @@ def linhas_hud(
     fps = f"{fps_real:6.1f}" if fps_real else "     —"
     bitrate = f"{bitrate_kbps:6.0f}" if bitrate_kbps else "     —"
     latencia = f"{latencia_ms:6.0f}" if latencia_ms is not None else "     —"
+    # rótulos com largura fixa (12) e valores alinhados à direita, traduzidos conforme o idioma ativo
     linhas = [
-        f"FPS         {fps}",
-        f"Bitrate     {bitrate} kbps",
-        f"Latência    {latencia} ms",
-        f"Descartados {descartados:6d}",
+        f"{t('FPS'):<12}{fps}",
+        f"{t('Bitrate'):<12}{bitrate} {t('kbps')}",
+        f"{t('Latência'):<12}{latencia} {t('ms')}",
+        f"{t('Descartados'):<12}{descartados:6d}",
     ]
     if decoder is not None:
-        linhas.append(f"Decoder     {decoder}")
+        linhas.append(f"{t('Decoder'):<12}{decoder}")
     return linhas

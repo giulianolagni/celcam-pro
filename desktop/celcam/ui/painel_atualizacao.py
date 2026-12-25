@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QWidget, QVBoxLayout
 
 from ..atualizacao import atualizador as upd
+from ..i18n import t
 from . import tema
 from .painel_controles import criar_card, rotulo_numero, rotulo_secundario
 
@@ -18,10 +19,10 @@ class PainelAtualizacao(QWidget):
         super().__init__(parent)
         raiz = QVBoxLayout(self)
         raiz.setContentsMargins(0, 0, 0, 0)
-        card, lay = criar_card("Atualizações")
+        card, lay = criar_card(t("Atualizações"))
         linha = QHBoxLayout()
-        self.lbl_versao = rotulo_numero(f"Versão {versao_atual}")
-        self.btn_verificar = QPushButton("Verificar atualizações")
+        self.lbl_versao = rotulo_numero(t("Versão {versao}", versao=versao_atual))
+        self.btn_verificar = QPushButton(t("Verificar atualizações"))
         self.btn_verificar.clicked.connect(self.verificar)
         linha.addWidget(self.lbl_versao, 1)
         linha.addWidget(self.btn_verificar)
@@ -51,20 +52,22 @@ class PainelAtualizacao(QWidget):
         self.btn_verificar.setEnabled(not ocupado)
         self.barra.setVisible(ev.estado in (upd.BAIXANDO, upd.VALIDANDO))
         if ev.estado == upd.VERIFICANDO:
-            self._mensagem("Verificando atualizações…")
+            self._mensagem(t("Verificando atualizações…"))
         elif ev.estado == upd.ATUALIZADO:
-            self._mensagem("Você já está na versão mais recente.")
+            self._mensagem(t("Você já está na versão mais recente."))
         elif ev.estado == upd.DISPONIVEL:
-            self._mensagem(f"Versão {ev.versao} disponível. Baixando…")
+            self._mensagem(t("Versão {versao} disponível. Baixando…", versao=ev.versao))
         elif ev.estado == upd.BAIXANDO:
             self.barra.setValue(ev.progresso)
-            self._mensagem(f"Baixando a versão {ev.versao}… {ev.progresso:3d}%")
+            self._mensagem(t("Baixando a versão {versao}… {progresso:3d}%", versao=ev.versao, progresso=ev.progresso))
         elif ev.estado == upd.VALIDANDO:
             self.barra.setValue(100)
-            self._mensagem("Validando o pacote (SHA-256)…")
+            self._mensagem(t("Validando o pacote (SHA-256)…"))
         elif ev.estado == upd.REINICIANDO:
-            self._mensagem(ev.mensagem or "Reiniciando para concluir a atualização…")
+            self._mensagem(ev.mensagem or t("Reiniciando para concluir a atualização…"))
         elif ev.estado == upd.SOMENTE_AVISO:
-            self._mensagem(f'Versão {ev.versao} disponível. <a href="{ev.url}">Abrir página da release</a>')
+            self._mensagem(
+                t('Versão {versao} disponível. <a href="{url}">Abrir página da release</a>', versao=ev.versao, url=ev.url)
+            )
         elif ev.estado == upd.ERRO:
-            self._mensagem(ev.mensagem or "Não foi possível atualizar agora.")
+            self._mensagem(ev.mensagem or t("Não foi possível atualizar agora."))
