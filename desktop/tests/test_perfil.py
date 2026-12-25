@@ -322,3 +322,12 @@ def test_restaurar_padrao_volta_para_h264(tmp_path):
     cmds = repo.comandos_restaurar_padrao(_estado(video=_video_com_codec("hevc")))
     assert {"tipo": "config_video", "codec": "h264"} in cmds
     assert not any("codec" in c for c in repo.comandos_restaurar_padrao(_estado()))
+
+
+def test_idioma_padrao_auto_persiste_e_sanitiza(tmp_path):
+    repo = RepositorioPerfis(tmp_path)
+    assert repo.idioma() == "auto"
+    assert repo.definir_idioma("en")
+    assert RepositorioPerfis(tmp_path).idioma() == "en"
+    assert repo.definir_idioma("fr")  # inválido vira "auto"
+    assert RepositorioPerfis(tmp_path).idioma() == "auto"
