@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtCore import QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QPalette
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QWidget, QVBoxLayout
 
 from ..atualizacao import atualizador as upd
 from ..i18n import t
 from . import tema
 from .painel_controles import criar_card, rotulo_numero, rotulo_secundario
+
+# Página de apoio ao projeto (troque SEU_USUARIO pelo seu; o Android tem a mesma constante).
+URL_APOIAR = "https://buymeacoffee.com/SEU_USUARIO"
 
 
 class PainelAtualizacao(QWidget):
@@ -40,6 +43,13 @@ class PainelAtualizacao(QWidget):
         paleta.setColor(QPalette.ColorRole.Link, QColor(tema.ACENTO))
         self.lbl_status.setPalette(paleta)
         lay.addWidget(self.lbl_status)
+        self.btn_apoiar = QPushButton(t("Apoiar"))
+        self.btn_apoiar.setFlat(True)  # discreto: não disputa com as ações do app
+        self.btn_apoiar.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(URL_APOIAR)))
+        rodape = QHBoxLayout()
+        rodape.addStretch(1)
+        rodape.addWidget(self.btn_apoiar)
+        lay.addLayout(rodape)
         raiz.addWidget(card)
 
     def _mensagem(self, texto: str) -> None:

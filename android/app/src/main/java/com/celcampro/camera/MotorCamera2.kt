@@ -46,6 +46,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -92,6 +93,10 @@ class MotorCamera2(contexto: Context) {
     /** Resultado do foco por ponto (chamado na thread da câmera). */
     @Volatile
     var aoResultadoFoco: ((ResultadoFoco) -> Unit)? = null
+
+    /** A câmera já aberta caiu (desconectada ou com erro): sem ação, o stream ficaria congelado. */
+    @Volatile
+    var aoPerderCamera: ((mensagem: String) -> Unit)? = null
 
     private var dispositivo: CameraDevice? = null
     private var sessao: CameraCaptureSession? = null
@@ -413,7 +418,14 @@ class MotorCamera2(contexto: Context) {
     }
 
     @SuppressLint("MissingPermission") // Permissão CAMERA verificada pelo chamador antes de iniciar.
-    private suspend fun abrirDispositivo(id: String): CameraDevice = suspendCancellableCoroutine { cont ->
+    private suspend fun abrirDispositivo(id: String): CameraDevice =
+        // `withTimeoutOrNull` + IllegalStateException: um TimeoutCancellationException seria tratado
+        // como cancelamento pelo serviço. Sem limite, um callback que nunca chega prende os mutexes.
+        withTimeoutOrNull(TIMEOUT_CAMERA_MS) { aguardarDispositivo(id) }
+            ?: throw IllegalStateException("Tempo esgotado ao abrir a câmera $id")
+
+    @SuppressLint("MissingPermission")
+    private suspend fun aguardarDispositivo(id: String): CameraDevice = suspendCancellableCoroutine { cont ->
         gerenciador.openCamera(
             id,
             object : CameraDevice.StateCallback() {
@@ -429,6 +441,7 @@ class MotorCamera2(contexto: Context) {
                         dispositivo = null
                         sessao = null
                         _estado.value = EstadoMotor.Erro("Câmera $id desconectada")
+                        aoPerderCamera?.invoke("Câmera $id desconectada")
                     }
                 }
 
@@ -440,6 +453,7 @@ class MotorCamera2(contexto: Context) {
                         dispositivo = null
                         sessao = null
                         _estado.value = EstadoMotor.Erro("Erro $erro na câmera $id")
+                        aoPerderCamera?.invoke("Erro $erro na câmera $id")
                     }
                 }
             },
@@ -448,6 +462,14 @@ class MotorCamera2(contexto: Context) {
     }
 
     private suspend fun criarSessao(
+        d: CameraDevice,
+        alvos: List<Surface>,
+        idFisico: String?,
+    ): CameraCaptureSession =
+        withTimeoutOrNull(TIMEOUT_CAMERA_MS) { aguardarSessao(d, alvos, idFisico) }
+            ?: throw IllegalStateException("Tempo esgotado ao configurar a sessão")
+
+    private suspend fun aguardarSessao(
         d: CameraDevice,
         alvos: List<Surface>,
         idFisico: String?,
@@ -690,6 +712,7 @@ class MotorCamera2(contexto: Context) {
 
     private companion object {
         const val TAG = "MotorCamera2"
+        const val TIMEOUT_CAMERA_MS = 5_000L
 
         /** ~3 s a 30 fps sem travar o AF = falhou. */
         const val LIMITE_QUADROS_FOCO = 90

@@ -10,9 +10,7 @@ import com.celcampro.atualizacao.GerenciadorAtualizacao
 import com.celcampro.dominio.CalculadoraRotacao
 import com.celcampro.dominio.ComandoWebcam
 import com.celcampro.dominio.EstadoWebcam
-import com.celcampro.dominio.ModoOrientacao
 import com.celcampro.dominio.OrigemFoco
-import com.celcampro.dominio.PerfilCamera
 import com.celcampro.dominio.PontoFoco
 import com.celcampro.servico.EstadoServico
 import com.celcampro.servico.PinDoAparelho
@@ -89,7 +87,6 @@ class PrincipalViewModel(aplicacao: Application) : AndroidViewModel(aplicacao) {
 
     /** Quadrante físico do aparelho (0/90/180/270), para girar os ícones dos controles. */
     val quadranteFisico: StateFlow<Int> = _quadranteFisico.asStateFlow()
-    private var quadranteEfetivo = 0
 
     private val ultimaInteracao = MutableStateFlow(SystemClock.elapsedRealtime())
 
@@ -169,23 +166,10 @@ class PrincipalViewModel(aplicacao: Application) : AndroidViewModel(aplicacao) {
 
     // ================================================================ rotação do stream
 
+    /** Só para a tela (ícones e preview): o `rotacao_graus` do stream é calculado no serviço. */
     private suspend fun acompanharRotacao() {
-        // A cada giro do aparelho, troca de câmera (sensor frontal != traseiro) ou mudança de modo.
-        val configuracao = estado.filterNotNull()
-            .map { ConfigRotacao(it.orientacao.modo, it.perfilAtivo) }
-            .distinctUntilChanged()
-        combine(configuracao, angulo) { c, a -> c to a }.collect { (c, a) ->
-            val maquina = servico.value?.maquina ?: return@collect
-            val perfil = c.perfil ?: return@collect
-            val r = CalculadoraRotacao.calcular(c.modo, a, _quadranteFisico.value, quadranteEfetivo)
-            _quadranteFisico.value = r.quadranteFisico
-            quadranteEfetivo = r.quadranteEfetivo
-            val graus = CalculadoraRotacao.rotacaoStream(perfil, r.quadranteEfetivo)
-            if (graus != maquina.atual.orientacao.rotacaoGraus) maquina.atualizarRotacao(graus)
-        }
+        angulo.collect { _quadranteFisico.value = CalculadoraRotacao.quadrante(it, _quadranteFisico.value) }
     }
-
-    private data class ConfigRotacao(val modo: ModoOrientacao, val perfil: PerfilCamera?)
 
     // ================================================================ Dim Screen automático
 

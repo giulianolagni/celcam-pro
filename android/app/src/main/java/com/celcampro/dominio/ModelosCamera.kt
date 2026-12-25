@@ -42,6 +42,10 @@ object IdsCamera {
 data class Resolucao(val largura: Int, val altura: Int) {
     val area: Long get() = largura.toLong() * altura
 
+    /** Mesma proporção de [outra], com folga para arredondamentos (854x480 conta como 16:9). */
+    fun mesmaProporcao(outra: Resolucao): Boolean =
+        kotlin.math.abs(largura.toDouble() / altura - outra.largura.toDouble() / outra.altura) < 0.02
+
     override fun toString(): String = "${largura}x$altura"
 
     companion object {

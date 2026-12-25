@@ -5,6 +5,9 @@ a enviar ao celular. Degrada primeiro o **bitrate** (``config_bitrate``, ajuste 
 encoder, sem reiniciar a sessão); só com o bitrate no piso reduz **resolução** e depois **FPS**
 (``config_video``, que reinicia o encoder). Restaura de forma gradual e mais lenta que a
 degradação (histerese + cooldown), sem nunca passar do alvo escolhido pelo usuário.
+
+A proteção térmica do celular tem prioridade: enquanto ela pode estar agindo, o ABR só mexe no
+bitrate e não adota o vídeo reduzido como alvo. A escada de resoluções mantém a proporção do alvo.
 """
 
 from __future__ import annotations
@@ -81,6 +84,8 @@ class ControladorABR:
         self._boas = 0
         self._ultima_acao = float("-inf")
         self._ultimo_foi_degradar = False
+        self._calor = False  # proteção térmica agindo no celular
+        self._fps_efetivo: int | None = None  # FPS que o celular diz estar enviando
 
     # ------------------------------------------------------------------ alvo
     @property
@@ -98,6 +103,18 @@ class ControladorABR:
             return
         self._alvo = alvo
         self._atual = _Estado(alvo.bitrate_kbps, alvo.resolucao, alvo.fps)
+
+    def observar_estado(self, estado: dict[str, Any] | None) -> None:
+        """Consome um ``estado_sync``: calor, FPS efetivo e o alvo do usuário.
+
+        Sob calor o alvo não é trocado, mas sem nenhum (conexão ou ajuste com o celular quente) adota o
+        atual, para o ajuste de bitrate continuar valendo.
+        """
+        self._calor = proto.protecao_termica_agindo(estado)
+        atual = alvo_de_estado(estado)
+        self._fps_efetivo = atual.fps if atual is not None else None
+        if not self._calor or self._alvo is None:
+            self.definir_alvo(atual)
 
     def reiniciar(self) -> None:
         """Descarta alvo e contadores (mudança manual do usuário, reconexão ou ABR desligado)."""
@@ -150,7 +167,9 @@ class ControladorABR:
         if self._alvo is None or self._atual is None:
             return []
         c = self.config
-        classe = self.classificar(latencia_ms, fps_real, self._atual.fps)
+        # O celular pode enviar menos que o último comando (calor, limite do aparelho).
+        fps_esperado = min(self._atual.fps, self._fps_efetivo or self._atual.fps)
+        classe = self.classificar(latencia_ms, fps_real, fps_esperado)
         if classe == "ruim":
             self._ruins += 1
             self._boas = 0
@@ -186,6 +205,8 @@ class ControladorABR:
             if novo < a.bitrate:
                 a.bitrate = novo
                 return [proto.cmd_config_bitrate(novo)]
+        if self._calor:  # config_video reiniciaria o encoder por cima da proteção térmica
+            return []
         menor = self._proxima_resolucao(a.resolucao, descendo=True)
         if menor is not None:
             a.resolucao = menor
@@ -201,7 +222,7 @@ class ControladorABR:
         a, t, c = self._atual, self._alvo, self.config
         assert a is not None and t is not None
         pronto_p_qualidade = a.bitrate >= t.bitrate_kbps * c.fracao_bitrate_para_restaurar_qualidade
-        if pronto_p_qualidade:
+        if pronto_p_qualidade and not self._calor:
             if a.fps != t.fps:
                 maior_fps = self._proximo_fps(a.fps, descendo=False)
                 if maior_fps is not None:
@@ -223,7 +244,10 @@ class ControladorABR:
         t = self._alvo
         assert t is not None
         area_alvo = t.resolucao[0] * t.resolucao[1]
-        candidatas = {r for r in t.resolucoes if r[0] * r[1] <= area_alvo} | {t.resolucao}
+        proporcao = t.resolucao[0] / t.resolucao[1]
+        candidatas = {
+            r for r in t.resolucoes if r[0] * r[1] <= area_alvo and abs(r[0] / r[1] - proporcao) < 0.02
+        } | {t.resolucao}
         return sorted(candidatas, key=lambda r: r[0] * r[1], reverse=True)
 
     def _proxima_resolucao(self, atual: tuple[int, int], descendo: bool) -> tuple[int, int] | None:

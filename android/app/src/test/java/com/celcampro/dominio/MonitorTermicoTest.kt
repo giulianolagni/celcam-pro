@@ -52,6 +52,24 @@ class MonitorTermicoTest {
     }
 
     @Test
+    fun bitrateDoAbrDuranteReducaoNaoBloqueiaARestauracao() {
+        val m = MonitorTermico()
+        val reduzido = m.aval(46.0).novoVideo!!
+        val comAbr = reduzido.copy(bitrateKbps = 2000)
+        assertEquals(v1080.copy(bitrateKbps = 2000), m.aval(38.0, video = comAbr).novoVideo)
+    }
+
+    @Test
+    fun reducaoPaisagemMantemAProporcao() {
+        val v720 = ParametrosVideo(1280, 720, 30)
+        // O degrau abaixo de 720p na lista padrão é 640x480 (4:3): criaria barras no PC.
+        val r = MonitorTermico.reduzir(v720, resolucoes, listOf(15, 30))
+        assertEquals(ParametrosVideo(1280, 720, 15), r)
+        val com480p = MonitorTermico.reduzir(v720, resolucoes + Resolucao(854, 480), listOf(15, 30))
+        assertEquals(854 to 480, com480p.largura to com480p.altura)
+    }
+
+    @Test
     fun mudancaManualDuranteReducaoNaoERestaurada() {
         val m = MonitorTermico()
         m.aval(46.0)

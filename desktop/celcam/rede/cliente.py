@@ -47,6 +47,7 @@ _TIMEOUT_CONEXAO_S = 3.0
 _TIMEOUT_LEITURA_S = 1.0
 _INTERVALO_PING_S = 2.0
 _SILENCIO_MAXIMO_S = 10.0
+_SILENCIO_MAXIMO_VIDEO_S = 5.0  # o celular manda um IDR por segundo
 _BACKOFF_INICIAL_S = 0.5
 _BACKOFF_MAXIMO_S = 5.0
 
@@ -75,7 +76,9 @@ class ClienteCelCam:
         porta_video: int = PORTA_VIDEO,
         reconectar: bool = True,
         pin: str = "",
+        silencio_maximo_video_s: float = _SILENCIO_MAXIMO_VIDEO_S,
     ) -> None:
+        self.silencio_maximo_video_s = silencio_maximo_video_s
         self.pin = pin or ""
         self._autenticado = threading.Event()
         self._falha_auth = False
@@ -408,12 +411,15 @@ class ClienteCelCam:
 
     def _ler_video(self, sock: socket.socket) -> None:
         decod = DecodificadorFrames()
+        ultimo_recebido = time.monotonic()
         while self._controle_ok.is_set():
             if not self._socket_vigente("video", sock):
                 return  # fechado de propósito: nunca chamar recv() em socket fechado
             try:
                 dados = sock.recv(262144)
             except socket.timeout:
+                if time.monotonic() - ultimo_recebido > self.silencio_maximo_video_s:
+                    raise OSError("vídeo parado: reconectando")
                 continue
             except OSError:
                 if not self._socket_vigente("video", sock):
@@ -423,3 +429,4 @@ class ClienteCelCam:
                 return
             for frame in decod.alimentar(dados):
                 self._emitir_frame(frame)
+            ultimo_recebido = time.monotonic()  # depois do processamento: PC lento não é silêncio

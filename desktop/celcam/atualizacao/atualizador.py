@@ -34,8 +34,8 @@ from typing import Callable
 
 log = logging.getLogger(__name__)
 
-URL_API_RELEASE_LATEST = "https://api.github.com/repos/giulianolagni/celcam-pro-releases/releases/latest"
-URL_PAGINA_RELEASES = "https://github.com/giulianolagni/celcam-pro-releases/releases/latest"
+URL_API_RELEASE_LATEST = "https://api.github.com/repos/giulianolagni/celcam-pro/releases/latest"
+URL_PAGINA_RELEASES = "https://github.com/giulianolagni/celcam-pro/releases/latest"
 PADRAO_ZIP = "CelCamPro-v*-windows-x64.zip"
 NOME_SHA256SUMS = "SHA256SUMS.txt"
 NOME_EXECUTAVEL = "CelCamPro.exe"

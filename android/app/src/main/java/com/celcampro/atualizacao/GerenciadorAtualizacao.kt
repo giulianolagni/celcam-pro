@@ -39,7 +39,7 @@ sealed interface EstadoAtualizacao {
 }
 
 /**
- * Consulta a última release de `giulianolagni/celcam-pro-releases`, baixa o APK em
+ * Consulta a última release de `giulianolagni/celcam-pro`, baixa o APK em
  * `cacheDir/atualizacoes/` e só o libera para instalação com o SHA-256 validado contra o
  * `SHA256SUMS.txt` da release. Rede sempre em `Dispatchers.IO`; offline falha em silêncio
  * (a verificação automática volta a [EstadoAtualizacao.Ocioso]).
@@ -185,7 +185,7 @@ class GerenciadorAtualizacao(
 
     companion object {
         const val URL_ULTIMA_RELEASE =
-            "https://api.github.com/repos/giulianolagni/celcam-pro-releases/releases/latest"
+            "https://api.github.com/repos/giulianolagni/celcam-pro/releases/latest"
         const val PASTA_ATUALIZACOES = "atualizacoes"
         private const val TIMEOUT_CONSULTA_MS = 8_000
         private const val TIMEOUT_DOWNLOAD_MS = 15_000

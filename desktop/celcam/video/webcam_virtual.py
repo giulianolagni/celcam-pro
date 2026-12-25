@@ -232,12 +232,13 @@ class WebcamVirtual:
             t.join(timeout=1.0)
 
     def _enviar_bruto(self, imagem: np.ndarray) -> bool:
-        cam = self._camera
-        if cam is None:
-            return False
         try:
             with self._trava_envio:
+                cam = self._camera  # lido com a trava: nunca envia para uma câmera já fechada
+                if cam is None:
+                    return False
                 cam.send(imagem)
+            self._falhas_envio = 0  # só falhas seguidas derrubam a webcam
             return True
         except Exception as e:  # noqa: BLE001 - driver pode sumir em execução
             self._falhas_envio += 1
@@ -251,7 +252,14 @@ class WebcamVirtual:
             return False
 
     def reconfigurar(self, largura: int, altura: int, fps: int) -> StatusWebcam:
-        """Recria a câmera se a saída mudou; mantém se igual ou se estiver indisponível."""
+        """Recria a câmera se a resolução mudou; mantém se igual ou se estiver indisponível.
+
+        Com a câmera ativa, mudar só o FPS (proteção térmica, ABR) **não** a recria: fechá-la faz o
+        programa que a consome (OBS, Zoom, Meet) perder o dispositivo e congelar a imagem.
+        """
+        if self._status.ativa and self._dims is not None and self._dims[:2] == (largura, altura):
+            self._dims = (largura, altura, fps)
+            return self._status
         if self._dims == (largura, altura, fps) and self._status.estado != EstadoWebcam.PARADA:
             return self._status
         return self.iniciar(largura, altura, fps)
@@ -265,7 +273,8 @@ class WebcamVirtual:
         self._parar_thread_placeholder()
         cam, self._camera = self._camera, None
         if cam is not None:
-            try:
-                cam.close()
-            except Exception:  # noqa: BLE001
-                pass
+            with self._trava_envio:  # espera o envio em curso: fechar desmapeia o buffer
+                try:
+                    cam.close()
+                except Exception:  # noqa: BLE001
+                    pass
