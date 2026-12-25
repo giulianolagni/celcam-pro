@@ -71,17 +71,17 @@ class ControladorAutoFraming:
 
     def atualizar(self, rostos: list[CaixaRosto] | None, dt: float) -> tuple[float, float, float]:
         """Avança ``dt`` segundos. ``rostos=None``: não houve detecção neste frame."""
-        dt = max(dt, 0.0)
+        dt = _limitar(dt, 0.0, _DT_MAXIMO_S)
         if rostos:
             self._sem_rosto_s = 0.0
             self._travar_alvo(self._calcular_alvo(rostos))
         else:
-            # Tempo real desde o último rosto visto; até o timeout, segura o alvo.
+            # Tempo de vídeo desde o último rosto visto; até o timeout, segura o alvo.
             self._sem_rosto_s += dt
             if self._sem_rosto_s >= self.timeout_sem_rosto_s:
                 self.alvo = QUADRO_COMPLETO
 
-        alfa = 1.0 - math.exp(-min(dt, _DT_MAXIMO_S) / _TAU_S[self.suavidade])
+        alfa = 1.0 - math.exp(-dt /_TAU_S[self.suavidade])
         novo = tuple(a + (b - a) * alfa for a, b in zip(self.atual, self.alvo))
         # Perto o bastante, encosta no alvo (a exponencial nunca chegaria exatamente).
         chegou = all(abs(a - b) < 1e-3 for a, b in zip(novo, self.alvo))
@@ -92,7 +92,7 @@ class ControladorAutoFraming:
         x1, x2 = min(r.x1 for r in rostos), max(r.x2 for r in rostos)
         y1, y2 = min(r.y1 for r in rostos), max(r.y2 for r in rostos)
         largura, altura = max(x2 - x1, 1e-6), max(y2 - y1, 1e-6)
-        zoom = min(_FRACAO_ALTURA_ROSTO / altura, _OCUPACAO_MAXIMA / altura, _OCUPACAO_MAXIMA / largura)
+        zoom = min(_FRACAO_ALTURA_ROSTO / altura, _OCUPACAO_MAXIMA / largura)
         zoom = _limitar(zoom, 1.0, self.zoom_max)
         meio = 0.5 / zoom
         cx = _limitar((x1 + x2) / 2.0, meio, 1.0 - meio)
