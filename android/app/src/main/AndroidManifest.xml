@@ -43,6 +43,7 @@
     <application
         android:allowBackup="false"
         android:label="@string/app_nome"
+        android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.CelCamPro">
 

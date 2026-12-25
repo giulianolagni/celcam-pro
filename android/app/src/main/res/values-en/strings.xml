@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_nome">CelCam Pro</string>
+
+    <!-- Webcam service notification -->
+    <string name="notificacao_canal_nome">Webcam active</string>
+    <string name="notificacao_canal_descricao">Keeps the camera streaming to the PC with the screen off.</string>
+    <string name="notificacao_titulo">CelCam Pro</string>
+    <string name="notificacao_aguardando">Waiting for PC connection</string>
+    <string name="notificacao_conectado_usb">Connected via USB · %1$s</string>
+    <string name="notificacao_conectado_wifi">Connected via Wi-Fi · %1$s</string>
+    <string name="notificacao_acao_parar">Stop</string>
+    <string name="notificacao_sem_camera">No camera available on this device.</string>
+    <string name="notificacao_sem_permissao_camera">Camera permission required.</string>
+    <string name="notificacao_porta_ocupada">Ports 5544/5545 are in use by another app.</string>
+
+    <!-- Permissions -->
+    <string name="permissao_camera_necessaria">The camera is needed to stream to the PC. Grant the permission to continue.</string>
+    <string name="permissao_camera_abrir_ajustes">Open settings</string>
+    <string name="permissao_camera_pedir">Grant permission</string>
+
+    <!-- Top bar -->
+    <string name="status_aguardando_pc">Waiting for PC</string>
+    <string name="status_usb">USB</string>
+    <string name="status_wifi">Wi-Fi</string>
+    <string name="status_servico_iniciando">Starting…</string>
+    <string name="status_sem_ip">No IP address</string>
+    <string name="status_video">%1$d×%2$d · %3$d fps</string>
+    <string name="status_bateria">%1$d%%</string>
+    <string name="status_foco_travado">AF/AE locked</string>
+    <string name="status_servico_falha">Failed: %1$s</string>
+
+    <!-- Shortcuts -->
+    <string name="atalho_inverter_camera">Switch camera</string>
+    <string name="atalho_espelhar">Mirror image</string>
+    <string name="atalho_grade">Framing grid</string>
+    <string name="atalho_ring_light">Ring Light</string>
+    <string name="atalho_flash">Flash</string>
+    <string name="atalho_dim">Dim Screen</string>
+    <string name="atalho_controles">Open full controls</string>
+    <string name="grade_rotulo_desligada">Grid off</string>
+    <string name="grade_rotulo_tercos">Grid: rule of thirds</string>
+    <string name="grade_rotulo_mira_tercos">Grid: crosshair and thirds</string>
+
+    <!-- Dim Screen -->
+    <string name="dim_toque_duplo_para_acordar">Double-tap to wake</string>
+
+    <!-- Controls (bottom sheet) -->
+    <string name="controles_titulo">Controls</string>
+    <string name="secao_pareamento">Wi-Fi pairing</string>
+    <string name="pareamento_qr_descricao">Pairing QR Code</string>
+    <string name="pareamento_dica">Scan the QR Code or enter the PIN on the PC · %1$s</string>
+    <string name="pareamento_sem_ip">No Wi-Fi network: connect to generate the QR Code.</string>
+    <string name="pareamento_novo_pin">New PIN</string>
+    <string name="secao_cameras">Cameras</string>
+    <string name="secao_flash">Flash</string>
+    <string name="secao_ring_light">Ring Light</string>
+    <string name="secao_video">Video</string>
+    <string name="secao_orientacao">Orientation and framing</string>
+    <string name="secao_foco">Focus</string>
+    <string name="secao_dim">Dim Screen</string>
+    <string name="camera_subtitulo">%1$s · zoom %2$.2fx</string>
+    <string name="camera_subtitulo_flash">%1$s · zoom %2$.2fx · flash</string>
+    <string name="camera_posicao_traseira">Rear</string>
+    <string name="camera_posicao_frontal">Front</string>
+    <string name="camera_selecionada">Selected camera</string>
+    <string name="flash_ligado">Flash on</string>
+    <string name="flash_forca">Flash strength</string>
+    <string name="flash_nivel">Level %1$d of %2$d</string>
+    <string name="flash_sem_suporte">The active camera has no flash.</string>
+    <string name="ring_ligado">Ring Light on</string>
+    <string name="ring_brilho">Brightness</string>
+    <string name="ring_espessura">Thickness</string>
+    <string name="ring_temperatura">Color temperature</string>
+    <string name="ring_quente">Warm 3200K</string>
+    <string name="ring_neutra">Neutral 5000K</string>
+    <string name="ring_fria">Cool 6500K</string>
+    <string name="percentual">%1$d%%</string>
+    <string name="video_codec">Codec</string>
+    <string name="codec_h264">H.264</string>
+    <string name="codec_hevc">HEVC (H.265)</string>
+    <string name="video_resolucao">Resolution</string>
+    <string name="video_fps">FPS</string>
+    <string name="video_bitrate">Bitrate</string>
+    <string name="valor_fps">%1$d fps</string>
+    <string name="valor_bitrate">%1$d Mbps</string>
+    <string name="resolucao_480p">480p</string>
+    <string name="resolucao_720p">720p</string>
+    <string name="resolucao_1080p">1080p</string>
+    <string name="resolucao_4k">4K</string>
+    <string name="resolucao_outra">%1$d×%2$d</string>
+    <string name="orientacao_modo">Orientation</string>
+    <string name="orientacao_automatico">Automatic</string>
+    <string name="orientacao_paisagem">Landscape</string>
+    <string name="orientacao_retrato">Portrait</string>
+    <string name="enquadramento_titulo">Framing</string>
+    <string name="enquadramento_fit">Fit</string>
+    <string name="enquadramento_fill">Fill</string>
+    <string name="foco_continuo">Continuous AF</string>
+    <string name="foco_travar">Lock focus</string>
+    <string name="foco_dica">Tap the image to focus; press and hold to lock AF/AE.</string>
+    <string name="foco_manual">Manual</string>
+    <string name="foco_distancia">Focus distance</string>
+    <string name="secao_processamento">Image processing</string>
+    <string name="estabilizacao_titulo">Stabilization</string>
+    <string name="estabilizacao_desligada">Off</string>
+    <string name="estabilizacao_ois">Optical (OIS)</string>
+    <string name="estabilizacao_eis">Electronic (EIS)</string>
+    <string name="ruido_titulo">Noise reduction</string>
+    <string name="ruido_desligada">Off</string>
+    <string name="ruido_rapida">Fast</string>
+    <string name="ruido_alta">High</string>
+    <string name="hdr_titulo">HDR</string>
+    <string name="hdr_dica">Paused while exposure, white balance or focus are manual.</string>
+    <string name="exposicao_titulo">Exposure</string>
+    <string name="exposicao_reset">0 EV</string>
+    <string name="exposicao_reset_descricao">Reset exposure compensation</string>
+    <string name="zoom_titulo">Zoom</string>
+    <string name="zoom_reset">1.0x</string>
+    <string name="zoom_reset_descricao">Reset zoom to 1.0x</string>
+    <string name="balanco_titulo">White balance</string>
+    <string name="balanco_auto">Auto</string>
+    <string name="balanco_travar">Lock</string>
+    <string name="balanco_manual">Manual</string>
+    <string name="kelvin_valor">%1$d K</string>
+    <string name="exposicao_manual_titulo">Manual exposure</string>
+    <string name="exposicao_manual_auto">Auto</string>
+    <string name="exposicao_manual_travar_ae">Lock AE</string>
+    <string name="exposicao_manual_manual">Manual</string>
+    <string name="iso_titulo">ISO</string>
+    <string name="obturador_titulo">Shutter</string>
+    <string name="dim_ligado">Dim Screen on</string>
+    <string name="dim_timer">Dim automatically after inactivity</string>
+    <string name="dim_timer_desligado">Off</string>
+    <string name="dim_timer_30">30 s</string>
+    <string name="dim_timer_60">60 s</string>
+    <string name="secao_microfone">Microphone</string>
+    <string name="microfone_enviar">Send audio to PC</string>
+    <string name="microfone_mudo">Muted</string>
+    <string name="microfone_dica">Mono 48 kHz audio over port 5546. Video works without the microphone.</string>
+    <string name="microfone_permissao_negada">Microphone permission denied. Video continues normally.</string>
+    <string name="encerrar_webcam">End webcam</string>
+
+    <!-- Automatic update -->
+    <string name="secao_atualizacoes">Updates</string>
+    <string name="atualizacao_versao_atual">Current version %1$s</string>
+    <string name="atualizacao_verificar">Check for updates</string>
+    <string name="atualizacao_instalar">Install</string>
+    <string name="atualizacao_instalar_agora">Install update</string>
+    <string name="atualizacao_verificando">Checking…</string>
+    <string name="atualizacao_em_dia">You are already on the latest version.</string>
+    <string name="atualizacao_baixando">Downloading version %1$s · %2$d%%</string>
+    <string name="atualizacao_pronta">Version %1$s ready to install</string>
+    <string name="atualizacao_falha_rede">Could not check for updates. Check your connection.</string>
+    <string name="atualizacao_falha_integridade">Download rejected: SHA-256 check failed.</string>
+    <string name="atualizacao_falha_indisponivel">No version available right now.</string>
+    <string name="atualizacao_permitir_fontes">Allow installing apps from this source to finish the update.</string>
+    <string name="atualizacao_sem_instalador">Could not open the system installer.</string>
+</resources>
