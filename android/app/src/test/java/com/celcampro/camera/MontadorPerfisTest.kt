@@ -2,6 +2,8 @@ package com.celcampro.camera
 
 import com.celcampro.dominio.FaixaFps
 import com.celcampro.dominio.IdsCamera
+import com.celcampro.dominio.ModoEstabilizacao
+import com.celcampro.dominio.ModoReducaoRuido
 import com.celcampro.dominio.PerfilCamera
 import com.celcampro.dominio.PosicaoCamera
 import com.celcampro.dominio.Resolucao
@@ -257,6 +259,66 @@ class MontadorPerfisTest {
         assertTrue(MontadorPerfis.montar(emptyList()).isEmpty())
         val perfis = MontadorPerfis.montar(listOf(lente("9", null, 30f), s24Frontal))
         assertEquals(listOf(IdsCamera.FRONTAL_ABERTA, IdsCamera.FRONTAL_FECHADA), perfis.map { it.id })
+    }
+
+    // ---------------------------------------------------------------- processamento e foco manual
+
+    @Test
+    fun `processamento e foco manual vem da camera aberta em todos os perfis`() {
+        val traseira = s24Traseira.copy(
+            modosEstabilizacao = listOf(ModoEstabilizacao.DESLIGADA, ModoEstabilizacao.OIS, ModoEstabilizacao.EIS),
+            modosReducaoRuido = listOf(ModoReducaoRuido.RAPIDA, ModoReducaoRuido.ALTA),
+            suportaHdr = true,
+            suportaFocoManual = true,
+            maxDioptriasFoco = 10.0,
+        )
+        val perfis = MontadorPerfis.montar(listOf(traseira, s24Frontal), s24Fisicas)
+
+        val traseiras = perfis.filter { it.posicao == PosicaoCamera.TRASEIRA }
+        assertEquals(3, traseiras.size)
+        assertTrue(
+            traseiras.all {
+                it.modosEstabilizacao == traseira.modosEstabilizacao &&
+                    it.modosReducaoRuido == traseira.modosReducaoRuido &&
+                    it.suportaHdr && it.suportaFocoManual && it.maxDioptriasFoco == 10.0
+            },
+        )
+        val frontais = perfis.filter { it.posicao == PosicaoCamera.FRONTAL }
+        assertTrue(
+            frontais.all {
+                it.modosEstabilizacao == listOf(ModoEstabilizacao.DESLIGADA) &&
+                    it.modosReducaoRuido == listOf(ModoReducaoRuido.DESLIGADA) &&
+                    !it.suportaHdr && !it.suportaFocoManual && it.maxDioptriasFoco == 0.0
+            },
+        )
+    }
+
+    @Test
+    fun `estabilizacao sempre inclui desligada e so os modos disponiveis`() {
+        assertEquals(listOf(ModoEstabilizacao.DESLIGADA), MontadorPerfis.modosEstabilizacao(false, false))
+        assertEquals(
+            listOf(ModoEstabilizacao.DESLIGADA, ModoEstabilizacao.EIS),
+            MontadorPerfis.modosEstabilizacao(oisDisponivel = false, eisDisponivel = true),
+        )
+        assertEquals(
+            listOf(ModoEstabilizacao.DESLIGADA, ModoEstabilizacao.OIS, ModoEstabilizacao.EIS),
+            MontadorPerfis.modosEstabilizacao(oisDisponivel = true, eisDisponivel = true),
+        )
+    }
+
+    @Test
+    fun `reducao de ruido lista so o que o hardware tem`() {
+        assertEquals(listOf(ModoReducaoRuido.DESLIGADA), MontadorPerfis.modosReducaoRuido(false, false, false))
+        assertEquals(listOf(ModoReducaoRuido.RAPIDA), MontadorPerfis.modosReducaoRuido(false, true, false))
+        assertEquals(ModoReducaoRuido.entries.toList(), MontadorPerfis.modosReducaoRuido(true, true, true))
+    }
+
+    @Test
+    fun `foco manual exige AF desligavel e lente de foco variavel`() {
+        assertEquals(10.0, MontadorPerfis.maxDioptriasFocoManual(10f, afOffDisponivel = true), 0.0)
+        assertEquals(0.0, MontadorPerfis.maxDioptriasFocoManual(0f, afOffDisponivel = true), 0.0) // foco fixo
+        assertEquals(0.0, MontadorPerfis.maxDioptriasFocoManual(null, afOffDisponivel = true), 0.0)
+        assertEquals(0.0, MontadorPerfis.maxDioptriasFocoManual(10f, afOffDisponivel = false), 0.0)
     }
 
     // ---------------------------------------------------------------- regras auxiliares

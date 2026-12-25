@@ -2,6 +2,8 @@ package com.celcampro.camera
 
 import com.celcampro.dominio.FaixaFps
 import com.celcampro.dominio.IdsCamera
+import com.celcampro.dominio.ModoEstabilizacao
+import com.celcampro.dominio.ModoReducaoRuido
 import com.celcampro.dominio.PerfilCamera
 import com.celcampro.dominio.ZoomCamera
 import com.celcampro.dominio.PosicaoCamera
@@ -52,6 +54,13 @@ data class DadosLente(
     val minObturadorNs: Long = 0,
     val maxObturadorNs: Long = 0,
     val suportaExposicaoManual: Boolean = false,
+    /** Processamento de imagem; ver [MontadorPerfis.modosEstabilizacao] e [MontadorPerfis.modosReducaoRuido]. */
+    val modosEstabilizacao: List<ModoEstabilizacao> = listOf(ModoEstabilizacao.DESLIGADA),
+    val modosReducaoRuido: List<ModoReducaoRuido> = listOf(ModoReducaoRuido.DESLIGADA),
+    val suportaHdr: Boolean = false,
+    /** Foco manual: ver [MontadorPerfis.maxDioptriasFocoManual] (`0.0` = sem suporte). */
+    val suportaFocoManual: Boolean = false,
+    val maxDioptriasFoco: Double = 0.0,
 ) {
     val temFaixaZoom: Boolean get() = zoomMinimo != null && zoomMaximo != null
 
@@ -329,6 +338,12 @@ object MontadorPerfis {
             maxIso = camera.maxIso,
             minObturadorNs = camera.minObturadorNs,
             maxObturadorNs = camera.maxObturadorNs,
+            // Processamento de imagem e foco manual: capacidades da câmera aberta (lógica).
+            modosEstabilizacao = camera.modosEstabilizacao,
+            modosReducaoRuido = camera.modosReducaoRuido,
+            suportaHdr = camera.suportaHdr,
+            suportaFocoManual = camera.suportaFocoManual,
+            maxDioptriasFoco = camera.maxDioptriasFoco,
             zoomMaximoUsuario = ZoomCamera.maximoUsuario(
                 camera.zoomMaximoAlcancavel,
                 if (camera.temFaixaZoom) zoom else zoom.coerceAtLeast(1f),
@@ -380,6 +395,27 @@ object MontadorPerfis {
     ): Boolean = manualSensor &&
         isoMin != null && isoMax != null && isoMin > 0 && isoMax > isoMin &&
         obturadorMinNs != null && obturadorMaxNs != null && obturadorMinNs > 0 && obturadorMaxNs > obturadorMinNs
+
+    /** Estabilizações oferecidas: `DESLIGADA` sempre; OIS/EIS só se o modo ligado existe. */
+    fun modosEstabilizacao(oisDisponivel: Boolean, eisDisponivel: Boolean): List<ModoEstabilizacao> = buildList {
+        add(ModoEstabilizacao.DESLIGADA)
+        if (oisDisponivel) add(ModoEstabilizacao.OIS)
+        if (eisDisponivel) add(ModoEstabilizacao.EIS)
+    }
+
+    /** Modos de redução de ruído presentes no hardware; sem nenhum, só `DESLIGADA`. */
+    fun modosReducaoRuido(desligada: Boolean, rapida: Boolean, alta: Boolean): List<ModoReducaoRuido> = buildList {
+        if (desligada) add(ModoReducaoRuido.DESLIGADA)
+        if (rapida) add(ModoReducaoRuido.RAPIDA)
+        if (alta) add(ModoReducaoRuido.ALTA)
+    }.ifEmpty { listOf(ModoReducaoRuido.DESLIGADA) }
+
+    /**
+     * Foco mais próximo (dioptrias) para o foco manual: precisa de `CONTROL_AF_MODE_OFF` e de lente
+     * com foco variável (`LENS_INFO_MINIMUM_FOCUS_DISTANCE > 0`). `0.0` = sem suporte.
+     */
+    fun maxDioptriasFocoManual(distanciaMinima: Float?, afOffDisponivel: Boolean): Double =
+        if (afOffDisponivel && distanciaMinima != null && distanciaMinima > 0f) distanciaMinima.toDouble() else 0.0
 
     /**
      * Nível máximo de força do flash (torch) controlável durante a sessão.

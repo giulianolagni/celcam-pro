@@ -73,6 +73,13 @@ class EnumeradorCameras(private val gerenciador: CameraManager) {
             obturadorMaxNs = faixaObturador?.upper,
         )
 
+        val modosRuido = c.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
+        val maxDioptrias = MontadorPerfis.maxDioptriasFocoManual(
+            distanciaMinima = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE),
+            afOffDisponivel = c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+                ?.contains(CaptureRequest.CONTROL_AF_MODE_OFF) == true,
+        )
+
         return DadosLente(
             id = id,
             posicao = posicao,
@@ -110,6 +117,21 @@ class EnumeradorCameras(private val gerenciador: CameraManager) {
             maxIso = if (exposicaoManual) faixaIso!!.upper else 0,
             minObturadorNs = if (exposicaoManual) faixaObturador!!.lower else 0L,
             maxObturadorNs = if (exposicaoManual) faixaObturador!!.upper else 0L,
+            modosEstabilizacao = MontadorPerfis.modosEstabilizacao(
+                oisDisponivel = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+                    ?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) == true,
+                eisDisponivel = c.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+                    ?.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true,
+            ),
+            modosReducaoRuido = MontadorPerfis.modosReducaoRuido(
+                desligada = modosRuido?.contains(CaptureRequest.NOISE_REDUCTION_MODE_OFF) == true,
+                rapida = modosRuido?.contains(CaptureRequest.NOISE_REDUCTION_MODE_FAST) == true,
+                alta = modosRuido?.contains(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY) == true,
+            ),
+            suportaHdr = c.get(CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES)
+                ?.contains(CaptureRequest.CONTROL_SCENE_MODE_HDR) == true,
+            suportaFocoManual = maxDioptrias > 0.0,
+            maxDioptriasFoco = maxDioptrias,
         )
     }
 

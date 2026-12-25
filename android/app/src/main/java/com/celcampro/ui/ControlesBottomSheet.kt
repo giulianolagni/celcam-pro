@@ -22,8 +22,11 @@ import com.celcampro.dominio.ComandoWebcam
 import com.celcampro.dominio.Enquadramento
 import com.celcampro.dominio.EstadoExposicao
 import com.celcampro.dominio.ExposicaoManualCamera
+import com.celcampro.dominio.FocoManualCamera
 import com.celcampro.dominio.ModoBalancoBranco
+import com.celcampro.dominio.ModoEstabilizacao
 import com.celcampro.dominio.ModoExposicaoManual
+import com.celcampro.dominio.ModoReducaoRuido
 import com.celcampro.dominio.ZoomCamera
 import com.celcampro.dominio.EstadoWebcam
 import com.celcampro.dominio.ModoFoco
@@ -184,6 +187,15 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
             ExposicaoManualCamera.formatarObturador(passosObturador.getOrNull(valor.toInt()) ?: 0L)
         }
 
+        sliderFocoManual.addOnChangeListener { _, valor, doUsuario ->
+            textoFocoManual.text = FocoManualCamera.formatarDistancia(valor / 10.0)
+            if (doUsuario) viewModel.enviar(ComandoWebcam.ConfigFocoManual(valor.toInt() / 10.0))
+        }
+        sliderFocoManual.setLabelFormatter { valor -> FocoManualCamera.formatarDistancia(valor / 10.0) }
+        switchHdr.setOnCheckedChangeListener { _, ligado ->
+            if (!aplicandoEstado) viewModel.enviar(ComandoWebcam.ConfigProcessamento(hdr = ligado))
+        }
+
         switchDim.setOnCheckedChangeListener { _, ligado ->
             if (!aplicandoEstado) viewModel.enviar(ComandoWebcam.ConfigDim(ligado = ligado))
         }
@@ -254,6 +266,7 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
             aplicarZoom(e)
             aplicarBalancoBranco(e)
             aplicarExposicaoManual(e)
+            aplicarProcessamento(e)
             aplicarDim(e)
             aplicarMicrofone(e)
         } finally {
@@ -387,18 +400,72 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
     }
 
     private fun aplicarFoco(e: EstadoWebcam) = with(binding) {
-        val travado = e.foco.modo == ModoFoco.TRAVADO
-        preencherChips(
-            chipsFoco,
-            listOf(
-                getString(R.string.foco_continuo) to false,
-                getString(R.string.foco_travar) to true,
-            ),
-            travado,
-        ) { travar ->
-            viewModel.enviar(if (travar) ComandoWebcam.FocoTravar(true) else ComandoWebcam.FocoAuto)
+        val foco = e.foco
+        val opcoes = buildList {
+            add(getString(R.string.foco_continuo) to ModoFoco.CONTINUO)
+            add(getString(R.string.foco_travar) to ModoFoco.TRAVADO)
+            if (foco.suportadoManual) add(getString(R.string.foco_manual) to ModoFoco.MANUAL)
+        }
+        // O foco por ponto não tem chip próprio: aparece como AF Contínuo.
+        val atual = if (foco.modo == ModoFoco.PONTO) ModoFoco.CONTINUO else foco.modo
+        preencherChips(chipsFoco, opcoes, atual) { modo ->
+            viewModel.enviar(
+                when (modo) {
+                    ModoFoco.TRAVADO -> ComandoWebcam.FocoTravar(true)
+                    // Lê a distância no momento do clique: o ouvinte sobrevive a vários estados.
+                    ModoFoco.MANUAL -> ComandoWebcam.ConfigFocoManual(viewModel.estado.value?.foco?.distanciaDioptrias ?: 0.0)
+                    ModoFoco.CONTINUO, ModoFoco.PONTO -> ComandoWebcam.FocoAuto
+                },
+            )
+        }
+        // Passos inteiros de 0.1 dioptria, sem passar do máximo da lente.
+        val decimos = (foco.maxDioptrias * 10 + 1e-4).toInt()
+        val manual = foco.suportadoManual && foco.modo == ModoFoco.MANUAL && decimos > 0
+        blocoFocoManual.visibility = if (manual) View.VISIBLE else View.GONE
+        if (manual) {
+            definirSlider(sliderFocoManual, 0, decimos, Math.round(foco.distanciaDioptrias * 10).toInt())
+            textoFocoManual.text = FocoManualCamera.formatarDistancia(foco.distanciaDioptrias)
         }
     }
+
+    private fun aplicarProcessamento(e: EstadoWebcam) = with(binding) {
+        val p = e.processamento
+        val comEstabilizacao = p.modosEstabilizacao.any { it != ModoEstabilizacao.DESLIGADA }
+        val comRuido = p.modosReducaoRuido.size > 1
+        blocoEstabilizacao.visibility = if (comEstabilizacao) View.VISIBLE else View.GONE
+        blocoReducaoRuido.visibility = if (comRuido) View.VISIBLE else View.GONE
+        blocoHdr.visibility = if (p.hdrSuportado) View.VISIBLE else View.GONE
+        val visivel = if (comEstabilizacao || comRuido || p.hdrSuportado) View.VISIBLE else View.GONE
+        secaoProcessamento.visibility = visivel
+        divisorProcessamento.visibility = visivel
+        preencherChips(
+            chipsEstabilizacao,
+            p.modosEstabilizacao.map { rotuloEstabilizacao(it) to it },
+            p.estabilizacao,
+        ) { viewModel.enviar(ComandoWebcam.ConfigProcessamento(estabilizacao = it)) }
+        preencherChips(
+            chipsReducaoRuido,
+            p.modosReducaoRuido.map { rotuloRuido(it) to it },
+            p.reducaoRuido,
+        ) { viewModel.enviar(ComandoWebcam.ConfigProcessamento(reducaoRuido = it)) }
+        switchHdr.isChecked = p.hdr
+    }
+
+    private fun rotuloEstabilizacao(m: ModoEstabilizacao): String = getString(
+        when (m) {
+            ModoEstabilizacao.DESLIGADA -> R.string.estabilizacao_desligada
+            ModoEstabilizacao.OIS -> R.string.estabilizacao_ois
+            ModoEstabilizacao.EIS -> R.string.estabilizacao_eis
+        },
+    )
+
+    private fun rotuloRuido(m: ModoReducaoRuido): String = getString(
+        when (m) {
+            ModoReducaoRuido.DESLIGADA -> R.string.ruido_desligada
+            ModoReducaoRuido.RAPIDA -> R.string.ruido_rapida
+            ModoReducaoRuido.ALTA -> R.string.ruido_alta
+        },
+    )
 
     private fun aplicarExposicao(e: EstadoWebcam) = with(binding) {
         val x = e.exposicao
