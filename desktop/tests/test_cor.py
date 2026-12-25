@@ -116,6 +116,7 @@ def test_nitidez_realca_bordas_e_preserva_areas_lisas():
     ],
 )
 def test_faixas_nao_deixam_emendas(monkeypatch, funcao):
+    monkeypatch.setattr(cor, "_filtrar", lambda *a, **k: None)  # as faixas são do NumPy
     imagem = _imagem()
     em_faixas = funcao(imagem)
     monkeypatch.setattr(cor, "_LINHAS_POR_FAIXA", 10_000)
@@ -216,8 +217,34 @@ def test_processador_ordem_das_etapas(tmp_path):
     esperado = aplicar_lut(esperado, carregar_lut_cube(caminho))
     esperado = ajustar_nitidez(esperado, 40)
     saida = ProcessadorCor().processar(imagem, config)
-    assert np.abs(saida[1:-1, 1:-1].astype(int) - esperado[1:-1, 1:-1]).max() <= 2
+    assert np.abs(saida.astype(int) - esperado).max() <= 2
     assert not cor._falhas  # o caminho FFmpeg foi de fato usado
+
+
+def test_processador_sem_ffmpeg_cai_no_numpy(tmp_path, monkeypatch):
+    monkeypatch.setattr(cor, "_filtrar", lambda *a, **k: None)
+    caminho = _cube_3d(tmp_path / "rot.cube", 4, lambda r, g, b: (g, b, r))
+    config = ConfigCor(brilho=10, contraste=20, saturacao=30, nitidez=40, lut_caminho=str(caminho))
+    imagem = _imagem()
+    esperado = ajustar_brilho_contraste(imagem, 10, 20)
+    esperado = ajustar_saturacao(esperado, 30)
+    esperado = aplicar_lut(esperado, carregar_lut_cube(caminho))
+    esperado = ajustar_nitidez(esperado, 40)
+    assert np.array_equal(ProcessadorCor().processar(imagem, config), esperado)
+
+
+@pytest.mark.parametrize("saturacao", [0, 30])
+def test_processador_com_lut_1d(tmp_path, saturacao):
+    caminho = tmp_path / "inv.cube"
+    caminho.write_text("LUT_1D_SIZE 2\n1 1 1\n0 0 0\n", encoding="utf-8")
+    config = ConfigCor(brilho=10, contraste=20, saturacao=saturacao, lut_caminho=str(caminho))
+    imagem = _imagem()
+    esperado = ajustar_brilho_contraste(imagem, 10, 20)
+    if saturacao:
+        esperado = ajustar_saturacao(esperado, saturacao)
+    esperado = aplicar_lut(esperado, carregar_lut_cube(caminho))
+    saida = ProcessadorCor().processar(imagem, config)
+    assert np.abs(saida.astype(int) - esperado).max() <= (2 if saturacao else 0)
 
 
 def test_processador_cacheia_erro_e_limpa_ao_remover(tmp_path, monkeypatch):
