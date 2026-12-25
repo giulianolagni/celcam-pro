@@ -181,8 +181,12 @@ class EfeitosVisuais:
                 config.logo_caminho,
                 config.moldura_imagem,
             )
-            chave, camada = camada_texto if camada_texto is not None else ((), None)
-            self.processador_overlays.definir_camada_texto(chave, camada)
+            # Desligar o texto mantém a camada: um frame em andamento com a config antiga
+            # cairia no texto bitmap.
+            if camada_texto is not None:
+                self.processador_overlays.definir_camada_texto(*camada_texto)
+            elif config.texto_visivel:  # sem camada Qt: usa o texto bitmap
+                self.processador_overlays.definir_camada_texto((), None)
 
     @property
     def config(self) -> ConfigEfeitosVisuais:

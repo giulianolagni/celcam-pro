@@ -767,7 +767,6 @@ def test_janela_integra_cor_e_overlays(app, tmp_path):
 
         janela.restaurar_padrao()
         assert not janela.efeitos.config_cor.ativo and not janela.efeitos.config_overlays.ativo
-        assert janela.efeitos.processador_overlays._camada_texto is None
         assert not painel.chk_texto.isChecked() and painel.slider_brilho.slider.value() == 0
         assert not {"cor_video", "overlays"} & set(perfis.carregar("padrao"))
 
