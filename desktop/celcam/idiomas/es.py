@@ -323,4 +323,31 @@ TRADUCOES: dict[str, str] = {
     ),
     "A câmera ativa não tem flash.": "La cámara activa no tiene flash.",
     "A câmera ativa não suporta compensação de exposição.": "La cámara activa no admite compensación de exposición.",
+    "Multicâmera": "Multicámara",
+    "IP do outro celular": "IP del otro móvil",
+    "Vazio: usa o celular selecionado na lista Wi-Fi. Outras câmeras conectam pela rede.": (
+        "Vacío: usa el móvil seleccionado en la lista Wi-Fi. Las cámaras extra se conectan por la red."
+    ),
+    "Adicionar câmera": "Añadir cámara",
+    "Remover câmera": "Quitar cámara",
+    "Remove a câmera extra que está no ar (ou a última adicionada).": (
+        "Quita la cámara extra que está al aire (o la última añadida)."
+    ),
+    "Câmera única": "Cámara única",
+    "Picture-in-Picture": "Picture-in-Picture",
+    "Lado a lado": "Lado a lado",
+    "Câmera no ar": "Cámara al aire",
+    "Borda": "Borde",
+    "Informe o IP do celular ou selecione um na lista Wi-Fi.": "Indica la IP del móvil o selecciona uno en la lista Wi-Fi.",
+    "Conecte a câmera principal antes de adicionar outra.": "Conecta la cámara principal antes de añadir otra.",
+    "Esse celular já está conectado.": "Ese móvil ya está conectado.",
+    "{id}: conectando a {host}…": "{id}: conectando a {host}…",
+    "{id}: conectado": "{id}: conectado",
+    "{id}: sem conexão": "{id}: sin conexión",
+    "{id}: PIN ausente ou incorreto. Informe o PIN e adicione de novo.": (
+        "{id}: PIN ausente o incorrecto. Indica el PIN y añádela de nuevo."
+    ),
+    "{id} (principal)": "{id} (principal)",
+    "O foco por clique vale só para a câmera principal.": "El enfoque por clic solo sirve para la cámara principal.",
+    "API local indisponível: a porta {porta} está em uso.": "API local no disponible: el puerto {porta} está en uso.",
 }

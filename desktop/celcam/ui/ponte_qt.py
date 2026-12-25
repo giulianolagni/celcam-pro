@@ -14,12 +14,13 @@ import numpy as np
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage
 
-from ..rede.cliente import ClienteCelCam, Evento
+from ..rede.cliente import CONECTADO, ClienteCelCam, Evento
 from ..rede.descoberta import DescobertaMdns, DispositivoWifi
 from ..rede.ponte_adb import EstadoAdb, PonteAdb
 from ..rede.protocolo import FrameVideo
 from ..video.focus_peaking import aplicar_focus_peaking
-from ..video.pipeline import PipelineVideo
+from ..video.multicam import GerenciadorMulticam
+from ..video.pipeline import OuvinteImagem, PipelineVideo
 
 
 def imagem_de_array(imagem: np.ndarray) -> QImage:
@@ -114,6 +115,60 @@ class AdaptadorCliente(QObject):
 
     def encerrar(self) -> None:
         """Desconecta sem bloquear a UI (o ``join`` das threads roda em segundo plano)."""
+        self.pipeline.ao_imagem = None
+        threading.Thread(target=self.cliente.desconectar, name="celcam-desconectar", daemon=True).start()
+
+
+class AdaptadorSecundario(QObject):
+    """Câmera extra do modo multicâmera: só entrega vídeo (os controles ficam na principal).
+
+    O ``pipeline`` próprio aplica rotação, espelho e Fit/Fill **deste** celular e repassa o
+    frame a ``ao_imagem`` (a saída da janela). Sem webcam, gravador nem efeitos.
+    """
+
+    conexao = Signal(str, str, str)  # id, estado, detalhe
+    autenticacao = Signal(str, str)  # id, "ok" | "pin_invalido" | "obrigatoria"
+
+    def __init__(
+        self,
+        id_fonte: str,
+        cliente: ClienteCelCam,
+        pipeline: PipelineVideo,
+        multicam: GerenciadorMulticam,
+        ao_imagem: OuvinteImagem,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.id_fonte = id_fonte
+        self.cliente = cliente
+        self.pipeline = pipeline
+        self.multicam = multicam
+        pipeline.ao_imagem = ao_imagem
+        cliente.ouvir(self._ao_evento)
+        cliente.ouvir_frames(pipeline.processar)
+
+    def _ao_evento(self, ev: Evento) -> None:
+        d = ev.dados
+        if ev.nome == "estado_sync":
+            self.pipeline.aplicar_estado(d["estado"])
+        elif ev.nome == "video":
+            if d.get("ativo"):
+                self.pipeline.reiniciar()
+            else:
+                self.multicam.limpar_quadro(self.id_fonte)
+        elif ev.nome == "conexao":
+            estado = str(d.get("estado", ""))
+            if estado != CONECTADO:
+                self.multicam.limpar_quadro(self.id_fonte)
+            self.conexao.emit(self.id_fonte, estado, str(d.get("detalhe", "")))
+        elif ev.nome == "autenticacao":
+            self.autenticacao.emit(self.id_fonte, str(d.get("estado", "")))
+
+    def conectar(self) -> None:
+        self.cliente.conectar()
+
+    def encerrar(self) -> None:
+        """Desconecta sem bloquear a UI."""
         self.pipeline.ao_imagem = None
         threading.Thread(target=self.cliente.desconectar, name="celcam-desconectar", daemon=True).start()
 

@@ -342,6 +342,25 @@ def test_painel_controles_em_espanhol_cabe_no_painel_lateral(app, fonte_windows)
         i18n.definir_idioma("pt_BR")
 
 
+@pytest.mark.parametrize("idioma", ["pt_BR", "en", "es"])
+def test_card_multicamera_cabe_no_painel_lateral(app, fonte_windows, idioma):
+    from celcam import i18n
+    from celcam.ui.painel_multicam import PainelMulticam
+    from celcam.video.multicam import MODO_PIP, ConfigMulticam
+
+    i18n.definir_idioma(idioma)
+    try:
+        painel = PainelMulticam()
+        painel.definir_cameras([("cam1", "cam1 (principal)"), ("cam2", "cam2 · 192.168.100.100")], "cam2")
+        painel.definir_config(ConfigMulticam(modo=MODO_PIP))  # todos os controles visíveis
+        painel.definir_status("cam2: PIN ausente ou incorreto. Informe o PIN e adicione de novo.")
+        barra = app.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent)
+        largura = painel.minimumSizeHint().width()
+        assert largura <= 360 - tema.ESPACO_M - barra, largura
+    finally:
+        i18n.definir_idioma("pt_BR")
+
+
 def test_painel_conexao_ip_manual_valido_e_invalido(app):
     painel = PainelConexao()
     dispositivos = []

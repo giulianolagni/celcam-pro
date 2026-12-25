@@ -19,6 +19,7 @@ from ..rede.protocolo import FrameVideo, TipoFrame, ler_codec_video
 from .decodificador import DecodificadorVideo
 from .efeitos import EfeitosVisuais
 from .gravador import Gravador
+from .multicam import ID_PRINCIPAL, MODO_LADO_A_LADO, GerenciadorMulticam
 from .placeholder import gerar_frame_pausa
 from .processador import ALTURA_PADRAO, LARGURA_PADRAO, ProcessadorFrame, dimensoes_apos_rotacao
 
@@ -59,6 +60,11 @@ class PipelineVideo:
         self.gravador: Gravador | None = None
         # Último frame emitido (para o snapshot). Os frames não são alterados depois de emitidos.
         self.ultimo_quadro: np.ndarray | None = None
+        # Multicâmera (opcional; dono é a janela). Este pipeline é a fonte ``id_fonte`` e a saída de todas.
+        self.multicam: GerenciadorMulticam | None = None
+        self.id_fonte = ID_PRINCIPAL
+        # As outras câmeras publicam das threads delas; efeitos têm estado temporal e não são reentrantes.
+        self._trava_saida = threading.Lock()
 
     @property
     def aceleracao_hw(self) -> str | None:
@@ -105,6 +111,30 @@ class PipelineVideo:
         if self.ao_imagem is not None:
             self.ao_imagem(imagem, larg, alt)
 
+    def publicar_quadro(self, id_fonte: str, imagem: np.ndarray, larg_img: int, alt_img: int) -> None:
+        """Recebe o frame já processado de uma câmera: composição, efeitos e saídas.
+
+        Não faz nada se ``id_fonte`` não está no ar. A pausa vale para qualquer câmera.
+        """
+        multicam = self.multicam  # a UI pode soltar a referência ao encerrar a conexão
+        if multicam is not None and not multicam.guardar(id_fonte, imagem):
+            return  # fora do ar: só guarda, sem esperar os efeitos da câmera no ar
+        with self._trava_saida:
+            if multicam is not None:
+                composta = multicam.compor(id_fonte, imagem)
+                if composta is None:
+                    return
+                # No PiP o fundo mantém a geometria da câmera no ar; lado a lado ocupa a saída toda.
+                if composta is not imagem and multicam.config.modo == MODO_LADO_A_LADO:
+                    larg_img, alt_img = self._largura_saida, self._altura_saida
+                imagem = composta
+            if self.efeitos is not None and not self._pausado.is_set():
+                imagem = self.efeitos.processar(imagem)
+            # Os efeitos demoram: a pausa pode ter sido ligada enquanto rodavam.
+            if self._pausado.is_set():
+                imagem, larg_img, alt_img = self._quadro_pausa, self._largura_saida, self._altura_saida
+            self._emitir(imagem, larg_img, alt_img)
+
     def aplicar_estado(self, estado_sync: dict) -> None:
         self.processador.aplicar_estado(estado_sync)
         self.decodificador.definir_codec(ler_codec_video(estado_sync)[0])
@@ -125,17 +155,13 @@ class PipelineVideo:
             for dec in self.decodificador.decodificar(frame):
                 imagens += 1
                 if self._pausado.is_set():
-                    imagem, larg_img, alt_img = self._quadro_pausa, self._largura_saida, self._altura_saida
+                    if self.multicam is None or self.multicam.conduz(self.id_fonte):
+                        self._emitir(self._quadro_pausa, self._largura_saida, self._altura_saida)
                 else:
                     imagem = self.processador.processar(dec.imagem, dec.rotacao_graus)
-                    if self.efeitos is not None:
-                        imagem = self.efeitos.processar(imagem)
                     h, w = dec.imagem.shape[:2]
                     larg_img, alt_img = dimensoes_apos_rotacao(w, h, dec.rotacao_graus)
-                    # Os efeitos demoram: a pausa pode ter sido ligada enquanto rodavam.
-                    if self._pausado.is_set():
-                        imagem, larg_img, alt_img = self._quadro_pausa, self._largura_saida, self._altura_saida
-                self._emitir(imagem, larg_img, alt_img)
+                    self.publicar_quadro(self.id_fonte, imagem, larg_img, alt_img)
                 self.metricas.registrar_imagem()
         except Exception:  # noqa: BLE001
             log.exception("Falha ao processar frame de vídeo")
