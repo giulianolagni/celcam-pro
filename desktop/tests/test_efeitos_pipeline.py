@@ -309,6 +309,22 @@ def test_camada_de_texto_troca_e_some_ao_desligar(cadeia):
     assert cadeia.ef.processar(entrada) is entrada
 
 
+def test_desligar_texto_durante_o_frame_nao_cai_no_texto_bitmap(cadeia):
+    camada = np.full((4, 4, 4), (200, 0, 0, 255), dtype=np.uint8)
+    cadeia.ef.definir_overlays(ConfigOverlays(texto_ativo=True, texto_titulo="A"), (("a",), camada))
+    cadeia.ef.definir_cor(ConfigCor(brilho=1))
+
+    def desligar_no_meio(imagem, config):
+        cadeia.ef.definir_overlays(ConfigOverlays())
+        return imagem
+
+    cadeia.ef.processador_cor.processar = desligar_no_meio
+    entrada = np.zeros((64, 64, 3), dtype=np.uint8)
+    saida = cadeia.ef.processar(entrada)
+    assert saida.max() == 200 and (saida == (200, 0, 0)).all(axis=2).sum() == 16
+    assert cadeia.ef.processar(entrada) is entrada
+
+
 def test_erro_de_lut_sem_frame_e_releitura_apos_limpar(cadeia, tmp_path):
     lut = tmp_path / "x.cube"
     lut.write_text("lixo", encoding="utf-8")
