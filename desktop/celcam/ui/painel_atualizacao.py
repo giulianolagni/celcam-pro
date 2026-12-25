@@ -11,8 +11,8 @@ from ..i18n import t
 from . import tema
 from .painel_controles import criar_card, rotulo_numero, rotulo_secundario
 
-# Página de apoio ao projeto (troque SEU_USUARIO pelo seu; o Android tem a mesma constante).
-URL_APOIAR = "https://buymeacoffee.com/SEU_USUARIO"
+# Página de apoio ao projeto no Ko-fi (o Android tem a mesma constante).
+URL_APOIAR = "https://ko-fi.com/giulianochiochetta"
 
 
 class PainelAtualizacao(QWidget):

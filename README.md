@@ -67,5 +67,4 @@ cd android
 
 Se o CelCam Pro ajuda nas suas lives, reuniões ou gravações, você pode apoiar o desenvolvimento contínuo do projeto:
 
-<!-- TODO: inserir link Buy Me a Coffee -->
-- [Apoiar no Buy Me a Coffee](COLE_SEU_LINK_BMC_AQUI)
+[![Apoiar no Ko-fi](https://img.shields.io/badge/Ko--fi-Apoiar%20o%20projeto-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/giulianochiochetta)
