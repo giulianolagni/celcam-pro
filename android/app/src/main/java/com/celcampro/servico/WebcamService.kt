@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
+import android.view.OrientationEventListener
 import android.view.Surface
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -27,8 +28,10 @@ import com.celcampro.audio.CapturaAudio
 import com.celcampro.camera.CodificadorVideo
 import com.celcampro.camera.EnumeradorCameras
 import com.celcampro.camera.MotorCamera2
+import com.celcampro.dominio.CalculadoraRotacao
 import com.celcampro.dominio.CodigoErro
 import com.celcampro.dominio.ComandoWebcam
+import com.celcampro.dominio.ControladorRotacao
 import com.celcampro.dominio.ErroComando
 import com.celcampro.dominio.EstadoDispositivo
 import com.celcampro.dominio.EstadoWebcam
@@ -105,6 +108,13 @@ class WebcamService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var telemetria: Job? = null
     private val monitorTermico = MonitorTermico()
+
+    /** Ângulo do `OrientationEventListener`; o serviço é o único que escreve o `rotacao_graus`. */
+    private val angulo = MutableStateFlow(CalculadoraRotacao.ANGULO_DESCONHECIDO)
+    private val controladorRotacao = ControladorRotacao()
+    private var ouvinteOrientacao: OrientationEventListener? = null
+    private var rotacao: Job? = null
+    private var recuperacao: Job? = null
 
     /** Serializa tudo que mexe nas superfícies/encoder (início, reconfiguração, preview). */
     private val mutexCaptura = Mutex()
@@ -183,6 +193,7 @@ class WebcamService : Service() {
 
     override fun onDestroy() {
         escopo.cancel()
+        pararRotacao()
         pararAudio()
         anunciador?.parar()
         servidor?.parar()
@@ -220,6 +231,7 @@ class WebcamService : Service() {
             }
 
             maquina.definirCodecsSuportados(CodificadorVideo.codecsDisponiveis())
+            iniciarRotacao() // antes da captura: os primeiros frames já saem com a rotação certa
 
             val pin = PinDoAparelho.obter(this)
             val novoServidor = ServidorStream(
@@ -243,6 +255,7 @@ class WebcamService : Service() {
             novoMotor.aoResultadoFoco = { resultado ->
                 ultimoPontoFoco?.let { servidor?.enviarEventoFoco(it.x, it.y, it.origem, resultado) }
             }
+            novoMotor.aoPerderCamera = { agendarRecuperacao(it) }
             motor = novoMotor
 
             mutexCaptura.withLock { iniciarCaptura(novoMotor) }
@@ -284,6 +297,8 @@ class WebcamService : Service() {
 
     /** Solta tudo que a montagem pode ter alocado. Idempotente. */
     private suspend fun liberarRecursos() {
+        recuperacao?.cancel()
+        pararRotacao()
         pararAudio()
         anunciador?.parar()
         anunciador = null
@@ -314,8 +329,10 @@ class WebcamService : Service() {
             s
         }
         superficieEncoder = sessao.superficie
-        aplicarVideoEfetivo(estado.video, sessao.efetivo.also { videoAplicado = it })
         motor.iniciar(perfil, superficies(), sessao.efetivo.resolucao, sessao.efetivo.fps)
+        // Só conta como aplicado depois que a câmera aceitou a superfície.
+        videoAplicado = sessao.efetivo
+        aplicarVideoEfetivo(estado.video, sessao.efetivo)
         codificador?.ativarPublicacao()
         // Estado inicial de flash/foco já na câmera recém-aberta.
         motor.configurarFlash(estado.flash.ligado, estado.flash.nivel)
@@ -330,7 +347,80 @@ class WebcamService : Service() {
     private fun novoCodificador() = CodificadorVideo(
         aoSaida = { tipo: TipoFrame, ts: Long, bytes: ByteArray -> servidor?.publicarFrame(tipo, ts, bytes) },
         aoErro = { servidor?.enviarErro(ErroComando(CodigoErro.INTERNO, it)) },
+        // Um encoder já substituído pode reclamar ao ser parado: só o corrente dispara a recuperação.
+        aoFalhaFatal = { if (it === codificador) agendarRecuperacao("Falha no encoder de vídeo") },
     )
+
+    // ================================================================ rotação do stream
+
+    /**
+     * Calcula o `rotacao_graus` no serviço, e não na tela: em segundo plano ou com a tela apagada o
+     * PC ainda troca a orientação/lente e o aparelho ainda gira.
+     */
+    private fun iniciarRotacao() {
+        ouvinteOrientacao = object : OrientationEventListener(this) {
+            override fun onOrientationChanged(orientation: Int) {
+                angulo.value = orientation
+            }
+        }.also { if (it.canDetectOrientation()) it.enable() }
+        rotacao = escopo.launch {
+            val configuracao = maquina.estado
+                .map { it.orientacao.modo to it.perfilAtivo }
+                .distinctUntilChanged()
+            combine(configuracao, angulo) { c, a -> c to a }.collect { (c, a) ->
+                val (modo, perfil) = c
+                if (perfil == null) return@collect
+                val graus = controladorRotacao.atualizar(modo, perfil, a)
+                if (graus != maquina.atual.orientacao.rotacaoGraus) maquina.atualizarRotacao(graus)
+            }
+        }
+    }
+
+    private fun pararRotacao() {
+        ouvinteOrientacao?.disable()
+        ouvinteOrientacao = null
+        rotacao?.cancel()
+        rotacao = null
+    }
+
+    // ================================================================ recuperação da captura
+
+    /** A câmera ou o encoder morreu: reabre tudo com espera crescente (uma recuperação por vez). */
+    @Synchronized
+    private fun agendarRecuperacao(motivo: String) {
+        if (recuperacao?.isActive == true) return
+        Log.w(TAG, "Recuperando a captura: $motivo")
+        recuperacao = escopo.launch { recuperarCaptura(motivo) }
+    }
+
+    /** Não desiste: outro app (ou o calor) pode segurar a câmera por minutos. */
+    private suspend fun recuperarCaptura(motivo: String) {
+        var tentativa = 0
+        while (true) {
+            delay(ESPERAS_RECUPERACAO_MS[minOf(tentativa, ESPERAS_RECUPERACAO_MS.lastIndex)])
+            tentativa++
+            val m = motor ?: return
+            try {
+                mutexCaptura.withLock {
+                    m.parar()
+                    codificador?.parar()
+                    codificador = null
+                    superficieEncoder = null
+                    videoAplicado = null
+                    iniciarCaptura(m)
+                }
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Recuperação da captura falhou", e)
+            }
+            // Avisa o PC uma vez, ao fim das esperas crescentes; depois segue tentando em silêncio.
+            if (tentativa == ESPERAS_RECUPERACAO_MS.size) {
+                servidor?.enviarErro(ErroComando(CodigoErro.CAMERA_INDISPONIVEL, motivo))
+            }
+        }
+    }
 
     private fun iniciarCodificador(
         codificador: CodificadorVideo,
@@ -378,7 +468,10 @@ class WebcamService : Service() {
         val trocouCamera = n.cameraAtiva != a.cameraAtiva
         if (trocouCamera) trocarCamera(motor, a, n)
         if (n.dispositivo.protecaoTermicaAtiva != a.dispositivo.protecaoTermicaAtiva) avaliarTermico()
-        if (n.video != videoAplicado) mutexCaptura.withLock { reconfigurarVideo(motor, n) }
+        // Sem vídeo aplicado (captura caída), só uma mudança pedida tenta de novo aqui.
+        if (n.video != videoAplicado && (videoAplicado != null || n.video != a.video)) {
+            mutexCaptura.withLock { reconfigurarVideo(motor, n) }
+        }
         if (trocouCamera || n.flash != a.flash) motor.configurarFlash(n.flash.ligado, n.flash.nivel)
         if (trocouCamera || n.exposicao.ev != a.exposicao.ev) motor.configurarExposicao(n.exposicao.ev)
         if (trocouCamera || n.zoom.atual != a.zoom.atual) motor.configurarZoom(n.zoom.atual.toFloat())
@@ -518,13 +611,24 @@ class WebcamService : Service() {
         codificador = novo
         val fpsMudou = sessao.efetivo.fps != atual?.fps
         superficieEncoder = sessao.superficie
-        videoAplicado = sessao.efetivo
         antigo?.pausarPublicacao()
         novo.ativarPublicacao()
-        motor.trocarSuperficies(superficies(), sessao.efetivo.resolucao)
-        // O FPS só depois da troca: o pedido antigo ainda apontaria para a superfície do encoder parado.
-        if (fpsMudou) motor.configurarFps(sessao.efetivo.fps)
+        try {
+            motor.trocarSuperficies(superficies(), sessao.efetivo.resolucao)
+            // O FPS só depois da troca: o pedido antigo ainda apontaria para a superfície do encoder parado.
+            if (fpsMudou) motor.configurarFps(sessao.efetivo.fps)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // A sessão ficou sem câmera: sem voltar ao vídeo anterior o stream congela para sempre.
+            novo.parar()
+            antigo?.parar()
+            codificador = null
+            restaurarVideo(motor, atual, perfil)
+            throw e
+        }
         antigo?.parar()
+        videoAplicado = sessao.efetivo
         aplicarVideoEfetivo(pedido, sessao.efetivo)
     }
 
@@ -536,12 +640,18 @@ class WebcamService : Service() {
             val s = iniciarCodificador(recuperado, anterior, perfil)
             codificador = recuperado
             superficieEncoder = s.superficie
-            videoAplicado = s.efetivo
             recuperado.ativarPublicacao()
             motor.trocarSuperficies(superficies(), s.efetivo.resolucao)
+            motor.configurarFps(s.efetivo.fps)
+            videoAplicado = s.efetivo
             maquina.atualizarVideoEfetivo(s.efetivo)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Não foi possível restaurar o encoder anterior", e)
+            videoAplicado = null
+            maquina.atualizarVideoEfetivo(anterior) // a recuperação reabre com o que funcionava
+            agendarRecuperacao("Não foi possível restaurar o vídeo")
         }
     }
 
@@ -554,7 +664,15 @@ class WebcamService : Service() {
             superficiePreview = superficie
             val m = motor ?: return
             val res = videoAplicado?.resolucao ?: return
-            if (superficieEncoder != null) m.trocarSuperficies(superficies(), res)
+            if (superficieEncoder == null) return
+            try {
+                m.trocarSuperficies(superficies(), res)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Falha ao trocar a superfície do preview", e)
+                agendarRecuperacao("Falha ao configurar a câmera")
+            }
         }
     }
 
@@ -731,6 +849,7 @@ class WebcamService : Service() {
         private const val ACAO_INICIAR = "com.celcampro.acao.INICIAR"
         private const val ACAO_PARAR = "com.celcampro.acao.PARAR"
         private const val INTERVALO_TELEMETRIA_MS = 5_000L
+        private val ESPERAS_RECUPERACAO_MS = longArrayOf(1_000, 2_000, 4_000, 8_000, 15_000)
         private const val DURACAO_MAXIMA_WAKELOCK_MS = 12L * 60 * 60 * 1000
 
         /** Inicia o serviço em primeiro plano. Chamar com o app visível e `CAMERA` concedida. */

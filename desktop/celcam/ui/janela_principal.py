@@ -40,7 +40,7 @@ from .. import inicializacao
 from ..audio.controlador import ControladorAudio
 from ..perfil import RepositorioPerfis
 from ..rede import protocolo as proto
-from ..rede.abr import ControladorABR, alvo_de_estado
+from ..rede.abr import ControladorABR
 from ..rede.api_local import AcaoIndisponivel, ServidorApiLocal
 from ..rede.cliente import CONECTADO, DESCONECTADO, ClienteCelCam
 from ..rede.descoberta import DispositivoWifi, EnderecoInvalido, interpretar_endereco_manual
@@ -766,7 +766,7 @@ class JanelaPrincipal(QMainWindow):
         self._definir_banner_termico(estado)
         self.painel_controles.aplicar_estado(estado)
         self._tratar_audio(estado)
-        self.abr.definir_alvo(alvo_de_estado(estado))  # ignorado enquanto degradado
+        self.abr.observar_estado(estado)  # o alvo é ignorado enquanto degradado ou sob calor
         self.preview.definir_grid(estado.get("grid", "desligado"))
         self.preview.definir_enquadramento((estado.get("orientacao") or {}).get("enquadramento", "fit"))
         fps = (estado.get("video") or {}).get("fps")
@@ -970,7 +970,7 @@ class JanelaPrincipal(QMainWindow):
                 self.enviar_comando(cmd)
             self.abr.reiniciar()
         else:
-            self.abr.definir_alvo(alvo_de_estado(self._estado))
+            self.abr.observar_estado(self._estado)
         self.perfis.definir_abr(self._estado, ativo)
         self._atualizar_indicador_abr()
 

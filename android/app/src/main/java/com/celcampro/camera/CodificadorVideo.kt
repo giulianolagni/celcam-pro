@@ -89,6 +89,8 @@ class SessaoCodificador(val superficie: Surface, val efetivo: ParametrosVideo)
 class CodificadorVideo(
     private val aoSaida: (tipo: TipoFrame, timestampUs: Long, payload: ByteArray) -> Unit,
     private val aoErro: (mensagem: String) -> Unit = {},
+    /** Erro não transitório: este encoder não produz mais nada e precisa ser recriado. */
+    private val aoFalhaFatal: (CodificadorVideo) -> Unit = {},
 ) {
     @Volatile
     private var codec: MediaCodec? = null
@@ -289,6 +291,7 @@ class CodificadorVideo(
         override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
             Log.e(TAG, "Erro no encoder (transitório=${e.isTransient})", e)
             aoErro("Erro no encoder de vídeo: ${e.diagnosticInfo}")
+            if (!e.isTransient) aoFalhaFatal(this@CodificadorVideo)
         }
     }
 

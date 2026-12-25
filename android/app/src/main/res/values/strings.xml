@@ -145,6 +145,8 @@
     <string name="secao_atualizacoes">Atualizações</string>
     <string name="atualizacao_versao_atual">Versão atual %1$s</string>
     <string name="atualizacao_verificar">Verificar atualizações</string>
+    <string name="apoiar">Apoiar</string>
+    <string name="apoiar_sem_navegador">Nenhum navegador disponível para abrir o link.</string>
     <string name="atualizacao_instalar">Instalar</string>
     <string name="atualizacao_instalar_agora">Instalar atualização</string>
     <string name="atualizacao_verificando">Verificando…</string>

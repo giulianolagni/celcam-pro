@@ -21,8 +21,9 @@ data class ResultadoTermico(val alerta: AlertaTermico, val novoVideo: Parametros
  * - volta a `normal` só abaixo de [LIMITE_NORMAL]; entre [LIMITE_NORMAL] e [LIMITE_QUENTE] mantém o nível;
  *   `critico` desce para `quente` abaixo de [LIMITE_SAIDA_CRITICO].
  * - Proteção (quando ativa): ao entrar em `critico` reduz FPS (para [FPS_PROTECAO] ou o menor
- *   suportado) e a resolução em um degrau; restaura o vídeo original ao chegar a `normal` ou
- *   quando a proteção é desligada. Se o usuário mudou o vídeo durante a redução, não restaura.
+ *   suportado) e a resolução em um degrau (mesma proporção, para não criar barras no PC); restaura
+ *   resolução e FPS ao chegar a `normal` ou quando a proteção é desligada. Se o usuário mudou
+ *   resolução ou FPS durante a redução, não restaura. Bitrate e codec correntes são preservados.
  */
 class MonitorTermico {
     var alerta: AlertaTermico = AlertaTermico.NORMAL
@@ -33,6 +34,7 @@ class MonitorTermico {
 
     val protegendo: Boolean get() = original != null
 
+    @Synchronized
     fun avaliar(
         temperaturaC: Double,
         protecaoAtiva: Boolean,
@@ -46,7 +48,12 @@ class MonitorTermico {
         if (orig != null) {
             val restaurar = !protecaoAtiva || alerta == AlertaTermico.NORMAL
             if (restaurar) {
-                if (videoAtual == reduzido) novo = orig
+                // O ABR do PC mexe no bitrate durante a proteção: isso não é mudança do usuário.
+                val red = reduzido
+                if (red != null && videoAtual.resolucao == red.resolucao && videoAtual.fps == red.fps) {
+                    val restaurado = orig.copy(bitrateKbps = videoAtual.bitrateKbps, codec = videoAtual.codec)
+                    if (restaurado != videoAtual) novo = restaurado
+                }
                 original = null
                 reduzido = null
             }
@@ -86,7 +93,9 @@ class MonitorTermico {
                 FPS_PROTECAO in fpsSuportados -> FPS_PROTECAO
                 else -> fpsSuportados.min()
             }.coerceAtMost(video.fps)
-            val menor = resolucoes.filter { it.area < video.resolucao.area }.maxByOrNull { it.area }
+            val menor = resolucoes
+                .filter { it.area < video.resolucao.area && it.mesmaProporcao(video.resolucao) }
+                .maxByOrNull { it.area }
             return video.copy(
                 largura = menor?.largura ?: video.largura,
                 altura = menor?.altura ?: video.altura,

@@ -8,6 +8,7 @@ from typing import Callable
 from ..i18n import t
 
 _JANELA_MEDICAO_S = 1.0
+_VALIDADE_MEDICAO_S = 2.5  # sem frames por mais que isso, FPS e bitrate reais são zero
 _AMOSTRAS_DIAGNOSTICO = 3
 
 # Limites do diagnóstico: (latência máxima em ms, fração mínima do FPS alvo)
@@ -22,9 +23,21 @@ class MetricasVideo:
         self._relogio = relogio
         self.reiniciar()
 
+    @property
+    def fps_real(self) -> float:
+        return 0.0 if self._parado() else self._fps
+
+    @property
+    def bitrate_real_kbps(self) -> float:
+        return 0.0 if self._parado() else self._bitrate_kbps
+
+    def _parado(self) -> bool:
+        """Sem frames não há ``medir()``: a última medição não pode valer para sempre."""
+        return self._relogio() - self._inicio > _VALIDADE_MEDICAO_S
+
     def reiniciar(self) -> None:
-        self.fps_real = 0.0
-        self.bitrate_real_kbps = 0.0
+        self._fps = 0.0
+        self._bitrate_kbps = 0.0
         self.quadros_descartados = 0
         self._quadros = 0
         self._bytes = 0
@@ -44,8 +57,8 @@ class MetricasVideo:
         agora = self._relogio()
         dt = agora - self._inicio
         if dt >= _JANELA_MEDICAO_S:
-            self.fps_real = self._quadros / dt
-            self.bitrate_real_kbps = self._bytes * 8 / dt / 1000
+            self._fps = self._quadros / dt
+            self._bitrate_kbps = self._bytes * 8 / dt / 1000
             self._quadros = 0
             self._bytes = 0
             self._inicio = agora

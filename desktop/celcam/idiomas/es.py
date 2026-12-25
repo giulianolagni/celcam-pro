@@ -104,6 +104,7 @@ TRADUCOES: dict[str, str] = {
     "Atualizações": "Actualizaciones",
     "Versão {versao}": "Versión {versao}",
     "Verificar atualizações": "Buscar actualizaciones",
+    "Apoiar": "Apoyar",
     "Verificando atualizações…": "Buscando actualizaciones…",
     "Você já está na versão mais recente.": "Ya tienes la versión más reciente.",
     "Versão {versao} disponível. Baixando…": "Versión {versao} disponible. Descargando…",

@@ -277,6 +277,11 @@ def ler_protecao_termica(estado: dict[str, Any] | None) -> bool:
     return valor if isinstance(valor, bool) else True
 
 
+def protecao_termica_agindo(estado: dict[str, Any] | None) -> bool:
+    """O celular pode estar com FPS/resolução reduzidos pelo calor (proteção ligada e fora do normal)."""
+    return ler_protecao_termica(estado) and ler_alerta_termico(estado) != "normal"
+
+
 @dataclass(frozen=True)
 class Exposicao:
     ev: int = 0

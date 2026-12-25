@@ -320,10 +320,17 @@ class RepositorioPerfis:
     def salvar_estado(self, estado: dict) -> bool:
         chave = chave_dispositivo(estado)
         prefs = extrair_preferencias(estado)
+        anteriores = self.carregar(chave)
         for local in CHAVES_LOCAIS:  # preferências só do PC (não vêm do estado_sync): preserva
-            valor = self.carregar(chave).get(local)
+            valor = anteriores.get(local)
             if valor is not None:
                 prefs[local] = valor
+        if proto.protecao_termica_agindo(estado):  # redução pelo calor não é escolha do usuário
+            for campo in ("largura", "altura", "fps"):
+                if campo in anteriores:
+                    prefs[campo] = anteriores[campo]
+                else:
+                    prefs.pop(campo, None)
         return self.salvar(chave, prefs)
 
     def abr_ativo(self, estado: dict | None) -> bool:
@@ -543,6 +550,9 @@ class RepositorioPerfis:
 
     def comandos_reaplicacao(self, estado: dict) -> list[dict[str, Any]]:
         perfil = self.carregar(chave_dispositivo(estado))
+        if proto.ler_protecao_termica(estado) and proto.ler_alerta_termico(estado) == "critico":
+            # subir o vídeo agora anularia a proteção, que não reduz de novo até o celular esfriar
+            perfil = {k: v for k, v in perfil.items() if k not in ("largura", "altura", "fps")}
         return _comandos(perfil, estado) if perfil else []
 
     def comandos_restaurar_padrao(self, estado: dict) -> list[dict[str, Any]]:

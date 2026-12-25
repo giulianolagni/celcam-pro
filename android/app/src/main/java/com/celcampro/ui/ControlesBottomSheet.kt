@@ -1,7 +1,10 @@
 package com.celcampro.ui
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -218,6 +221,13 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
                 viewModel.instalarAtualizacao()
             } else {
                 viewModel.verificarAtualizacoes()
+            }
+        }
+        botaoApoiar.setOnClickListener {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(URL_APOIAR)))
+            } catch (e: ActivityNotFoundException) {
+                viewModel.avisar(getString(R.string.apoiar_sem_navegador))
             }
         }
         botaoEncerrar.setOnClickListener {
@@ -614,6 +624,9 @@ class ControlesBottomSheet : BottomSheetDialogFragment() {
         }
     }
 }
+
+/** Página de apoio ao projeto (troque SEU_USUARIO pelo seu; o desktop tem a mesma constante). */
+private const val URL_APOIAR = "https://buymeacoffee.com/SEU_USUARIO"
 
 /** Passo do slider de zoom (a faixa do estado é múltipla de 0.1x). */
 private const val PASSO_SLIDER_ZOOM = 0.1f

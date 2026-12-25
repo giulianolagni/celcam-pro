@@ -945,6 +945,15 @@
                 android:layout_marginTop="@dimen/espaco_8"
                 android:minHeight="@dimen/altura_alvo_toque"
                 android:text="@string/atualizacao_verificar" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/botaoApoiar"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="end"
+                android:minHeight="@dimen/altura_alvo_toque"
+                android:text="@string/apoiar" />
         </LinearLayout>
 
         <com.google.android.material.button.MaterialButton

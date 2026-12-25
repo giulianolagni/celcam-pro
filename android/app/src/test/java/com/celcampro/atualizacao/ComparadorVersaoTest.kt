@@ -56,7 +56,7 @@ class ParserReleaseTest {
 
     private val jsonCompleto = """
         {
-          "url": "https://api.github.com/repos/giulianolagni/celcam-pro-releases/releases/1",
+          "url": "https://api.github.com/repos/giulianolagni/celcam-pro/releases/1",
           "tag_name": "v1.1.0",
           "name": "CelCam Pro v1.1.0",
           "draft": false,
