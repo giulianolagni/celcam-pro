@@ -49,7 +49,7 @@ _ROTULOS_GRID = {"desligado": "Desligado", "tercos": "3x3", "mira_tercos": "Mira
 _ROTULOS_ORIENTACAO = {"automatico": "Automático", "paisagem": "Paisagem", "retrato": "Retrato"}
 _ROTULOS_ENQUADRAMENTO = {"fit": "Fit", "fill": "Fill"}
 _ROTULOS_TEMPERATURA = {"quente": "Quente", "neutra": "Neutra", "fria": "Fria"}
-_BITRATES_KBPS = (2000, 5000, 10000, 18000)
+_ROTULOS_CODEC = {"h264": "H.264", "hevc": "HEVC (H.265)"}
 _TIMERS_DIM = {0: "Sem timer", 30: "30 s", 60: "60 s"}
 _ATRASO_SLIDER_MS = 70
 _PASSOS_ZOOM = 10  # o slider de zoom é inteiro, em décimos de x
@@ -593,7 +593,9 @@ class PainelControles(QWidget):
         card, lay = criar_card("Vídeo")
         self.combo_resolucao = _combo()
         self.combo_fps = _combo()
-        self.combo_bitrate = _combo([(f"{b // 1000} Mbps", b) for b in _BITRATES_KBPS])
+        self.combo_bitrate = _combo([(f"{b // 1000} Mbps", b) for b in proto.BITRATES_VIDEO_KBPS])
+        self.combo_codec = _combo([(_ROTULOS_CODEC["h264"], "h264")])
+        self.combo_codec.setEnabled(False)  # habilitado quando o aparelho anuncia HEVC
         self.combo_orientacao = _combo([(t, k) for k, t in _ROTULOS_ORIENTACAO.items()])
         self.combo_enquadramento = _combo([(t, k) for k, t in _ROTULOS_ENQUADRAMENTO.items()])
         for combo in (self.combo_resolucao, self.combo_fps, self.combo_bitrate):
@@ -602,6 +604,7 @@ class PainelControles(QWidget):
             ("Resolução", self.combo_resolucao),
             ("FPS", self.combo_fps),
             ("Bitrate", self.combo_bitrate),
+            ("Codec", self.combo_codec),
             ("Orientação", self.combo_orientacao),
             ("Enquadramento", self.combo_enquadramento),
         )
@@ -628,6 +631,9 @@ class PainelControles(QWidget):
         )
         self.combo_bitrate.activated.connect(
             lambda i: self.comando.emit(proto.cmd_config_video(bitrate_kbps=self.combo_bitrate.itemData(i)))
+        )
+        self.combo_codec.activated.connect(
+            lambda i: self.comando.emit(proto.cmd_config_video(codec=self.combo_codec.itemData(i)))
         )
         self.combo_orientacao.activated.connect(
             lambda i: self.comando.emit(proto.cmd_config_orientacao(modo=self.combo_orientacao.itemData(i)))
@@ -1547,6 +1553,10 @@ class PainelControles(QWidget):
         if video.get("bitrate_kbps") is not None:
             kbps = video["bitrate_kbps"]
             _selecionar(self.combo_bitrate, kbps, f"{kbps / 1000:g} Mbps")
+        codec, suportados = proto.ler_codec_video(estado)
+        _definir_opcoes(self.combo_codec, [(_ROTULOS_CODEC[c], c) for c in suportados])
+        _selecionar(self.combo_codec, codec)
+        self.combo_codec.setEnabled(len(suportados) > 1)
 
     def _refletir_foco(self) -> None:
         foco = proto.ler_foco(self._estado)

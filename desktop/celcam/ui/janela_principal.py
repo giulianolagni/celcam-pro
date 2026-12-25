@@ -1,7 +1,7 @@
 """Janela principal do CelCam Pro (Desktop).
 
 Orquestra: conexão (USB/ADB, Wi-Fi mDNS, IP manual), loop de vídeo
-(``DecodificadorH264 -> ProcessadorFrame -> WebcamVirtual`` + preview), controles,
+(``DecodificadorVideo ->ProcessadorFrame -> WebcamVirtual`` + preview), controles,
 atalhos (``C`` inverter, ``M`` espelhar, ``G`` grid, ``D`` dim; globais no Windows com
 Ctrl+Alt+``C``/``M``/``P``/``U``), banner da webcam virtual e barra de telemetria.
 """
@@ -39,7 +39,7 @@ from ..rede import protocolo as proto
 from ..rede.abr import ControladorABR, alvo_de_estado
 from ..rede.cliente import CONECTADO, DESCONECTADO, ClienteCelCam
 from ..rede.descoberta import DispositivoWifi
-from ..rede.metricas import DiagnosticoRede, linhas_hud
+from ..rede.metricas import DiagnosticoRede, linhas_hud, rotulo_decoder
 from ..rede.ponte_adb import EstadoAdb
 from ..video.cor import ConfigCor
 from ..video.efeitos import ConfigEfeitosVisuais, EfeitosVisuais
@@ -130,6 +130,7 @@ class JanelaPrincipal(QMainWindow):
     _atualizacao_evento = Signal(object)  # EventoAtualizacao (emitido pela thread do atualizador)
     _foto_concluida = Signal(str, str)  # mensagem de resultado e dica (emitidas pela thread da foto)
     _ia_status_atualizado = Signal(str, bool)  # status e botão de download (thread dos modelos de IA)
+    _fallback_h264_solicitado = Signal(str)  # motivo (emitido pela thread do vídeo)
 
     def __init__(
         self,
@@ -194,6 +195,7 @@ class JanelaPrincipal(QMainWindow):
         self._webcam_atualizada.connect(self._definir_status_webcam)
         self._ativacao_concluida.connect(self._ao_ativacao_concluida)
         self._atualizacao_evento.connect(self._ao_atualizacao_evento)
+        self._fallback_h264_solicitado.connect(self._ao_fallback_h264)
         self._iniciar_webcam(self._fps_webcam)
         if verificar_atualizacao:
             # depois de abrir a janela: não disputa CPU/rede com a inicialização da câmera
@@ -381,7 +383,7 @@ class JanelaPrincipal(QMainWindow):
         self._acao_hud.setChecked(self.perfis.mostrar_hud())
         self._acao_hud.toggled.connect(self._ao_mostrar_hud)
         menu.addAction(self._acao_hud)
-        self._acao_gpu = QAction("Decodificação H.264 por GPU", menu, checkable=True)
+        self._acao_gpu = QAction("Decodificação por GPU", menu, checkable=True)
         self._acao_gpu.setChecked(self.perfis.decodificacao_gpu())
         self._acao_gpu.toggled.connect(self._ao_decodificacao_gpu)
         menu.addAction(self._acao_gpu)
@@ -400,14 +402,13 @@ class JanelaPrincipal(QMainWindow):
             self.preview.definir_hud(None)
             return
         pipe, cliente = self._adaptador.pipeline, self._adaptador.cliente
-        hw = pipe.aceleracao_hw
         self.preview.definir_hud(
             linhas_hud(
                 pipe.fps_real,
                 pipe.bitrate_real_kbps,
                 cliente.latencia_ms,
                 pipe.quadros_descartados,
-                decoder=f"GPU ({hw})" if hw else "CPU",
+                decoder=rotulo_decoder(pipe.codec_ativo, pipe.aceleracao_hw),
             )
         )
 
@@ -605,6 +606,7 @@ class JanelaPrincipal(QMainWindow):
             altura_saida=self.altura_saida,
             usar_gpu=self.perfis.decodificacao_gpu(),
             efeitos=self.efeitos,
+            ao_fallback_h264=self._fallback_h264_solicitado.emit,
         )
         self.efeitos.reiniciar()  # máscara e enquadramento não passam de uma conexão para outra
         pipeline.definir_pausado(self._pausado)  # a pausa persiste entre conexões
@@ -889,6 +891,12 @@ class JanelaPrincipal(QMainWindow):
         if comando.get("tipo") == "config_video":
             self.abr.reiniciar()
         self.enviar_comando(comando)
+
+    def _ao_fallback_h264(self, motivo: str) -> None:
+        """O PC não decodifica o HEVC recebido: pede H.264 ao celular."""
+        log.warning("Fallback para H.264: %s", motivo)
+        if self.enviar_comando(proto.cmd_config_video(codec="h264")):
+            self.statusBar().showMessage("HEVC indisponível neste PC: alternando para H.264.", 8000)
 
     def _ao_abr_alterado(self, ativo: bool) -> None:
         self._abr_ativo = ativo

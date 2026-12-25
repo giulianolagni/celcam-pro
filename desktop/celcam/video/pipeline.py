@@ -1,4 +1,4 @@
-"""Laço de vídeo: ``FrameVideo`` -> decodificador H.264 -> processador -> webcam virtual + preview.
+"""Laço de vídeo: ``FrameVideo`` -> decodificador H.264/HEVC ->processador -> webcam virtual + preview.
 
 Roda inteiramente na thread de rede do vídeo (callback do ``ClienteCelCam``), sem
 depender de Qt. O mesmo frame processado (rotação, espelho e Fit/Fill) vai para a
@@ -15,8 +15,8 @@ from typing import Callable, Protocol
 import numpy as np
 
 from ..rede.metricas import MetricasVideo
-from ..rede.protocolo import FrameVideo, TipoFrame
-from .decodificador import DecodificadorH264
+from ..rede.protocolo import FrameVideo, TipoFrame, ler_codec_video
+from .decodificador import DecodificadorVideo
 from .efeitos import EfeitosVisuais
 from .gravador import Gravador
 from .placeholder import gerar_frame_pausa
@@ -42,12 +42,13 @@ class PipelineVideo:
         altura_saida: int = ALTURA_PADRAO,
         usar_gpu: bool = True,
         efeitos: EfeitosVisuais | None = None,
+        ao_fallback_h264: Callable[[str], None] | None = None,
     ) -> None:
         self.processador = processador or ProcessadorFrame()
         self.efeitos = efeitos
         self.webcam = webcam
         self.ao_imagem = ao_imagem
-        self.decodificador = DecodificadorH264(usar_gpu=usar_gpu)
+        self.decodificador = DecodificadorVideo(usar_gpu=usar_gpu, ao_fallback_h264=ao_fallback_h264)
         self.metricas = MetricasVideo()
         # Modo privacidade "Volto já": flag thread-safe (UI escreve, thread de rede lê).
         self._pausado = threading.Event()
@@ -62,6 +63,10 @@ class PipelineVideo:
     @property
     def aceleracao_hw(self) -> str | None:
         return self.decodificador.aceleracao_hw
+
+    @property
+    def codec_ativo(self) -> str:
+        return self.decodificador.codec_ativo
 
     @property
     def fps_real(self) -> float:
@@ -102,6 +107,7 @@ class PipelineVideo:
 
     def aplicar_estado(self, estado_sync: dict) -> None:
         self.processador.aplicar_estado(estado_sync)
+        self.decodificador.definir_codec(ler_codec_video(estado_sync)[0])
 
     def reiniciar(self) -> None:
         """Nova conexão de vídeo: aguarda novo IDR e zera medições."""
@@ -115,7 +121,7 @@ class PipelineVideo:
         imagens = 0
         try:
             self.metricas.registrar_bytes(len(frame.payload))
-            # O decodificador roda sempre (mantém a referência H.264); só a saída é trocada na pausa.
+            # O decodificador roda sempre (mantém a referência do codec); só a saída é trocada na pausa.
             for dec in self.decodificador.decodificar(frame):
                 imagens += 1
                 if self._pausado.is_set():
