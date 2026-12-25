@@ -319,6 +319,104 @@ class MaquinaEstadoWebcamTest {
         assertEquals(EstadoFoco(ModoFoco.CONTINUO), estado.foco)
     }
 
+    // ---------------------------------------------------------------- foco manual e processamento
+
+    /** Todas as lentes completas, exceto a frontal aberta (sem OIS, ALTA, HDR nem foco manual). */
+    private val camerasPro = camerasS24.map {
+        if (it.id == IdsCamera.FRONTAL_ABERTA) {
+            it.copy(
+                modosEstabilizacao = listOf(ModoEstabilizacao.DESLIGADA, ModoEstabilizacao.EIS),
+                modosReducaoRuido = listOf(ModoReducaoRuido.DESLIGADA, ModoReducaoRuido.RAPIDA),
+            )
+        } else {
+            it.copy(
+                modosEstabilizacao = ModoEstabilizacao.entries,
+                modosReducaoRuido = ModoReducaoRuido.entries,
+                suportaHdr = true,
+                suportaFocoManual = true,
+                maxDioptriasFoco = 10.0,
+            )
+        }
+    }
+
+    @Test
+    fun `foco manual aplica a distancia e a faixa sobrevive a auto trava e ponto`() {
+        maquina.definirCameras(camerasPro)
+        assertNull(maquina.aplicar(ComandoWebcam.FocoPonto(0.5, 0.5)))
+        assertNull(maquina.aplicar(ComandoWebcam.ConfigFocoManual(4.0)))
+        val manual = EstadoFoco(ModoFoco.MANUAL, null, 4.0, 10.0, true)
+        assertEquals(manual, estado.foco)
+
+        maquina.aplicar(ComandoWebcam.FocoTravar())
+        assertEquals(manual.copy(modo = ModoFoco.TRAVADO), estado.foco)
+        maquina.aplicar(ComandoWebcam.FocoTravar(travar = false))
+        assertEquals(manual.copy(modo = ModoFoco.CONTINUO), estado.foco)
+        maquina.aplicar(ComandoWebcam.FocoPonto(0.1, 0.1))
+        assertEquals(10.0, estado.foco.maxDioptrias, 0.0)
+        assertEquals(4.0, estado.foco.distanciaDioptrias, 0.0)
+        maquina.aplicar(ComandoWebcam.FocoAuto)
+        assertEquals(manual.copy(modo = ModoFoco.CONTINUO), estado.foco)
+    }
+
+    @Test
+    fun `config_foco_manual segue a precedencia de erros e mantem o foco`() {
+        maquina.definirCameras(camerasPro)
+        for (invalida in listOf(-0.1, 10.1)) {
+            val erro = maquina.aplicar(ComandoWebcam.ConfigFocoManual(invalida))
+            assertEquals(CodigoErro.VALOR_FORA_DA_FAIXA, erro?.codigo)
+            assertEquals("config_foco_manual", erro?.comando)
+        }
+        assertEquals(ModoFoco.CONTINUO, estado.foco.modo)
+
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.FRONTAL_ABERTA))
+        assertEquals(CodigoErro.NAO_SUPORTADO, maquina.aplicar(ComandoWebcam.ConfigFocoManual(99.0))?.codigo)
+        assertEquals(
+            CodigoErro.COMANDO_INVALIDO,
+            maquina.aplicar(ComandoWebcam.ConfigFocoManual(Double.POSITIVE_INFINITY))?.codigo,
+        )
+        assertEquals(EstadoFoco(), estado.foco)
+    }
+
+    @Test
+    fun `config_processamento parcial aplica os campos suportados e recusa os demais`() {
+        maquina.definirCameras(camerasPro)
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.FRONTAL_ABERTA))
+        val erro = maquina.aplicar(
+            ComandoWebcam.ConfigProcessamento(ModoEstabilizacao.OIS, ModoReducaoRuido.DESLIGADA, hdr = true),
+        )
+        assertEquals(CodigoErro.NAO_SUPORTADO, erro?.codigo)
+        assertEquals("config_processamento", erro?.comando)
+        assertEquals(ModoEstabilizacao.DESLIGADA, estado.processamento.estabilizacao)
+        assertEquals(ModoReducaoRuido.DESLIGADA, estado.processamento.reducaoRuido)
+        assertFalse(estado.processamento.hdr)
+
+        assertNull(maquina.aplicar(ComandoWebcam.ConfigProcessamento(estabilizacao = ModoEstabilizacao.EIS, hdr = false)))
+        assertEquals(ModoEstabilizacao.EIS, estado.processamento.estabilizacao)
+        assertEquals(ModoReducaoRuido.DESLIGADA, estado.processamento.reducaoRuido)
+    }
+
+    @Test
+    fun `trocar de camera reseta foco manual e processamento e redefinir a mesma preserva`() {
+        maquina.definirCameras(camerasPro)
+        maquina.aplicar(ComandoWebcam.ConfigFocoManual(2.0))
+        maquina.aplicar(ComandoWebcam.ConfigProcessamento(ModoEstabilizacao.OIS, ModoReducaoRuido.ALTA, true))
+        val foco = estado.foco
+        val processamento = estado.processamento
+        maquina.definirCameras(camerasPro)
+        assertEquals(foco, estado.foco)
+        assertEquals(processamento, estado.processamento)
+
+        maquina.aplicar(ComandoWebcam.TrocarCamera(IdsCamera.TRAS_TELE))
+        assertEquals(EstadoFoco(ModoFoco.CONTINUO, null, 0.0, 10.0, true), estado.foco)
+        assertEquals(ModoEstabilizacao.DESLIGADA, estado.processamento.estabilizacao)
+        assertEquals(ModoReducaoRuido.RAPIDA, estado.processamento.reducaoRuido)
+        assertFalse(estado.processamento.hdr)
+
+        maquina.definirCameras(emptyList())
+        assertEquals(EstadoFoco(), estado.foco)
+        assertEquals(EstadoProcessamento(), estado.processamento)
+    }
+
     // ---------------------------------------------------------------- exposição (EV)
 
     @Test

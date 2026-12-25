@@ -113,6 +113,38 @@ class ControlesProTest {
     }
 
     @Test
+    fun `distancia de foco e formatada como no Desktop`() {
+        assertEquals("∞", FocoManualCamera.formatarDistancia(0.0))
+        assertEquals("∞", FocoManualCamera.formatarDistancia(0.01))
+        assertEquals("1.5 m", FocoManualCamera.formatarDistancia(1.0 / 1.5))
+        assertEquals("1.0 m", FocoManualCamera.formatarDistancia(1.0))
+        assertEquals("25 cm", FocoManualCamera.formatarDistancia(4.0))
+        // Empates vão para o par (1,25 m e 12,5 cm).
+        assertEquals("1.2 m", FocoManualCamera.formatarDistancia(0.8))
+        assertEquals("12 cm", FocoManualCamera.formatarDistancia(8.0))
+    }
+
+    @Test
+    fun `processamento da camera preserva so o que ela suporta`() {
+        val completa = perfilManual.copy(
+            modosEstabilizacao = ModoEstabilizacao.entries,
+            modosReducaoRuido = ModoReducaoRuido.entries,
+            suportaHdr = true,
+        )
+        val padrao = EstadoProcessamento.paraCamera(completa)
+        assertEquals(ModoEstabilizacao.DESLIGADA, padrao.estabilizacao)
+        assertEquals(ModoReducaoRuido.RAPIDA, padrao.reducaoRuido)
+        assertFalse(padrao.hdr)
+        assertTrue(padrao.hdrSuportado)
+
+        val escolhido = padrao.copy(estabilizacao = ModoEstabilizacao.OIS, reducaoRuido = ModoReducaoRuido.ALTA, hdr = true)
+        assertEquals(escolhido, EstadoProcessamento.paraCamera(completa, escolhido))
+
+        // Lente sem nenhum recurso: tudo volta ao desligado.
+        assertEquals(EstadoProcessamento(), EstadoProcessamento.paraCamera(perfilManual, escolhido))
+    }
+
+    @Test
     fun `sem MANUAL_SENSOR so o AE lock sobrevive e a faixa fica zerada`() {
         val semManual = perfilManual.copy(suportaExposicaoManual = false)
         val e = ExposicaoManualCamera.paraCamera(semManual, 30, EstadoExposicaoManual(aeTravado = true, modo = ModoExposicaoManual.MANUAL))

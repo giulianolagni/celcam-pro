@@ -12,7 +12,8 @@ import kotlinx.coroutines.flow.asStateFlow
  * - Troca rápida traseira ↔ frontal: lembra a última lente usada em cada lado
  *   (padrão `tras_principal` / `frontal_fechada`).
  * - Ao trocar de câmera, ajusta flash (nível limitado ao máximo da nova lente, desliga se não há
- *   flash), resolução/FPS (para os suportados) e volta o foco para contínuo.
+ *   flash), resolução/FPS (para os suportados), volta o foco para contínuo e o processamento de
+ *   imagem para o padrão.
  * - Prioridade Ring Light × Dim Screen: ligar um desliga o outro.
  *
  * Quem executa os efeitos (`MotorCamera2`, encoder, UI, rede) observa [estado] e reage às
@@ -51,6 +52,8 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
                 zoom = EstadoZoom(),
                 balancoBranco = EstadoBalancoBranco(),
                 exposicaoManual = EstadoExposicaoManual(),
+                foco = EstadoFoco(),
+                processamento = EstadoProcessamento(),
             )
         } else {
             ativar(base, ativa, mesmoPerfil = ativa.id == e.cameraAtiva)
@@ -81,14 +84,12 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
             is ComandoWebcam.AlternarGrid -> e.copy(grid = comando.modo ?: e.grid.proximo()) to null
             is ComandoWebcam.ConfigDim -> configDim(e, comando)
             is ComandoWebcam.FocoPonto -> focoPonto(e, comando)
-            ComandoWebcam.FocoAuto -> e.copy(foco = EstadoFoco(ModoFoco.CONTINUO)) to null
+            ComandoWebcam.FocoAuto -> e.copy(foco = focoContinuo(e.foco)) to null
             is ComandoWebcam.FocoTravar -> e.copy(
-                foco = if (comando.travar) {
-                    e.foco.copy(modo = ModoFoco.TRAVADO)
-                } else {
-                    EstadoFoco(ModoFoco.CONTINUO)
-                },
+                foco = if (comando.travar) e.foco.copy(modo = ModoFoco.TRAVADO) else focoContinuo(e.foco),
             ) to null
+            is ComandoWebcam.ConfigFocoManual -> configFocoManual(e, comando)
+            is ComandoWebcam.ConfigProcessamento -> configProcessamento(e, comando)
             is ComandoWebcam.ConfigBitrate -> configBitrate(e, comando)
             is ComandoWebcam.ConfigExposicao -> configExposicao(e, comando)
             is ComandoWebcam.ConfigZoom -> configZoom(e, comando)
@@ -192,7 +193,8 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
             cameraAtiva = perfil.id,
             flash = flash,
             video = video,
-            foco = if (mesmoPerfil) e.foco else EstadoFoco(ModoFoco.CONTINUO),
+            foco = FocoManualCamera.paraCamera(perfil, e.foco, manterModo = mesmoPerfil),
+            processamento = EstadoProcessamento.paraCamera(perfil, e.processamento.takeIf { mesmoPerfil }),
             exposicao = exposicaoDo(perfil, if (mesmoPerfil) e.exposicao.ev else 0),
             zoom = zoomDo(perfil, if (mesmoPerfil) e.zoom.atual else 1.0),
             balancoBranco = balancoDo(perfil, balanco),
@@ -456,7 +458,58 @@ class MaquinaEstadoWebcam(inicial: EstadoWebcam = EstadoWebcam()) {
             return e to erroFaixa("x e y do foco devem estar em 0.0..1.0")
         }
         sequenciaFoco++
-        return e.copy(foco = EstadoFoco(ModoFoco.PONTO, PontoFoco(c.x, c.y, c.origem, sequenciaFoco))) to null
+        return e.copy(
+            foco = e.foco.copy(modo = ModoFoco.PONTO, ponto = PontoFoco(c.x, c.y, c.origem, sequenciaFoco)),
+        ) to null
+    }
+
+    /** AF contínuo, preservando a última distância manual e a faixa da lente. */
+    private fun focoContinuo(foco: EstadoFoco) = foco.copy(modo = ModoFoco.CONTINUO, ponto = null)
+
+    /** Ordem do protocolo: não finito (`comando_invalido`), sem suporte e só então a faixa. */
+    private fun configFocoManual(
+        e: EstadoWebcam,
+        c: ComandoWebcam.ConfigFocoManual,
+    ): Pair<EstadoWebcam, ErroComando?> {
+        val d = c.distanciaDioptrias
+        if (!d.isFinite()) {
+            return e to ErroComando(CodigoErro.COMANDO_INVALIDO, "distancia_dioptrias deve ser um número finito")
+        }
+        val foco = e.foco
+        if (!foco.suportadoManual) {
+            return e to ErroComando(CodigoErro.NAO_SUPORTADO, "A câmera ativa não suporta foco manual")
+        }
+        if (d !in 0.0..foco.maxDioptrias) {
+            return e to erroFaixa("distancia_dioptrias deve estar em 0.0..${foco.maxDioptrias} (recebido $d)")
+        }
+        return e.copy(foco = foco.copy(modo = ModoFoco.MANUAL, ponto = null, distanciaDioptrias = d)) to null
+    }
+
+    // ---------------------------------------------------------------- processamento de imagem
+
+    /**
+     * Cada campo vale por si: o não suportado mantém o valor anterior e os demais são aplicados.
+     * Um único erro `nao_suportado` é reportado (o primeiro).
+     */
+    private fun configProcessamento(
+        e: EstadoWebcam,
+        c: ComandoWebcam.ConfigProcessamento,
+    ): Pair<EstadoWebcam, ErroComando?> {
+        var erro: ErroComando? = null
+        fun recusar(recurso: String) {
+            if (erro == null) erro = ErroComando(CodigoErro.NAO_SUPORTADO, "A câmera ativa não suporta $recurso")
+        }
+        var p = e.processamento
+        c.estabilizacao?.let {
+            if (it in p.modosEstabilizacao) p = p.copy(estabilizacao = it) else recusar("estabilização ${it.valor}")
+        }
+        c.reducaoRuido?.let {
+            if (it in p.modosReducaoRuido) p = p.copy(reducaoRuido = it) else recusar("redução de ruído ${it.valor}")
+        }
+        c.hdr?.let {
+            if (!it || p.hdrSuportado) p = p.copy(hdr = it) else recusar("HDR")
+        }
+        return e.copy(processamento = p) to erro
     }
 
     private fun erroFaixa(mensagem: String) = ErroComando(CodigoErro.VALOR_FORA_DA_FAIXA, mensagem)

@@ -110,6 +110,15 @@ data class PerfilCamera(
     val maxIso: Int = 0,
     val minObturadorNs: Long = 0,
     val maxObturadorNs: Long = 0,
+    /** Estabilizações disponíveis (sempre inclui `DESLIGADA`). */
+    val modosEstabilizacao: List<ModoEstabilizacao> = listOf(ModoEstabilizacao.DESLIGADA),
+    /** Modos de redução de ruído disponíveis. */
+    val modosReducaoRuido: List<ModoReducaoRuido> = listOf(ModoReducaoRuido.DESLIGADA),
+    val suportaHdr: Boolean = false,
+    /** Foco manual: `CONTROL_AF_MODE_OFF` disponível e lente com foco variável. */
+    val suportaFocoManual: Boolean = false,
+    /** `LENS_INFO_MINIMUM_FOCUS_DISTANCE` em dioptrias; `0.0` = foco fixo. */
+    val maxDioptriasFoco: Double = 0.0,
 ) {
     /** Mesma câmera aberta e mesmo roteamento físico: troca fluida só por zoom. */
     fun mesmaSessaoQue(outro: PerfilCamera?): Boolean =
@@ -229,6 +238,7 @@ enum class ModoFoco(val valor: String) {
     CONTINUO("continuo"),
     TRAVADO("travado"),
     PONTO("ponto"),
+    MANUAL("manual"),
 }
 
 /** Quem pediu o foco por ponto (`evento_foco.origem`). */
@@ -251,7 +261,15 @@ enum class ResultadoFoco(val valor: String) {
  */
 data class PontoFoco(val x: Double, val y: Double, val origem: OrigemFoco, val sequencia: Long)
 
-data class EstadoFoco(val modo: ModoFoco = ModoFoco.CONTINUO, val ponto: PontoFoco? = null)
+data class EstadoFoco(
+    val modo: ModoFoco = ModoFoco.CONTINUO,
+    val ponto: PontoFoco? = null,
+    /** Última distância manual (`0.0` = infinito). */
+    val distanciaDioptrias: Double = 0.0,
+    /** Limite da lente ativa (foco mais próximo); `0.0` = foco fixo. */
+    val maxDioptrias: Double = 0.0,
+    val suportadoManual: Boolean = false,
+)
 
 /**
  * Compensação de exposição (`estado_sync.exposicao`). [ev] é o índice em passos
@@ -327,6 +345,7 @@ data class EstadoWebcam(
     val exposicaoManual: EstadoExposicaoManual = EstadoExposicaoManual(),
     val audio: EstadoAudio = EstadoAudio(),
     val dispositivo: EstadoDispositivo = EstadoDispositivo(),
+    val processamento: EstadoProcessamento = EstadoProcessamento(),
 ) {
     val perfilAtivo: PerfilCamera? get() = cameras.firstOrNull { it.id == cameraAtiva }
 

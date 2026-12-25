@@ -7,9 +7,11 @@ import com.celcampro.dominio.Enquadramento
 import com.celcampro.dominio.ErroComando
 import com.celcampro.dominio.EstadoWebcam
 import com.celcampro.dominio.ModoBalancoBranco
+import com.celcampro.dominio.ModoEstabilizacao
 import com.celcampro.dominio.ModoExposicaoManual
 import com.celcampro.dominio.ModoGrid
 import com.celcampro.dominio.ModoOrientacao
+import com.celcampro.dominio.ModoReducaoRuido
 import com.celcampro.dominio.OrigemFoco
 import com.celcampro.dominio.PerfilCamera
 import com.celcampro.dominio.ResultadoFoco
@@ -265,6 +267,13 @@ object CodecControle {
                 origem = OrigemFoco.PC,
             )
             "foco_auto" -> ComandoWebcam.FocoAuto
+            "config_foco_manual" -> ComandoWebcam.ConfigFocoManual(l.numeroObrigatorio("distancia_dioptrias"))
+            // A ordem importa: só o primeiro aviso é guardado (enum inválido antes de `hdr` mal tipado).
+            "config_processamento" -> ComandoWebcam.ConfigProcessamento(
+                estabilizacao = l.enumOpc("estabilizacao", { ModoEstabilizacao.deValor(it) }),
+                reducaoRuido = l.enumOpc("reducao_ruido", { ModoReducaoRuido.deValor(it) }),
+                hdr = l.boolOpc("hdr"),
+            )
             "config_protecao_termica" -> ComandoWebcam.ConfigProtecaoTermica(l.boolObrigatorio("ativa"))
             "config_audio" -> ComandoWebcam.ConfigAudio(l.boolOpc("ativo"), l.boolOpc("mudo"))
             "foco_travar" -> ComandoWebcam.FocoTravar(l.boolOpc("travar") ?: true)
@@ -461,7 +470,20 @@ object CodecControle {
             "ligado" to e.dim.ligado,
             "timer_s" to e.dim.timerS,
         ),
-        "foco" to linkedMapOf("modo" to e.foco.modo.valor),
+        "foco" to linkedMapOf(
+            "modo" to e.foco.modo.valor,
+            "distancia_dioptrias" to arredondar4Casas(e.foco.distanciaDioptrias),
+            "max_dioptrias" to arredondar4Casas(e.foco.maxDioptrias),
+            "suportado_manual" to e.foco.suportadoManual,
+        ),
+        "processamento" to linkedMapOf(
+            "estabilizacao" to e.processamento.estabilizacao.valor,
+            "estabilizacao_modos" to e.processamento.modosEstabilizacao.map { it.valor },
+            "reducao_ruido" to e.processamento.reducaoRuido.valor,
+            "reducao_ruido_modos" to e.processamento.modosReducaoRuido.map { it.valor },
+            "hdr" to e.processamento.hdr,
+            "hdr_suportado" to e.processamento.hdrSuportado,
+        ),
         "exposicao" to linkedMapOf(
             "ev" to e.exposicao.ev,
             "min_ev" to e.exposicao.minEv,

@@ -464,6 +464,7 @@ class WebcamService : Service() {
             }
             ModoFoco.CONTINUO -> if (a.foco.modo != ModoFoco.CONTINUO) motor.focoContinuo()
             ModoFoco.TRAVADO -> if (a.foco.modo != ModoFoco.TRAVADO) motor.travarFoco(true)
+            ModoFoco.MANUAL -> Unit // o motor passa a tratar o foco manual na Tarefa 4
         }
     }
 
