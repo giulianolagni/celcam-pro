@@ -9,9 +9,9 @@ import av
 import numpy as np
 import pytest
 from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QFont, QFontDatabase, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QStyle
 
 from celcam.perfil import RepositorioPerfis
 from celcam.rede import protocolo as p
@@ -273,6 +273,32 @@ def test_card_de_efeitos_ia_nao_estoura_o_painel(app):
     painel.definir_status_ia("Falha ao carregar os modelos de IA: " + "x" * 200, True)
     assert not painel.btn_ia_baixar.isHidden()
     assert painel.minimumSizeHint().width() <= largura_base
+
+
+@pytest.fixture
+def fonte_windows(app):
+    """Segoe UI, a fonte real do app no Windows (a padrão do offscreen é bem mais larga)."""
+    ids = [QFontDatabase.addApplicationFont(f"C:/Windows/Fonts/{nome}.ttf") for nome in ("segoeui", "seguisb")]
+    if -1 in ids:
+        pytest.skip("Segoe UI indisponível")
+    anterior = app.font()
+    app.setFont(QFont("Segoe UI"))
+    yield
+    app.setFont(anterior)
+    for i in ids:
+        QFontDatabase.removeApplicationFont(i)
+
+
+def test_card_de_efeitos_ia_cabe_no_painel_lateral(app, fonte_windows):
+    painel = PainelControles()
+    painel.definir_efeitos_ia(
+        {"fundo_modo": "chroma", "auto_framing": True, "fundo_imagem": "/x/" + "nome_muito_longo_" * 12 + ".png"}
+    )
+    painel.definir_status_ia("Modelos de IA não baixados.", True)
+    # 360 px do painel lateral menos a margem direita e a barra de rolagem
+    barra = app.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent)
+    card = painel.chk_auto_framing.parentWidget()
+    assert card.minimumSizeHint().width() <= 360 - tema.ESPACO_M - barra, painel.chk_auto_framing.minimumSizeHint()
 
 
 def test_painel_conexao_ip_manual_valido_e_invalido(app):
