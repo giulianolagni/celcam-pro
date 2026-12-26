@@ -2,7 +2,18 @@
 
 Transforme seu celular Android em uma **webcam profissional** para Windows e Linux — por USB ou Wi-Fi, com controles manuais de câmera, efeitos de IA, saída nativa para OBS e suporte a múltiplas câmeras.
 
+[![Versão](https://img.shields.io/github/v/release/giulianolagni/celcam-pro?label=vers%C3%A3o)](https://github.com/giulianolagni/celcam-pro/releases/latest)
+![Plataformas](https://img.shields.io/badge/plataforma-Android%20%7C%20Windows%20%7C%20Linux-informational)
+![Stack](https://img.shields.io/badge/stack-Kotlin%20%7C%20Python%20%2F%20PySide6-blueviolet)
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/giulianochiochetta)
+
 **Versão atual:** `v2.0.0` (Android `versionCode 15` · Desktop `2.0.0`)
+
+---
+
+## Download
+
+Baixe a versão mais recente na página de [Releases](https://github.com/giulianolagni/celcam-pro/releases/latest): APK do app Android, pacote `.zip` para Windows x64 e `SHA256SUMS.txt` para conferir os arquivos. No Linux, rode a partir do código-fonte ou gere o pacote com `scripts/build_linux.sh`.
 
 ---
 
@@ -63,8 +74,8 @@ cd android
 
 ---
 
-## Apoiar o Projeto
+## Apoie o projeto
 
-Se o CelCam Pro ajuda nas suas lives, reuniões ou gravações, você pode apoiar o desenvolvimento contínuo do projeto:
+Se o CelCam Pro ajuda nas suas lives, reuniões ou gravações, considere apoiar o desenvolvimento contínuo do projeto.
 
-[![Apoiar no Ko-fi](https://img.shields.io/badge/Ko--fi-Apoiar%20o%20projeto-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/giulianochiochetta)
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/giulianochiochetta)
