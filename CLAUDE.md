@@ -10,7 +10,7 @@ Webcam profissional com App Android (Kotlin/Camera2) + Desktop Windows/PC (Pytho
 - **Desktop (`desktop/`):** Python 3.11+, PySide6, PyAV, NumPy, `pyvirtualcam`/MFVCam, `sounddevice`, `onnxruntime`, `zeroconf`, `adb forward`. Testes: `pytest` em `desktop/tests`.
 - **Protocolo (`protocolo/`):** TCP 5544 (vídeo H.264/HEVC), TCP 5545 (controle NDJSON), TCP 5546 (áudio PCM).
 - **Documentação e Scripts:** `docs/CONTEXTO_GERAL.md` (contexto vivo), `scripts/` (automação local), `dist/` (builds).
-- **Estado atual:** Desktop `1.8.1` (`desktop/pyproject.toml`) e Android `1.8.1` (`versionCode 14` em `android/app/build.gradle.kts`), com efeitos de IA otimizados para 1080p, ajustes de cor + LUT `.cube`, overlays (logo, lower-third, moldura) e HEVC + 4K60 com fallback H.264.
+- **Estado atual:** Desktop `2.0.0` (`desktop/pyproject.toml`) e Android `2.0.0` (`versionCode 15` em `android/app/build.gradle.kts`), com efeitos de IA otimizados para 1080p, ajustes de cor + LUT `.cube`, overlays (logo, lower-third, moldura) e HEVC + 4K60 com fallback H.264.
 
 ## Padrão Visual e UI
 Visual de estúdio escuro e técnico. No Android, cores sempre via atributos do tema (`?android:colorBackground`, `?attr/colorSurface`, `?attr/colorOutline`, `?attr/colorSurfaceContainerHigh`); sem hex fixo em layout (exceto Ring Light e `#000000` do Dim Screen).
