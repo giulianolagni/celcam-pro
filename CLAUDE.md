@@ -36,7 +36,10 @@ Visual de estúdio escuro e técnico. No Android, cores sempre via atributos do 
 - **Regra de validação:** rodar saída compacta nas etapas intermediárias; suíte completa, lint e build final apenas no encerramento ou última tarefa do lote.
 
 ## Travas Invioláveis
-- **Git e release:** nunca executar `git push`, criar tag, publicar release ou fazer deploy.
+- **Git e release:**
+  - Nunca executar `git push` por conta própria ao finalizar uma tarefa (sempre commitar localmente, mostrar hash e arquivos alterados e aguardar).
+  - Permitir `git push` comum (nunca `--force` / `-f`) SOMENTE quando eu solicitar explicitamente após revisar o commit, verificando antes se não há arquivos sensíveis (`.env`, chaves, tokens, credenciais) no commit.
+  - Manter estritamente proibido (trava inviolável): `git push --force`/`-f`, criar ou enviar tags, publicar releases, fazer deploy em produção ou aplicar migrations em produção.
 - **Segredos e assinatura:** nunca alterar `.env`, credenciais, tokens, chaves de API ou keystores de assinatura (`android/keystore.properties`, `*.jks`, `*.keystore`).
 - **Produção:** nunca rodar migrations ou comandos destrutivos em produção.
 - **Hardware físico:** Desktop Windows `.exe`/DLL + App Android — lembrar sempre que a validação final (Camera2, NSD/ADB, MFVCam, áudio/vídeo real) depende de hardware físico (**Galaxy S24 + PC Windows 11**).
