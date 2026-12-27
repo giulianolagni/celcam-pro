@@ -72,6 +72,30 @@ cd android
 .\gradlew.bat test lint assembleDebug                  # suíte Android
 ```
 
+### 4. Gerar o APK assinado e o pacote Windows
+
+Requisitos: Windows, JDK 17, Android SDK (plataforma 37) e o `desktop/.venv` do passo 2.
+
+1. Crie `android/keystore.properties` (ignorado pelo Git) apontando para o seu keystore. O caminho de `storeFile` é relativo a `android/`:
+
+   ```properties
+   storeFile=keystore/seu-release.jks
+   storePassword=...
+   keyAlias=...
+   keyPassword=...
+   ```
+
+2. Rode na raiz do repositório:
+
+   ```powershell
+   .\scripts\build_release.ps1                  # APK + ZIP Windows + SHA256SUMS.txt em dist/v<versão>/
+   .\scripts\build_release.ps1 -PularAndroid    # somente Desktop
+   ```
+
+Guarde o keystore e a senha em um backup fora do repositório: sem eles não é possível publicar atualizações do mesmo app.
+
+As mudanças de cada versão estão no [CHANGELOG](CHANGELOG.md).
+
 ---
 
 ## Apoie o projeto
