@@ -19,7 +19,10 @@ class ServidorStreamPinTest {
     private val abertos = mutableListOf<Socket>()
 
     @Before
-    fun preparar() = servidor.iniciar()
+    fun preparar() {
+        aguardarPortasLivres(PORTA_VIDEO, PORTA_CONTROLE, PORTA_AUDIO)
+        servidor.iniciar()
+    }
 
     @After
     fun encerrar() {

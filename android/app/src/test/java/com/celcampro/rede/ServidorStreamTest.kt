@@ -38,6 +38,7 @@ class ServidorStreamTest {
         servidor = ServidorStream(
             maquina, { pedidosIdr.incrementAndGet() }, PORTA_VIDEO, PORTA_CONTROLE, portaAudio = PORTA_AUDIO,
         )
+        aguardarPortasLivres(PORTA_VIDEO, PORTA_CONTROLE, PORTA_AUDIO)
         servidor.iniciar()
     }
 

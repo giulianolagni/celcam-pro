@@ -26,6 +26,7 @@ class ServidorStreamAudioTest {
     private fun iniciar(portaAudio: Int = PORTA_AUDIO) = ServidorStream(
         MaquinaEstadoWebcam(), {}, PORTA_VIDEO, PORTA_CONTROLE, portaAudio = portaAudio,
     ).also {
+        aguardarPortasLivres(PORTA_VIDEO, PORTA_CONTROLE, PORTA_AUDIO)
         it.iniciar()
         servidor = it
     }
