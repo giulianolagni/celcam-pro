@@ -1,3 +1,4 @@
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import java.util.Properties
 
 plugins {
@@ -62,6 +63,14 @@ android {
     testOptions {
         // android.util.Log etc. viram no-op nos testes JVM (ex.: ServidorStreamTest com sockets reais).
         unitTests.isReturnDefaultValues = true
+        unitTests.all {
+            it.testLogging {
+                exceptionFormat = TestExceptionFormat.FULL
+                showExceptions = true
+                showCauses = true
+                showStackTraces = true
+            }
+        }
     }
 
     lint {

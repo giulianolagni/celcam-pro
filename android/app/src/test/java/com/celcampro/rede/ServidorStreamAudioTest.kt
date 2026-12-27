@@ -8,6 +8,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.DataInputStream
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 
@@ -23,10 +24,10 @@ class ServidorStreamAudioTest {
         servidor?.parar()
     }
 
-    private fun iniciar(portaAudio: Int = PORTA_AUDIO) = ServidorStream(
-        MaquinaEstadoWebcam(), {}, PORTA_VIDEO, PORTA_CONTROLE, portaAudio = portaAudio,
+    private fun iniciar(portaAudio: Int = 0) = ServidorStream(
+        MaquinaEstadoWebcam(), {}, portaVideo = 0, portaControle = 0, portaAudio = portaAudio,
+        enderecoBind = InetAddress.getLoopbackAddress(),
     ).also {
-        aguardarPortasLivres(PORTA_VIDEO, PORTA_CONTROLE, PORTA_AUDIO)
         it.iniciar()
         servidor = it
     }
@@ -49,7 +50,7 @@ class ServidorStreamAudioTest {
     @Test
     fun `cliente de audio recebe os pacotes publicados na ordem`() {
         val s = iniciar()
-        val socket = Socket("127.0.0.1", PORTA_AUDIO).also { it.soTimeout = 5_000; abertos += it }
+        val socket = Socket("127.0.0.1", s.portaAudioLocal).also { it.soTimeout = 5_000; abertos += it }
         esperar { s.audioConectado.value }
         val entrada = DataInputStream(socket.getInputStream())
 
@@ -77,9 +78,9 @@ class ServidorStreamAudioTest {
     @Test
     fun `nova conexao de audio substitui a anterior`() {
         val s = iniciar()
-        val primeira = Socket("127.0.0.1", PORTA_AUDIO).also { it.soTimeout = 5_000; abertos += it }
+        val primeira = Socket("127.0.0.1", s.portaAudioLocal).also { it.soTimeout = 5_000; abertos += it }
         esperar { s.audioConectado.value }
-        val segunda = Socket("127.0.0.1", PORTA_AUDIO).also { it.soTimeout = 5_000; abertos += it }
+        val segunda = Socket("127.0.0.1", s.portaAudioLocal).also { it.soTimeout = 5_000; abertos += it }
         // A primeira é fechada pelo servidor (EOF); a segunda passa a receber.
         assertEquals(-1, primeira.getInputStream().read())
         Thread.sleep(100)
@@ -90,21 +91,14 @@ class ServidorStreamAudioTest {
 
     @Test
     fun `porta de audio ocupada desliga so o audio e o resto do servidor sobe`() {
-        ServerSocket(PORTA_AUDIO_OCUPADA).use {
-            val s = iniciar(PORTA_AUDIO_OCUPADA)
+        ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { ocupada ->
+            val s = iniciar(ocupada.localPort)
             assertFalse(s.audioDisponivel)
             // Controle segue funcionando.
-            val controle = Socket("127.0.0.1", PORTA_CONTROLE).also { c -> c.soTimeout = 5_000; abertos += c }
+            val controle = Socket("127.0.0.1", s.portaControleLocal).also { c -> c.soTimeout = 5_000; abertos += c }
             val linha = controle.getInputStream().bufferedReader(Charsets.UTF_8).readLine()
             assertTrue(linha.contains("\"estado_sync\""))
             s.publicarAudio(0L, ByteArray(ProtocoloAudio.TAMANHO_PACOTE_PCM)) // sem efeito, sem exceção
         }
-    }
-
-    private companion object {
-        const val PORTA_VIDEO = 36544
-        const val PORTA_CONTROLE = 36545
-        const val PORTA_AUDIO = 36546
-        const val PORTA_AUDIO_OCUPADA = 36547
     }
 }

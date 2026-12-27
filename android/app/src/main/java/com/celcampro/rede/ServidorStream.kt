@@ -70,6 +70,8 @@ class ServidorStream(
     private val ehIsento: (InetAddress) -> Boolean = { it.isLoopbackAddress },
     private val limitador: LimitadorTentativas = LimitadorTentativas(),
     private val prazoAutenticacaoMs: Long = 5_000,
+    /** Endereço de bind opcional (`null` = todas as interfaces; testes usam loopback). */
+    private val enderecoBind: InetAddress? = null,
 ) {
     /** Conexões de controle ainda em handshake (limitadas e fechadas no [parar]). */
     private val pendentes = mutableSetOf<Socket>()
@@ -139,6 +141,15 @@ class ServidorStream(
     /** O canal de áudio abriu (`false` = a porta 5546 estava ocupada ou foi recusada). */
     val audioDisponivel: Boolean get() = servidorAudio != null
 
+    /** Porta efetiva do canal de vídeo (útil quando iniciado com porta `0`). */
+    val portaVideoLocal: Int get() = synchronized(trava) { servidorVideo?.localPort ?: portaVideo }
+
+    /** Porta efetiva do canal de controle (útil quando iniciado com porta `0`). */
+    val portaControleLocal: Int get() = synchronized(trava) { servidorControle?.localPort ?: portaControle }
+
+    /** Porta efetiva do canal de áudio (útil quando iniciado com porta `0`). */
+    val portaAudioLocal: Int get() = synchronized(trava) { servidorAudio?.localPort ?: portaAudio }
+
     /** Fecha tudo (portas e clientes). O servidor não pode ser reiniciado depois. */
     fun parar() {
         synchronized(trava) {
@@ -159,7 +170,7 @@ class ServidorStream(
     private fun abrir(porta: Int): ServerSocket = fabricaSocket().apply {
         try {
             reuseAddress = true
-            bind(InetSocketAddress(porta))
+            bind(if (enderecoBind != null) InetSocketAddress(enderecoBind, porta) else InetSocketAddress(porta))
         } catch (e: IOException) {
             runCatching { close() }
             throw e

@@ -7,20 +7,21 @@ import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import java.io.BufferedReader
+import java.net.InetAddress
 import java.net.Socket
 
 /** Handshake de PIN com sockets reais; `ehIsento` desligado para exigir PIN também em loopback. */
 class ServidorStreamPinTest {
 
     private val servidor = ServidorStream(
-        MaquinaEstadoWebcam(), {}, PORTA_VIDEO, PORTA_CONTROLE, portaAudio = PORTA_AUDIO,
+        MaquinaEstadoWebcam(), {}, portaVideo = 0, portaControle = 0, portaAudio = 0,
         pinAtual = { "042917" }, ehIsento = { false }, prazoAutenticacaoMs = 500,
+        enderecoBind = InetAddress.getLoopbackAddress(),
     )
     private val abertos = mutableListOf<Socket>()
 
     @Before
     fun preparar() {
-        aguardarPortasLivres(PORTA_VIDEO, PORTA_CONTROLE, PORTA_AUDIO)
         servidor.iniciar()
     }
 
@@ -42,7 +43,7 @@ class ServidorStreamPinTest {
     private fun BufferedReader.campos(): Map<*, *> = JsonMini.analisar(readLine() ?: error("conexão fechada")) as Map<*, *>
 
     private fun autenticado(): Pair<Socket, BufferedReader> {
-        val s = conectar(PORTA_CONTROLE)
+        val s = conectar(servidor.portaControleLocal)
         val entrada = s.linhas()
         s.enviar("{\"tipo\":\"autenticar\",\"pin\":\"042917\"}\n{\"tipo\":\"ping\",\"t\":1}\n")
         assertEquals("autenticacao_ok", entrada.campos()["tipo"])
@@ -50,7 +51,7 @@ class ServidorStreamPinTest {
     }
 
     private fun recusado(envio: String?, codigo: String) {
-        val s = conectar(PORTA_CONTROLE)
+        val s = conectar(servidor.portaControleLocal)
         val entrada = s.linhas()
         if (envio != null) s.enviar(envio)
         assertEquals(codigo, entrada.campos()["codigo"])
@@ -82,25 +83,19 @@ class ServidorStreamPinTest {
 
     @Test
     fun videoEAudioSemSessaoSaoFechadosSemDados() {
-        assertEquals(-1, conectar(PORTA_VIDEO).getInputStream().read())
-        assertEquals(-1, conectar(PORTA_AUDIO).getInputStream().read())
+        assertEquals(-1, conectar(servidor.portaVideoLocal).getInputStream().read())
+        assertEquals(-1, conectar(servidor.portaAudioLocal).getInputStream().read())
     }
 
     @Test
     fun videoLiberadoParaOIpDaSessaoAutenticada() {
         val (_, entrada) = autenticado()
         entrada.campos() // estado_sync: a sessão já está registrada
-        conectar(PORTA_VIDEO)
+        conectar(servidor.portaVideoLocal)
         val limite = System.currentTimeMillis() + 5_000
         while (!servidor.videoConectado.value) {
             check(System.currentTimeMillis() < limite) { "vídeo não foi liberado" }
             Thread.sleep(10)
         }
-    }
-
-    private companion object {
-        const val PORTA_VIDEO = 36544
-        const val PORTA_CONTROLE = 36545
-        const val PORTA_AUDIO = 36546
     }
 }

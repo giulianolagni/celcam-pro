@@ -14,10 +14,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.DataInputStream
+import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Testa o [ServidorStream] com sockets reais em loopback (portas altas para não colidir com o app). */
+/** Testa o [ServidorStream] com sockets reais em loopback (portas efêmeras). */
 class ServidorStreamTest {
 
     private val maquina = MaquinaEstadoWebcam()
@@ -36,9 +37,9 @@ class ServidorStreamTest {
             ),
         )
         servidor = ServidorStream(
-            maquina, { pedidosIdr.incrementAndGet() }, PORTA_VIDEO, PORTA_CONTROLE, portaAudio = PORTA_AUDIO,
+            maquina, { pedidosIdr.incrementAndGet() }, portaVideo = 0, portaControle = 0, portaAudio = 0,
+            enderecoBind = InetAddress.getLoopbackAddress(),
         )
-        aguardarPortasLivres(PORTA_VIDEO, PORTA_CONTROLE, PORTA_AUDIO)
         servidor.iniciar()
     }
 
@@ -66,7 +67,7 @@ class ServidorStreamTest {
 
     @Test
     fun controleEnviaEstadoSyncAoConectarEResponde() {
-        val s = conectar(PORTA_CONTROLE)
+        val s = conectar(servidor.portaControleLocal)
         val entrada = s.linhas()
 
         val inicial = entrada.proxima()
@@ -83,7 +84,7 @@ class ServidorStreamTest {
 
     @Test
     fun comandoAlteraEstadoEViraNovoEstadoSync() {
-        val s = conectar(PORTA_CONTROLE)
+        val s = conectar(servidor.portaControleLocal)
         val entrada = s.linhas()
         entrada.proxima() // estado inicial
 
@@ -96,7 +97,7 @@ class ServidorStreamTest {
 
     @Test
     fun comandoInvalidoGeraErroESyncMesmoSemMudancaDeEstado() {
-        val s = conectar(PORTA_CONTROLE)
+        val s = conectar(servidor.portaControleLocal)
         val entrada = s.linhas()
         entrada.proxima()
 
@@ -113,7 +114,7 @@ class ServidorStreamTest {
 
     @Test
     fun linhaInvalidaNaoFechaAConexao() {
-        val s = conectar(PORTA_CONTROLE)
+        val s = conectar(servidor.portaControleLocal)
         val entrada = s.linhas()
         entrada.proxima()
         s.enviar("isso nao e json\n\n{\"sem\":\"tipo\"}\n{\"tipo\":\"ping\",\"t\":7}\n")
@@ -124,12 +125,12 @@ class ServidorStreamTest {
 
     @Test
     fun conexaoPorLoopbackContaComoUsbENovaConexaoSubstituiAAnterior() {
-        val primeira = conectar(PORTA_CONTROLE)
+        val primeira = conectar(servidor.portaControleLocal)
         primeira.linhas().proxima()
         assertEquals(TipoConexao.USB, servidor.conexao.value)
         assertTrue(servidor.controleConectado.value)
 
-        val segunda = conectar(PORTA_CONTROLE)
+        val segunda = conectar(servidor.portaControleLocal)
         assertEquals("estado_sync", segunda.linhas().proxima()["tipo"])
         // A primeira foi fechada pelo servidor: leitura chega ao fim do fluxo.
         val fim = try {
@@ -143,7 +144,7 @@ class ServidorStreamTest {
 
     @Test
     fun eventoFocoChegaAoPc() {
-        val s = conectar(PORTA_CONTROLE)
+        val s = conectar(servidor.portaControleLocal)
         val entrada = s.linhas()
         entrada.proxima()
         esperar { servidor.controleConectado.value }
@@ -177,7 +178,7 @@ class ServidorStreamTest {
         val config = byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xCE.toByte())
         servidor.publicarFrame(TipoFrame.CONFIG, 0, config)
 
-        val s = conectar(PORTA_VIDEO)
+        val s = conectar(servidor.portaVideoLocal)
         val entrada = DataInputStream(s.getInputStream())
         esperar { servidor.videoConectado.value && pedidosIdr.get() >= 1 }
 
@@ -198,7 +199,7 @@ class ServidorStreamTest {
 
     @Test
     fun clienteLentoPerdePendentesEPedeNovoIdr() {
-        val s = conectar(PORTA_VIDEO)
+        val s = conectar(servidor.portaVideoLocal)
         esperar { servidor.videoConectado.value }
         val antes = pedidosIdr.get()
         servidor.publicarFrame(TipoFrame.IDR, 1, byteArrayOf(1))
@@ -207,11 +208,5 @@ class ServidorStreamTest {
         repeat(400) { servidor.publicarFrame(TipoFrame.P, 2L + it, grande) }
         esperar { pedidosIdr.get() > antes }
         assertTrue(s.isConnected)
-    }
-
-    private companion object {
-        const val PORTA_VIDEO = 35544
-        const val PORTA_CONTROLE = 35545
-        const val PORTA_AUDIO = 35546
     }
 }
