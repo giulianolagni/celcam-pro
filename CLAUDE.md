@@ -53,7 +53,7 @@ Visual de estúdio escuro e técnico. No Android, cores sempre via atributos do 
 
 ## Orquestração, Balanceamento (~50/50) e Escolha de Modelo/Esforço (`agy` + `claude -p`)
 - **Meta de cota:** equilibrar o uso ~50/50 entre `agy` e `claude -p` sem estourar a janela de 5h de nenhum dos dois, mantendo margem de segurança de 5% no limite de 5h do Claude.
-- **Protocolo de retomada (novo chat):** ler `CLAUDE.md`, `C:\Users\giuli\Documents\upf\Temp\celcam-pro.txt` (se existir) e `git log -n 5 --oneline`, propondo o próximo passo em no máximo 5 linhas.
+- **Protocolo de retomada (novo chat):** ler `CLAUDE.md`, `C:\Users\giuli\Documents\projetos\_misc\Temp\celcam-pro.txt` (se existir) e `git log -n 5 --oneline`, propondo o próximo passo em no máximo 5 linhas.
 - **Aviso de modelo no `agy`:** antes de iniciar um lote ou tarefa pesada, o `agy` deve avisar em 1 linha qual modelo selecionar na própria sessão (`leve` para rotear/revisar, `padrão` para N2, `/boost` só em arquitetura/bug travado).
 - **Economia de contexto e output:** respostas curtas e objetivas, sem repetir trechos de código; manter contexto estável; não abrir subagentes para edições pequenas/diretas (apenas em buscas amplas).
 
