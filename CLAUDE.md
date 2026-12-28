@@ -12,7 +12,7 @@ Webcam profissional: app Android (Kotlin, Camera2) que transmite para um app des
 | Android, testes e APK | em `android/`: `./gradlew test assembleDebug` |
 | Android, completo (lento, roda no CI) | em `android/`: `./gradlew test lint assembleDebug` |
 
-No PowerShell, troque `./gradlew` por `.\gradlew.bat`. O build Android usa JDK 17. Durante o trabalho, rode só o teste do que mudou; a suíte inteira fica para o fim.
+No PowerShell, troque `./gradlew` por `.\gradlew.bat` e `bash` por `& "C:\Program Files\Git\bin\bash.exe"`, que não fica no PATH. O build Android usa JDK 17. Durante o trabalho, rode só o teste do que mudou; a suíte inteira fica para o fim.
 
 Sem celular, `python scripts/simulador_celular.py` serve o protocolo real em `127.0.0.1`. É com ele que os testes `desktop/tests/test_e2e_*.py` exercitam o fluxo completo.
 
@@ -30,7 +30,7 @@ Sem celular, `python scripts/simulador_celular.py` serve o protocolo real em `12
 2. **O flash tem intensidade variável** (`FLASH_STRENGTH_LEVEL`, API 35+), com fallback para liga/desliga, porque o `minSdk` é 26.
 3. **O foco acerta o ponto tocado** mesmo com espelho, rotação e zoom. A conversão fica em `MapeadorFoco`, sem dependência de Android, para ser testável na JVM.
 4. **Ring Light desliga o Dim Screen**, pois um precisa da tela clara e o outro, preta. O Dim Screen mantém a câmera transmitindo, via `WakeLock` e `ForegroundService`.
-5. **Sem driver de webcam virtual, o desktop continua funcionando** com preview, controles e um aviso. Muitos usuários abrem o app antes de instalar o driver.
+5. **Sem driver de webcam virtual, o desktop continua funcionando** com preview, controles e um aviso. A falta do driver não pode virar crash.
 6. **Grid e HUD são só do preview.** Se entrarem no vídeo, aparecem na reunião do usuário.
 
 ## UI
