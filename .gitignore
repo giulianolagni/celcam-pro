@@ -40,3 +40,10 @@ Thumbs.db
 
 # Cache local das DLLs do UnityCapture (baixadas por scripts/build_release.ps1)
 desktop/vendor/
+
+# Claude Code: settings.json e hooks/ são versionados; o resto é local
+.claude/settings.local.json
+.claude/worktrees/
+TAREFA_ATUAL.md
+RESULTADO_CLAUDE.md
+scripts/rodar-lote.ps1

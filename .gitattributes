@@ -1,0 +1,2 @@
+# Hooks e scripts .sh rodam no bash: com autocrlf=true, um checkout em CRLF os quebraria.
+*.sh text eol=lf
