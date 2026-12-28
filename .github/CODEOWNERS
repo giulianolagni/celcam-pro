@@ -1,0 +1,31 @@
+# Arquivos que mudam as próprias proteções
+/.github/ @giulianolagni
+/.claude/ @giulianolagni
+/scripts/check.sh @giulianolagni
+/CLAUDE.md @giulianolagni
+/REVIEW.md @giulianolagni
+/.gitignore @giulianolagni
+/.gitattributes @giulianolagni
+
+# Build, dependências e release
+/android/build.gradle.kts @giulianolagni
+/android/settings.gradle.kts @giulianolagni
+/android/gradle.properties @giulianolagni
+/android/gradle/ @giulianolagni
+/android/app/build.gradle.kts @giulianolagni
+/android/app/src/main/AndroidManifest.xml @giulianolagni
+/desktop/pyproject.toml @giulianolagni
+/desktop/requirements.txt @giulianolagni
+/desktop/celcam.spec @giulianolagni
+/scripts/build_release.ps1 @giulianolagni
+/scripts/build_linux.sh @giulianolagni
+/scripts/instalar_webcam_win.ps1 @giulianolagni
+/scripts/instalar_webcam_linux.sh @giulianolagni
+
+# Caminhos arriscados: atualização automática, protocolo, driver e câmera
+/android/app/src/main/java/com/celcampro/atualizacao/ @giulianolagni
+/desktop/celcam/atualizacao/ @giulianolagni
+/protocolo/ @giulianolagni
+/desktop/native/mfvcam/ @giulianolagni
+/android/app/src/main/java/com/celcampro/camera/MotorCamera2.kt @giulianolagni
+/android/app/src/main/java/com/celcampro/servico/WebcamService.kt @giulianolagni
