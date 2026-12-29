@@ -27,6 +27,7 @@ class ServidorStreamAudioTest {
     private fun iniciar(portaAudio: Int = 0) = ServidorStream(
         MaquinaEstadoWebcam(), {}, portaVideo = 0, portaControle = 0, portaAudio = portaAudio,
         enderecoBind = InetAddress.getLoopbackAddress(),
+        ehIsento = { true },
     ).also {
         it.iniciar()
         servidor = it

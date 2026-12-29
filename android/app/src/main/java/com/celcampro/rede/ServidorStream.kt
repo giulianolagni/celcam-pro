@@ -51,7 +51,7 @@ import java.util.concurrent.atomic.AtomicLong
  * bloqueia: a fila do cliente é curta e descarta os pacotes mais antigos. A porta de áudio que
  * não abre apenas desliga o áudio; nunca derruba o vídeo nem o controle.
  *
- * **Autenticação (protocolo 2.0):** clientes não-loopback precisam enviar `autenticar` como primeira
+ * **Autenticação (protocolo 2.0):** todos os clientes, inclusive loopback, precisam enviar `autenticar` como primeira
  * mensagem na 5545 em até [prazoAutenticacaoMs]; 5544/5546 só aceitam o IP dessa sessão. Quem não
  * autentica é recusado sem tocar na sessão ativa.
  */
@@ -64,10 +64,10 @@ class ServidorStream(
     private val fabricaSocket: () -> ServerSocket = { ServerSocket() },
     /** Porta do canal de áudio (opcional: se não abrir, vídeo e controle seguem normais). */
     private val portaAudio: Int = ProtocoloAudio.PORTA,
-    /** PIN vigente; `null` = nenhum cliente fora do loopback consegue autenticar. */
+    /** PIN vigente; `null` = nenhum cliente consegue autenticar. */
     private val pinAtual: () -> String? = { null },
-    /** Quem dispensa o PIN (injetável: os testes só têm loopback). */
-    private val ehIsento: (InetAddress) -> Boolean = { it.isLoopbackAddress },
+    /** Quem dispensa o PIN (padrão: ninguém; injetável só para os testes). */
+    private val ehIsento: (InetAddress) -> Boolean = { false },
     private val limitador: LimitadorTentativas = LimitadorTentativas(),
     private val prazoAutenticacaoMs: Long = 5_000,
     /** Endereço de bind opcional (`null` = todas as interfaces; testes usam loopback). */

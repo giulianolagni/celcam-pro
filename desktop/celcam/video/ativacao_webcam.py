@@ -3,7 +3,7 @@
 O empacotamento inclui ``UnityCaptureFilter64.dll``/``UnityCaptureFilter32.dll`` (licença MIT) em
 ``unitycapture/``. Ao clicar em "Ativar Webcam Virtual":
 
-1. as DLLs são copiadas para uma pasta estável (``%ProgramData%\\CelCamPro\\UnityCapture``): o registro
+1. as DLLs são copiadas para uma pasta estável (``%ProgramFiles%\\CelCamPro\\unitycapture``), já elevado: o registro
    aponta para o caminho da DLL e atualizações do app não podem quebrá-lo (nem esbarrar em DLL em uso);
 2. ``regsvr32 /s`` roda **elevado** (UAC, ``ShellExecuteExW`` com verbo ``runas``) e o app espera concluir;
 3. a câmera virtual é reaberta na mesma sessão (com algumas tentativas), sem reiniciar nada.
@@ -14,9 +14,9 @@ mensagem amigável e o preview/controles continuam funcionando.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
-import shutil
 import sys
 import time
 from dataclasses import dataclass
@@ -76,47 +76,59 @@ def ativacao_disponivel(pastas: list[Path] | None = None) -> bool:
     return plataforma_windows() and (localizar_dlls(pastas) is not None or localizar_mfvcam_win11() is not None)
 
 
+def _base_protegida() -> Path:
+    """``%ProgramFiles%\\CelCamPro``: só Administradores/SYSTEM escrevem (nunca uma pasta do usuário)."""
+    return Path(os.environ.get("ProgramFiles") or r"C:\Program Files") / "CelCamPro"
+
+
 def pasta_estavel() -> Path:
-    base = os.environ.get("ProgramData") or os.environ.get("LOCALAPPDATA") or str(Path.home())
-    return Path(base) / "CelCamPro" / PASTA_EMBUTIDA
+    return _base_protegida() / PASTA_EMBUTIDA
 
 
-def copiar_para_pasta_estavel(dlls: DllsUnityCapture, destino: Path | None = None) -> DllsUnityCapture:
-    """Copia as DLLs para uma pasta estável; se não der, usa as originais (nunca levanta)."""
-    destino = destino or pasta_estavel()
-    try:
-        destino.mkdir(parents=True, exist_ok=True)
-        novo64 = destino / DLL_64
-        shutil.copy2(dlls.dll64, novo64)
-        novo32 = None
-        if dlls.dll32 is not None:
-            novo32 = destino / DLL_32
-            shutil.copy2(dlls.dll32, novo32)
-        return DllsUnityCapture(novo64, novo32)
-    except OSError as e:
-        log.warning("Não foi possível copiar o UnityCapture para %s: %s", destino, e)
-        return dlls
+def _copia_protegida(origens: list[Path], destino: Path, windir: str) -> str:
+    """Trecho do ``cmd.exe`` elevado: cria ``destino``, restringe a ACL, copia e confere o SHA-256.
+
+    Tudo encadeado com ``&&``: qualquer falha impede o que vier depois. SIDs porque os nomes dos grupos
+    mudam com o idioma do Windows (SYSTEM, Administradores, Usuários, LOCAL SERVICE).
+    """
+    acl = " ".join(
+        f"*{sid}:(OI)(CI){direito}"
+        for sid, direito in (("S-1-5-18", "F"), ("S-1-5-32-544", "F"), ("S-1-5-32-545", "RX"), ("S-1-5-19", "RX"))
+    )
+    passos = [rf'"{windir}\System32\icacls.exe" "{destino}" /inheritance:r /grant:r {acl} >nul']
+    for origem in origens:
+        alvo = destino / origem.name
+        passos.append(f'copy /y "{origem}" "{alvo}"')
+        arquivo = Path(origem)  # aceita PurePath, que não acessa o disco
+        if arquivo.is_file():  # origem ausente: o próprio copy falha
+            resumo = hashlib.sha256(arquivo.read_bytes()).hexdigest()
+            passos.append(
+                rf'{windir}\System32\certutil.exe -hashfile "{alvo}" SHA256'
+                rf" | {windir}\System32\findstr.exe /i /x {resumo} >nul"
+            )
+    return f'mkdir "{destino}" 2>nul & ' + " && ".join(passos)
 
 
-def montar_parametros_cmd(dlls: DllsUnityCapture, windir: str | None = None) -> str:
-    """Argumentos do ``cmd.exe`` elevado: registra a DLL 32 bits (WOW64) e depois a de 64 bits.
+def montar_parametros_cmd(dlls: DllsUnityCapture, windir: str | None = None, destino: Path | None = None) -> str:
+    """Argumentos do ``cmd.exe`` elevado: copia para ``destino``, registra a DLL 32 bits (WOW64) e a de 64 bits.
 
-    O código de saída é o do **último** comando (64 bits); falha da DLL 32 bits não é fatal.
+    Cópia ou conferência que falhar impede o registro. O código de saída é o do **último** comando
+    (64 bits); falha no registro da DLL 32 bits não é fatal.
     """
     windir = windir or os.environ.get("SystemRoot", r"C:\Windows")
+    destino = destino or pasta_estavel()
     reg64 = rf"{windir}\System32\regsvr32.exe"
     reg32 = rf"{windir}\SysWOW64\regsvr32.exe"
-    partes = []
+    origens = [d for d in (dlls.dll32, dlls.dll64) if d is not None]
+    registros = [f'"{reg64}" /s "{destino / dlls.dll64.name}"']
     if dlls.dll32 is not None:
-        partes.append(f'"{reg32}" /s "{dlls.dll32}"')
-    partes.append(f'"{reg64}" /s "{dlls.dll64}"')
-    return '/c "' + " & ".join(partes) + '"'
+        registros.insert(0, f'"{reg32}" /s "{destino / dlls.dll32.name}"')
+    return f'/c "{_copia_protegida(origens, destino, windir)} && (' + " & ".join(registros) + ')"'
 
 
 def pasta_estavel_mfvcam() -> Path:
-    """Pasta legível pelo Frame Server (LOCAL SERVICE não lê ``C:\\Users\\...``)."""
-    base = os.environ.get("ProgramData") or os.environ.get("LOCALAPPDATA") or str(Path.home())
-    return Path(base) / "CelCamPro" / "mfvcam"
+    """Pasta legível pelo Frame Server (LOCAL SERVICE não lê o perfil do usuário)."""
+    return _base_protegida() / "mfvcam"
 
 
 def localizar_mfvcam_win11() -> Path | None:
@@ -134,14 +146,12 @@ def localizar_mfvcam_win11() -> Path | None:
 def montar_parametros_cmd_mfvcam(dll_origem: Path, destino: Path, windir: str | None = None) -> str:
     """``cmd.exe`` elevado (Windows 11): copia a DLL para ``destino`` (legível pelo Frame Server) e registra de lá.
 
-    O código de saída é o do ``regsvr32`` (a cópia que falhar impede o registro via ``&&``).
+    O código de saída é o do ``regsvr32`` (cópia ou conferência que falhar impede o registro via ``&&``).
     """
     windir = windir or os.environ.get("SystemRoot", r"C:\Windows")
     reg64 = rf"{windir}\System32\regsvr32.exe"
     alvo = destino / dll_origem.name
-    return (
-        f'/c "mkdir "{destino}" 2>nul & copy /y "{dll_origem}" "{alvo}" && "{reg64}" /s "{alvo}""'
-    )
+    return f'/c "{_copia_protegida([dll_origem], destino, windir)} && "{reg64}" /s "{alvo}""'
 
 
 class ErroElevacao(Exception):
@@ -200,7 +210,6 @@ def ativar_webcam_virtual(
     *,
     elevar: Callable[[str, str], int] = executar_elevado,
     localizar: Callable[[], DllsUnityCapture | None] = localizar_dlls,
-    copiar: Callable[[DllsUnityCapture], DllsUnityCapture] = copiar_para_pasta_estavel,
     windows: Callable[[], bool] = plataforma_windows,
     tentativas: int = 6,
     intervalo_s: float = 0.75,
@@ -241,7 +250,6 @@ def ativar_webcam_virtual(
             return ResultadoAtivacao(
                 False, "O driver de webcam virtual não está embutido nesta versão. Instale o OBS Virtual Camera."
             )
-        dlls = copiar(dlls)
         try:
             codigo = elevar(cmd, montar_parametros_cmd(dlls))
         except ErroElevacao as e:
