@@ -39,6 +39,7 @@ class ServidorStreamTest {
         servidor = ServidorStream(
             maquina, { pedidosIdr.incrementAndGet() }, portaVideo = 0, portaControle = 0, portaAudio = 0,
             enderecoBind = InetAddress.getLoopbackAddress(),
+            ehIsento = { true },
         )
         servidor.iniciar()
     }

@@ -1,5 +1,6 @@
 """Fluxo de ativação da webcam virtual em 1 clique (UnityCapture + regsvr32 elevado)."""
 
+import hashlib
 import os
 import sys
 import time
@@ -38,7 +39,6 @@ def ativar(reabrir, elevar=None, dlls="ok", windows=True, tentativas=3):
         elevar=elevar or elevar_falso,
         localizar=lambda: at.DllsUnityCapture(Path("C:/x/UnityCaptureFilter64.dll"), Path("C:/x/UnityCaptureFilter32.dll"))
         if dlls == "ok" else None,
-        copiar=lambda d: d,
         windows=lambda: windows,
         mfvcam=lambda: None,
         tentativas=tentativas,
@@ -55,14 +55,19 @@ def test_localizar_dlls_procura_nas_pastas_candidatas(tmp_path):
     assert achado == dlls and achado.dll32 is None
 
 
-def test_copiar_para_pasta_estavel_copia_e_cai_para_original_se_falhar(tmp_path):
+def test_parametros_copiam_para_pasta_protegida_conferem_hash_e_so_entao_registram(tmp_path):
     dlls = fazer_dlls(tmp_path / "origem")
-    novo = at.copiar_para_pasta_estavel(dlls, tmp_path / "estavel")
-    assert novo.dll64.read_bytes() == b"64" and novo.dll32.read_bytes() == b"32"
-    assert novo.dll64.parent == tmp_path / "estavel"
-    bloqueio = tmp_path / "arquivo"
-    bloqueio.write_text("x")  # destino sob um arquivo: mkdir falha
-    assert at.copiar_para_pasta_estavel(dlls, bloqueio / "sub") == dlls
+    destino = tmp_path / "estavel"
+    p = at.montar_parametros_cmd(dlls, r"C:\Windows", destino)
+    assert p.index("icacls.exe") < p.index("copy /y") < p.index("findstr.exe") < p.index("regsvr32.exe")
+    assert hashlib.sha256(b"64").hexdigest() in p and hashlib.sha256(b"32").hexdigest() in p
+    assert f'/s "{destino / at.DLL_64}"' in p and f'/s "{dlls.dll64}"' not in p
+
+
+def test_pasta_estavel_fica_em_program_files(monkeypatch):
+    monkeypatch.setenv("ProgramFiles", "PF")
+    assert at.pasta_estavel() == Path("PF") / "CelCamPro" / "unitycapture"
+    assert at.pasta_estavel_mfvcam() == Path("PF") / "CelCamPro" / "mfvcam"
 
 
 def test_parametros_registram_32_e_depois_64_com_regsvr32_silencioso():
@@ -235,7 +240,6 @@ def ativar_win11(reabrir, elevar, dlls_unity=True):
         reabrir,
         elevar=elevar,
         localizar=lambda: at.DllsUnityCapture(Path("C:/x/UnityCaptureFilter64.dll"), None) if dlls_unity else None,
-        copiar=lambda d: d,
         windows=lambda: True,
         mfvcam=lambda: Path(r"C:\app\celcam_mfvcam.dll"),
         destino_mfvcam=lambda: Path(r"C:\ProgramData\CelCamPro\mfvcam"),

@@ -92,7 +92,7 @@ object PoliticaAcesso {
         return ResultadoPin.ACEITO
     }
 
-    /** Vídeo e áudio: loopback é isento; os demais só do IP da sessão de controle autenticada. */
+    /** Vídeo e áudio: só isentos (nenhum por padrão) ou o IP da sessão de controle autenticada. */
     fun podeAbrirStream(isento: Boolean, ipOrigem: String?, ipSessaoControle: String?): Boolean =
         isento || (ipOrigem != null && ipOrigem == ipSessaoControle)
 }
